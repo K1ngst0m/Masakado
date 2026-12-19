@@ -1,6 +1,7 @@
 mod battle;
 mod chart;
 mod controls;
+mod damage;
 mod desktop;
 mod game;
 mod iv;

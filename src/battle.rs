@@ -17,7 +17,6 @@ pub struct Battle {
     pub target: Option<usize>,
     pub enemies: Option<crate::targets::Targets>,
     pub order: [Option<u16>; 4],
-    pub hits: [i32; 4],
     pub keys: Vec<Action>,
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -46,23 +45,6 @@ fn commands(actor: u32, count: u32) -> &'static [&'static str] {
         _ => &[],
     }
 }
-fn impact(old: u16, new: u16, shown: u32) -> i32 {
-    if old == u16::MAX || !(1..=99999).contains(&shown) {
-        return 0;
-    }
-    (new as i32 - old as i32).signum() * shown as i32
-}
-fn hit(m: &Memory, fx: u32, i: u32, h: &Hero) -> Option<i32> {
-    if byte(m, fx + i)? == 0 || byte(m, fx + 0x4d + i)? != 0 {
-        return None;
-    }
-    Some(impact(
-        half(m, fx + 0x11a + 2 * i)?,
-        h.hp,
-        m.plain_read32(fx + 12 + 4 * i)?,
-    ))
-}
-
 fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<Entry>, usize)> {
     let count = m.plain_read32(q + 0x1f4)? as usize;
     let row = m.plain_read32(q + 0x1f8)? as usize;
@@ -156,10 +138,6 @@ impl Battle {
         let mode = m.plain_read32(q + 8)?;
         let actor = m.plain_read32(q + 0x1c)?;
         let members = party(m)?;
-        let mut hits = [0; 4];
-        for (i, h) in &members {
-            hits[*i] = hit(m, q + 0x77c, *i as u32, h).unwrap_or_default()
-        }
         let order = turn_order(std::array::from_fn(|i| {
             half(m, q + 0x34 + i as u32 * 2).unwrap_or(u16::MAX)
         }));
@@ -178,7 +156,6 @@ impl Battle {
             enemies,
             order,
             members,
-            hits,
             help: String::new(),
             mode,
             actor: actor as usize,
@@ -283,20 +260,25 @@ impl Smirk {
         })
     }
     pub fn bounds(self, x: i32) -> [i32; 4] {
-        let half = (60. * self.scale).round().max(2.) as i32;
-        let cx = x + 64 + (self.center[0] as i32).rem_euclid(79) - 41;
+        // Keep even the expanding word inside its own card.
+        let half = (49. * self.scale).round().clamp(2., 64.) as i32;
+        let cx = x + (64 + (self.center[0] as i32).rem_euclid(79) - 41).clamp(half, 128 - half);
         let cy = 108 + (self.center[1] as i32 - 106) * 3 / 4;
         [cx - half, cy - half / 2, half * 2, half]
     }
 }
-type Smirks = [Option<Smirk>; 4];
-#[derive(Default)]
-pub struct SmirkQueue {
-    history: [Smirks; 4],
-    next: Smirks,
-    pub visible: Smirks,
+#[derive(Default, Clone, Copy, PartialEq)]
+pub struct Effects {
+    pub smirks: [Option<Smirk>; 4],
+    pub damage: [crate::damage::Feedback; 4],
 }
-impl SmirkQueue {
+#[derive(Default)]
+pub struct FeedbackQueue {
+    history: [Effects; 4],
+    next: Effects,
+    pub visible: Effects,
+}
+impl FeedbackQueue {
     // Sample even without a present. At 3920 the sprite is already half
     // opaque, while the lower display first shows that pose at 3924.
     pub fn sample(&mut self, view: &View, m: &Memory, tick: u64) {
@@ -305,7 +287,10 @@ impl SmirkQueue {
             return;
         }
         if let Some(base) = ptr(m, 0x439ca8) {
-            let now = std::array::from_fn(|i| Smirk::read(m, base + 0x3a60 + i as u32 * 0x8c));
+            let now = Effects {
+                smirks: std::array::from_fn(|i| Smirk::read(m, base + 0x3a60 + i as u32 * 0x8c)),
+                damage: crate::damage::Feedback::read(base, |a| m.plain_read32(a)),
+            };
             self.next = std::mem::replace(&mut self.history[tick as usize % 4], now);
         }
     }
@@ -335,13 +320,6 @@ mod tests {
             [None, Some(2), Some(1), Some(0)]
         );
         assert_eq!(turn_order([0; 4]), [None; 4]);
-    }
-    #[test]
-    fn hit_uses_effect_value_even_if_recovery_caps() {
-        assert_eq!(impact(51, 68, 50), 50);
-        assert_eq!(impact(68, 60, 8), -8);
-        assert_eq!(impact(68, 68, 8), 0);
-        assert_eq!(impact(65535, 68, 8), 0);
     }
 }
 

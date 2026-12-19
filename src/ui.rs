@@ -19,7 +19,9 @@ pub struct Ui {
     list_motion: crate::motion::Motion,
     target_since: Option<u64>,
     glow: [u8; 3],
-    smirk: crate::battle::SmirkQueue,
+    feedback: crate::battle::FeedbackQueue,
+    number: Pixmap,
+    animation: [bool; 2],
     eye: Pixmap,
     terrain: crate::chart::Terrain,
     hits: Vec<(Box2, Intent)>,
@@ -35,7 +37,9 @@ impl Ui {
             list_motion: Default::default(),
             target_since: None,
             glow: [0; 3],
-            smirk: Default::default(),
+            feedback: Default::default(),
+            number: Pixmap::new(96, 44).unwrap(),
+            animation: [false; 2],
             eye: Pixmap::new(32, 16).unwrap(),
             terrain: Default::default(),
             art: title.map(crate::iv_art::Atlas::load).unwrap_or_default(),
@@ -136,7 +140,23 @@ impl Ui {
         } else {
             self.target_since = None;
         }
-        self.smirk.sample(view, m, frame);
+        let (context, row) = match view {
+            View::Camp { row, section, .. } => (1 + *section as u64, *row),
+            View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
+            View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
+            _ => (0, 0),
+        };
+        let (list, entry) = match view {
+            View::Battle(b) if !b.commands.is_empty() && !b.list.is_empty() => {
+                (1000 + b.mode as u64 * 4 + b.actor as u64, b.selected)
+            }
+            _ => (0, 0),
+        };
+        // Sample motion on every tick, including sparse screenshot runs
+        // and dropped presentations. Latch the last unsent change.
+        self.animation[0] |= self.motion.advance(context, row, frame);
+        self.animation[1] |= self.list_motion.advance(list, entry, frame);
+        self.feedback.sample(view, m, frame);
         self.terrain.prepare(title, m);
         let members = match view {
             View::Battle(b) => &b.members,
@@ -350,7 +370,7 @@ impl Ui {
                 self.text([x + 43, 13, 82, 33], GOLD, 30., &h.hp.to_string());
                 self.text([x + 43, 45, 82, 33], 0x7edbff, 30., &h.mp.to_string());
                 self.badges(x + 1, 57, h, b.order[*i]);
-                if let Some(pose) = self.smirk.visible[*i] {
+                if let Some(pose) = self.feedback.visible.smirks[*i] {
                     self.art.sprite(
                         &mut self.canvas,
                         "battlelow",
@@ -360,35 +380,23 @@ impl Ui {
                         pose.alpha,
                     );
                 }
-                if b.hits[*i] != 0 {
+                let damage = self.feedback.visible.damage[*i];
+                if damage.amount != 0
+                    && !damage.draw(&self.art, &mut self.canvas, &mut self.number, x, 82)
+                {
                     self.plate([x, 82, 127, 46], false);
                     self.text(
                         [x, 82, 127, 46],
-                        if b.hits[*i] < 0 { 0xff8866 } else { LIME },
+                        if damage.amount < 0 { 0xff8866 } else { LIME },
                         41.,
-                        &format!("{:+}", b.hits[*i]),
+                        &format!("{:+}", damage.amount),
                     );
                 }
             }
         }
         if !b.commands.is_empty() {
             self.commands(&b.commands, b.row, true, b.mode == 1);
-            let start = b.selected / 6 * 6;
-            let rows = b.list.iter().enumerate().skip(start).take(6);
-            let top = (421 - rows.len() as i32 * 48).max(165);
-            // Raise the chosen skill last so its full footprint wins both
-            // blending and pointer testing against adjacent rows.
-            for active in [false, true] {
-                for (i, entry) in rows.clone().filter(|(i, _)| (*i == b.selected) == active) {
-                    let lift = self.list_motion.lift(i);
-                    let grow = (25. * lift).round() as i32;
-                    let dy = (4. * lift).round() as i32;
-                    let y = top + 48 * (i - start) as i32;
-                    let area = [875 - grow, y - dy, 383 + grow, 45 + 2 * dy];
-                    self.move_row(entry, area, active);
-                    self.hits.push((area, Intent::Move(i)));
-                }
-            }
+            self.battle_grid(b);
             let n = b
                 .keys
                 .iter()
@@ -416,6 +424,24 @@ impl Ui {
                 self.move_row(entry, [318, 13, 402, 54], true)
             }
             self.actions_at(&b.keys, 1260, 660);
+        }
+    }
+    fn battle_grid(&mut self, b: &crate::battle::Battle) {
+        let start = b.selected / 6 * 6;
+        let rows = b.list.iter().enumerate().skip(start).take(6);
+        let top = (421 - rows.len() as i32 * 48).max(165);
+        // Raise the chosen skill last so its full footprint wins both
+        // blending and pointer testing against adjacent rows.
+        for active in [false, true] {
+            for (i, entry) in rows.clone().filter(|(i, _)| (*i == b.selected) == active) {
+                let lift = self.list_motion.lift(i);
+                let grow = (25. * lift).round() as i32;
+                let dy = (4. * lift).round() as i32;
+                let y = top + 48 * (i - start) as i32;
+                let area = [875 - grow, y - dy, 383 + grow, 45 + 2 * dy];
+                self.move_row(entry, area, active);
+                self.hits.push((area, Intent::Move(i)));
+            }
         }
     }
     fn move_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool) {
@@ -653,25 +679,38 @@ impl Ui {
         self.revision += 1;
     }
     pub fn update(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
-        let (context, row) = match view {
-            View::Camp { row, section, .. } => (1 + *section as u64, *row),
-            View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
-            View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
-            _ => (0, 0),
-        };
-        let (list, entry) = match view {
-            View::Battle(b) if !b.commands.is_empty() && !b.list.is_empty() => {
-                (1000 + b.mode as u64 * 4 + b.actor as u64, b.selected)
-            }
-            _ => (0, 0),
-        };
-        let moving =
-            self.motion.advance(context, row, frame) | self.list_motion.advance(list, entry, frame);
+        let [buttons, grid] = std::mem::take(&mut self.animation);
+        let moving = buttons || grid;
         let old_glow = self.glow;
         self.glow = self.target_since.map_or([0; 3], |t| {
             crate::targets::Targets::glow(frame.saturating_sub(t))
         });
-        let pop_changed = self.smirk.latch();
+        let pop_changed = self.feedback.latch();
+        if !pop_changed && moving && self.previous == *view && self.gamepad == pad {
+            match view {
+                View::Battle(b)
+                    if grid && !buttons && !b.list.is_empty() && !b.commands.is_empty() =>
+                {
+                    self.clear_patch([845, 156, 1262, 460]);
+                    self.hits.retain(|(_, h)| !matches!(h, Intent::Move(_)));
+                    self.battle_grid(b);
+                    return;
+                }
+                View::Camp { labels, row, .. } if buttons => {
+                    self.clear_patch([0, 415, 1280, 540]);
+                    self.hits.retain(|(_, h)| !matches!(h, Intent::Camp(_)));
+                    self.commands(labels, *row, false, true);
+                    return;
+                }
+                View::Battle(b) if buttons && !grid && !b.commands.is_empty() => {
+                    self.clear_patch([635, 530, 1270, 650]);
+                    self.hits.retain(|(_, h)| !matches!(h, Intent::Battle(_)));
+                    self.commands(&b.commands, b.row, true, b.mode == 1);
+                    return;
+                }
+                _ => (),
+            }
+        }
         if !moving && !pop_changed && self.previous == *view && self.gamepad == pad {
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
