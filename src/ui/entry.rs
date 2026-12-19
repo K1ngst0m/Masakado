@@ -129,6 +129,75 @@ impl Ui {
 mod tests {
     use super::*;
     #[test]
+    fn typing_across_groups_preserves_all_six_letters_and_releases_each() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut c = crate::controls::Controls::default();
+        let page = View::Name {
+            keys: vec!["A".into(); 93],
+            row: 0,
+            phase: 2,
+        };
+        ui.update(&page, 1, None);
+        // Erawan, including a repeated letter. Click faster than the entry
+        // task can poll and check both the keyboard hit and guest contact.
+        let indices = [4, 52, 5, 67, 5, 38];
+        let points = [
+            (96, 55),
+            (160, 115),
+            (120, 55),
+            (160, 135),
+            (120, 55),
+            (180, 95),
+        ];
+        for tick in 0..38 {
+            let click = indices.get(tick).and_then(|&i| {
+                let [x, y, w, h] = key_rect(i);
+                ui.hit(
+                    ((x + w / 2) as f32 / 1280., (y + h / 2) as f32 / 720.),
+                    false,
+                )
+            });
+            let mut input = Default::default();
+            c.apply(&page, &mut input, click);
+            assert_eq!(
+                input.touch,
+                points.get(tick / 6).copied().filter(|_| tick % 6 < 3)
+            );
+            assert!(input.buttons.is_empty());
+        }
+    }
+
+    #[test]
+    fn keyboard_queue_expires_on_confirmation_or_physical_input() {
+        let mut c = crate::controls::Controls::default();
+        let page = |phase| View::Name {
+            keys: vec!["A".into(); 93],
+            row: 0,
+            phase,
+        };
+        for physical in [false, true] {
+            for (n, x) in [(90, 100), (91, 160), (92, 220)] {
+                let mut input = Default::default();
+                c.apply(&page(2), &mut input, Some(Intent::Name(n)));
+                assert_eq!(input.touch, Some((x, 204)));
+                c.apply(&page(2), &mut Default::default(), Some(Intent::Name(0)));
+                input = Default::default();
+                if physical {
+                    input.buttons = Pad::Y;
+                }
+                c.apply(&page(if physical { 2 } else { 4 }), &mut input, None);
+                assert!(input.touch.is_none());
+                assert_eq!(input.buttons, if physical { Pad::Y } else { Pad::empty() });
+                for _ in 0..8 {
+                    input = Default::default();
+                    c.apply(&page(2), &mut input, None);
+                    assert!(input.touch.is_none() && input.buttons.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn blank_keys_and_finished_gauntlet_have_no_pointer_action() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut keys = vec!["A".to_owned(); 93];

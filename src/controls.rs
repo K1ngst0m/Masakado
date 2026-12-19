@@ -6,6 +6,8 @@ pub struct Controls {
     down: bool,
     consumed: bool,
     pulse: u8,
+    taps: std::collections::VecDeque<(u16, u16)>,
+    tap_tick: u8,
     goal: Option<Intent>,
     page: Option<(&'static str, usize)>,
     attempts: u8,
@@ -40,6 +42,19 @@ pub(crate) fn focusable(grid: &crate::stock::Stock, cell: crate::stock::Cell) ->
             Cell::Party(i) => i < 4 && (grid.phase == 8 || grid.phase == 4 && i != 0),
             Cell::Stock(i) => i < grid.capacity && matches!(grid.phase, 8 | 6),
         }
+}
+
+// Centres of the IV entry sheet on the 320x240 touch screen. A key may
+// be near its neighbours on the host but several D-pad presses away.
+fn entry_point(index: usize) -> Option<(u16, u16)> {
+    match u16::try_from(index).ok()? {
+        i @ 0..=89 => {
+            let col = i % 15;
+            Some((16 + 20 * col + 4 * (col / 5), 55 + 20 * (i / 15)))
+        }
+        i @ 90..=92 => Some((100 + 60 * (i - 90), 204)),
+        _ => None,
+    }
 }
 
 impl Controls {
@@ -91,9 +106,37 @@ impl Controls {
             self.goal = None;
             self.cooldown = 0;
             self.page = Some(page);
+            self.taps.clear();
+            self.tap_tick = 0;
             if !i.buttons.is_empty() || i.touch.is_some() {
                 return;
             }
+        }
+        // A pointer click should behave like one touch even if the cursor
+        // is on the far side of the keyboard. Any other input cancels the queue.
+        if let View::Name { phase: 2, keys, .. } = view {
+            if let Some(Intent::Name(n)) = click {
+                if let Some(point) =
+                    entry_point(n).filter(|_| keys.get(n).is_some_and(|s| !s.is_empty()))
+                {
+                    self.taps.push_back(point);
+                }
+            }
+            if matches!(click, None | Some(Intent::Name(_))) && !self.taps.is_empty() {
+                // Span the guest's two-tick poll on both press and release.
+                self.cooldown = 0;
+                if self.tap_tick < 3 {
+                    i.touch = self.taps.front().copied();
+                }
+                self.tap_tick += 1;
+                if self.tap_tick == 6 {
+                    self.taps.pop_front();
+                    self.tap_tick = 0;
+                }
+                return;
+            }
+            self.taps.clear();
+            self.tap_tick = 0;
         }
         if let Some(intent) = click {
             self.cooldown = 0;
@@ -353,7 +396,6 @@ impl Controls {
                 },
                 Intent::Title(to),
             ) => (*row, to),
-            (View::Name { row, phase: 2, .. }, Intent::Name(to)) => (*row, to),
             (_, Intent::Key(_)) => (0, 0),
             _ => return,
         };
@@ -375,13 +417,6 @@ impl Controls {
                         Pad::UP
                     }
                 }
-                Intent::Name(_) if from / 15 != to / 15 => {
-                    if from / 15 < to / 15 {
-                        Pad::DOWN
-                    } else {
-                        Pad::UP
-                    }
-                }
                 Intent::Roster(_) | Intent::History(_) if from / 4 != to / 4 => {
                     if from < to {
                         Pad::DOWN
@@ -394,8 +429,7 @@ impl Controls {
                 | Intent::Camp(_)
                 | Intent::Enemy(_)
                 | Intent::Ally(_)
-                | Intent::Battle(_)
-                | Intent::Name(_) => {
+                | Intent::Battle(_) => {
                     if from < to {
                         Pad::RIGHT
                     } else {
