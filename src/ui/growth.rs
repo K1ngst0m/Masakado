@@ -402,20 +402,25 @@ impl Ui {
         }
         self.actions_at(&v.keys, 1262, 0);
         if let Some((answers, at)) = &v.answers {
-            let x = 480;
-            let w = 320;
-            let top = 365 - answers.len() as i32 * 46;
-            self.silver_paper([x - 5, top - 6, w + 10, answers.len() as i32 * 46 + 12]);
+            // Reuse the pupil's help area during the question. The centre
+            // belongs to the speaking demon, including short busts.
+            if answers.len() > 2 {
+                return self.choice(answers, *at, None, false);
+            }
+            let x = 23;
+            let w = width - 10;
+            let step = 42;
+            self.silver_paper([18, 391, width, step * answers.len() as i32 + 10]);
             for (i, label) in answers.iter().enumerate() {
-                let y = top + i as i32 * 46;
-                let b = [x, y, w, 46];
+                let y = 396 + i as i32 * step;
+                let b = [x, y, w, step];
                 let on = i == *at;
                 if on {
                     self.rect(b, 0, 255);
-                    self.result_label(278, [x + 15, y + 12, 11, 22], ">", LIME);
+                    self.result_label(278, [x + 15, y + step / 2 - 11, 11, 22], ">", LIME);
                 }
                 self.iv_text(
-                    [x + 33, y + 8, w - 41, 30],
+                    [x + 33, y + 6, w - 41, 30],
                     if on { 0xb3ff34 } else { 0 },
                     label,
                     0.,
@@ -582,7 +587,10 @@ mod tests {
             assert_eq!(hit(105., 251.), (phase == 3).then_some(Intent::Move(4)));
             assert_eq!(hit(360., 251.), None);
             assert_eq!(hit(105., 297.), None);
-            assert_eq!(hit(570., 342.), (phase == 100).then_some(Intent::Choice(1)));
+            assert_eq!(hit(570., 342.), None);
+            assert_eq!(hit(100., 415.), (phase == 100).then_some(Intent::Choice(0)));
+            assert_eq!(hit(100., 463.), (phase == 100).then_some(Intent::Choice(1)));
+            assert_eq!(hit(100., 490.), None);
             assert_eq!(hit(825., 342.), None);
         }
     }
