@@ -183,7 +183,10 @@ pub fn outfit(
     }
     let [x, y, z, _] = vertices[0][0];
     let [right, bottom, ..] = vertices[3][0];
-    if !attribute_quad(x, y, right, bottom, z, regs[REG_TEXTURE0_DIMENSIONS]) {
+    // Current equipment uses the same depth and textures as the status
+    // bars. Its seven row backgrounds start at x221, beyond the rightmost
+    // comparison delta (x216). Keep them with their native labels.
+    if x >= 221. || !attribute_quad(x, y, right, bottom, z, regs[REG_TEXTURE0_DIMENSIONS]) {
         return;
     }
     position_bars(aspect, vertices, true);
@@ -362,6 +365,29 @@ mod profile_tests {
                     before[2][0] = before[2][0].next_down();
                 }
                 assert_eq!(before, after);
+            }
+        }
+    }
+
+    #[test]
+    fn fitting_leaves_current_equipment_rows_with_their_text() {
+        let mut regs = [0; 0x100];
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        for aspect in [TALL, WIDE, ULTRA] {
+            for (x, y, h, dim) in [
+                (221., 84., 15., 0x01000100),
+                (222., 115., 1., 0x01000100),
+                (222., 137., 10., 0x00400020),
+                (221., 196., 15., 0x01000100),
+            ] {
+                regs[REG_TEXTURE0_DIMENSIONS] = dim;
+                let mut quad = [[[0.; 4]; 16]; 4];
+                quad[0][0] = [x, y, 35. / 256., 1.];
+                quad[3][0] = [x + 169., y + h, 35. / 256., 1.];
+                let before = quad;
+                outfit(aspect, &regs, &vs, &mut quad);
+                assert_eq!(quad, before);
             }
         }
     }
