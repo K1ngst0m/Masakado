@@ -128,10 +128,94 @@ fn viewed_area(
     });
     floor_names(rooms, cells, rows, |sub| area_section(m, atlas as u16, sub))
 }
+// Tokyo's overworld has no dungeon rooms. Each discovery bit reveals
+// one 64px square on big_map001, including the partial right and bottom tiles.
+fn city_tiles(visible: u64, [ox, oy]: [i32; 2]) -> Vec<Tile> {
+    (0..35)
+        .filter(|i| visible & (1u64 << i) != 0)
+        .map(|i| {
+            let (x, y) = ((i % 5) * 64, (i / 5) * 64);
+            Tile {
+                origin: None,
+                display: [ox + x, oy + y],
+                tint: [255; 4],
+                uv: [
+                    x as u16,
+                    y as u16,
+                    64.min(316 - x) as u16,
+                    64.min(399 - y) as u16,
+                ],
+            }
+        })
+        .collect()
+}
+
+// USA 0x399f5c. Keep subpixel precision until after the pan.
+// A projected marker may disappear while the explored road remains.
+fn tokyo_origin(x: f32, z: f32, pan: [f32; 2]) -> Option<[i32; 2]> {
+    let left = pan[0] - ((x + 25500.) * 317. / 29500. - 160.);
+    let top = pan[1] - ((z + 18500.) * 400. / 38000. - 120.);
+    (left.abs() < 65536. && top.abs() < 65536.).then_some([left as i32, top as i32])
+}
+
 impl Chart {
+    fn tokyo(m: &Memory, p: u32) -> Option<Self> {
+        let s = ptr(m, 0x43e2ac)?;
+        let visible =
+            u64::from(m.plain_read32(s + 0xb63c)?) | (u64::from(byte(m, s + 0xb640)?) << 32);
+        let title = string(m, p + 0x122a8, 96)?;
+        let count = m.plain_read32(p + 0x5ac8)?;
+        if count > 256 || title.is_empty() {
+            return None;
+        }
+        let mut markers = Vec::new();
+        let l = m
+            .plain_read32(0x447e88)
+            .filter(|v| (0x42b000..=0x4dafe0).contains(v) && v & 3 == 0)?;
+        let float = |a| m.plain_read32(a).map(f32::from_bits);
+        let pan = [float(p + 0x38)?, float(p + 0x3c)?];
+        let offset = tokyo_origin(float(l + 0x1c)?, float(l + 0x24)?, pan)?;
+        for i in 0..count {
+            let t = p + 0xec8 + 76 * i;
+            if half(m, t + 52)? == 0 || m.plain_read32(t)? != 19 {
+                continue;
+            }
+            let id = half(m, t + 54)?;
+            let (x, y) = (screen(m, t + 56)?, screen(m, t + 60)?);
+            let (w, h) = (screen(m, t + 64)?, screen(m, t + 68)?);
+            if !(7000..8000).contains(&id) || !(1..=64).contains(&w) || !(1..=64).contains(&h) {
+                continue;
+            }
+            markers.push((id, [x, y, w, h], m.plain_read32(t + 72)?.to_be_bytes()));
+        }
+        let player = [
+            screen(m, p + 0xbc0)? + number(m, p + 0x38)?,
+            screen(m, p + 0xbc4)? + number(m, p + 0x3c)?,
+        ];
+        Some(Self {
+            atlas: 101,
+            category: 101,
+            title,
+            viewed: None,
+            floor: 0,
+            player: Some(player),
+            heading: number(m, p + 24)?.rem_euclid(360),
+            buttons: [false, false, true, false],
+            pressed: [0; 4],
+            zoomed_out: false,
+            open: false,
+            tiles: city_tiles(visible, offset),
+            markers,
+            cells: BTreeSet::new(),
+        })
+    }
+
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, 0x44cdf0)?;
         let atlas = m.plain_read32(p + 40)?;
+        if atlas == 101 {
+            return Self::tokyo(m, p);
+        }
         let category = byte(m, p + 0x12200)?;
         let floor = byte(m, p + 0xa0)? as i8;
         // The guest retains the last player position on another floor.
@@ -242,12 +326,16 @@ impl Terrain {
         let Some(id) = ptr(m, 0x44cdf0).and_then(|p| m.plain_read32(p + 40)) else {
             return;
         };
-        if id == self.id || !(1..100).contains(&id) {
+        if id == self.id || !matches!(id, 1..=99 | 101) {
             return;
         }
         self.id = id;
-        self.texture = crate::iv_art::read(t, &format!("tex/stex/automap/am{id:03}.cmp"))
-            .and_then(|data| crate::iv_art::stex(&data));
+        let path = if id == 101 {
+            "tex/stex/mapnavi/big_map001.stex".to_owned()
+        } else {
+            format!("tex/stex/automap/am{id:03}.cmp")
+        };
+        self.texture = crate::iv_art::read(t, &path).and_then(|data| crate::iv_art::stex(&data));
     }
     pub fn ready(&self, c: &Chart) -> bool {
         c.atlas == self.id && self.texture.is_some()
@@ -397,6 +485,20 @@ pub(crate) fn facing(heading: i32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tokyo_discovery_moves_with_the_player_and_pan() {
+        assert_eq!(tokyo_origin(-565., -4709., [0., 0.]), Some([-107, -25]));
+        assert_eq!(
+            tokyo_origin(-2378.6243, -4589.2515, [73., 43.]),
+            Some([-15, 16])
+        );
+        assert_eq!(tokyo_origin(f32::NAN, 0., [0., 0.]), None);
+        let tiles = city_tiles(0x6000, [-88, -26]);
+        assert_eq!(tiles.len(), 2);
+        assert_eq!(tiles[0].display, [104, 102]);
+        assert_eq!(tiles[1].uv, [256, 128, 60, 64]);
+        assert_eq!(city_tiles(1 << 34, [0, 0])[0].uv, [256, 384, 60, 15]);
+    }
     #[test]
     fn browsing_names_only_explored_sections_on_the_viewed_floor() {
         let rooms = BTreeSet::from([67, 68]);
