@@ -149,22 +149,41 @@ impl Ui {
                 self.art
                     .sprite(&mut self.canvas, "battlelow", 3, 2, rect, pose.alpha);
             }
-            let damage = self.feedback.visible.damage[i];
-            if damage.amount != 0
-                && !damage.draw(
-                    &self.art,
-                    &mut self.canvas,
-                    &mut self.number,
-                    anchor,
-                    y + 96,
-                )
-            {
-                self.text(
-                    [x, y + 100, w, 46],
-                    if damage.amount < 0 { 0xff8866 } else { LIME },
-                    41.,
-                    &format!("{:+}", damage.amount),
-                );
+            let split = self.feedback.visible.labels[i + 4].is_some()
+                || self.feedback.visible.damage[i + 4].amount != 0;
+            for slot in [i, i + 4] {
+                let label = self.feedback.visible.labels[slot];
+                let damage = self.feedback.visible.damage[slot];
+                if label.is_none() && damage.amount == 0 {
+                    continue;
+                }
+                let (left, top, width, height, center) = if !split {
+                    (anchor + 1, y + 96, 126, 58, y + 78)
+                } else {
+                    let top = y + if slot == i { 54 } else { 109 };
+                    (x + 23, top + 21, 82, 35, top + 10)
+                };
+                if let Some(label) = label {
+                    let width = if split { 66 } else { w };
+                    label.draw(
+                        &self.art,
+                        &mut self.canvas,
+                        x + (w - width) / 2 + if split { 9 } else { 0 },
+                        center,
+                        width,
+                    );
+                }
+                let area = [left, top, width, height];
+                if damage.amount != 0
+                    && !damage.draw(&self.art, &mut self.canvas, &mut self.number, area)
+                {
+                    self.text(
+                        area,
+                        if damage.amount < 0 { 0xff8866 } else { LIME },
+                        41.,
+                        &format!("{:+}", damage.amount),
+                    );
+                }
             }
         }
         // Draw after the neighbouring cards so their edges never clip the glow.

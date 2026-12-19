@@ -13,10 +13,96 @@ fn byte_alpha(bits: u32) -> Option<u8> {
     (a > 0. && a <= 1.).then(|| (a * 255.).round() as u8)
 }
 
+// A second hit on the same card is offset by (+14, +17) and
+// has its own alpha clock. Keep both until the guest retires each.
+fn card_slot(x: f32, y: f32) -> Option<usize> {
+    if !(0.0..316.).contains(&x) {
+        return None;
+    }
+    let card = x as usize / 79;
+    match y {
+        90.0..=120.0 => Some(card),
+        128.0 if x == 54. + 79. * card as f32 => Some(card + 4),
+        _ => None,
+    }
+}
+
+/// A result word can outlive its amount or appear alone (Block and Miss).
+#[derive(Clone, Copy, PartialEq)]
+pub struct HitLabel {
+    index: u16,
+    alpha: f32,
+    scale: f32,
+}
+
+impl HitLabel {
+    pub fn read(hud: u32, read: impl Fn(u32) -> Option<u32>) -> [Option<Self>; 9] {
+        let mut labels = [None; 9];
+        if hud == 0 || hud.checked_add(0xc94c).is_none() {
+            return labels;
+        }
+        for i in 0..16 {
+            let e = hud + 0xbf4c + i * 0xa0;
+            // Low byte is active. The next byte selects the screen (1 = enemy).
+            if read(e + 0x98).map(|x| x as u16) != Some(1) || read(e) != Some(21) {
+                continue;
+            }
+            let Some(id @ 1006..=1009) = read(e + 4) else {
+                continue;
+            };
+            let value = |offset| f32::from_bits(read(e + offset).unwrap_or_default());
+            let alpha = value(0x20);
+            let scale = value(0x24);
+            if !(alpha > 0. && alpha <= 1. && scale > 0. && scale <= 2.) {
+                continue;
+            }
+            let (x, y) = (value(0x8c), value(0x90));
+            let slot = if (x, y) == (159., 206.) {
+                8 // Supporting Samurai, directly underneath the four party cards.
+            } else if let Some(slot) = card_slot(x, y) {
+                slot
+            } else {
+                continue;
+            };
+            let label = &mut labels[slot];
+            if label.is_none_or(|old: Self| alpha >= old.alpha) {
+                *label = Some(Self {
+                    index: (id - 1000) as u16,
+                    alpha,
+                    scale,
+                });
+            }
+        }
+        labels
+    }
+
+    pub fn draw(self, art: &Atlas, dst: &mut Pixmap, x: i32, center_y: i32, width: i32) {
+        let (w, h) = match self.index {
+            6 => (91., 18.),
+            7 => (66., 18.),
+            8 => (68., 19.),
+            _ => (56., 18.),
+        };
+        // Fit the expanding word above the digits, inside this card's edges.
+        let cap = if width < 80 { 20. } else { 34. };
+        let scale = (1.3 * self.scale).min((width - 2) as f32 / w).min(cap / h);
+        let w = (w * scale).round() as i32;
+        let h = (h * scale).round() as i32;
+        art.sprite(
+            dst,
+            "battlelow",
+            1,
+            self.index,
+            [x + (width - w) / 2, center_y - h / 2, w, h],
+            self.alpha,
+        );
+    }
+}
+
 impl Feedback {
     /// hud is [0x439ca8]. Ignore upper-screen damage, stale entries and transparent poses.
-    pub fn read(hud: u32, read: impl Fn(u32) -> Option<u32>) -> [Self; 4] {
-        let mut party = [Self::default(); 4];
+    pub fn read(hud: u32, read: impl Fn(u32) -> Option<u32>) -> [Self; 8] {
+        let mut party = [Self::default(); 8];
         if hud == 0 || hud.checked_add(0xc208).is_none() {
             return party;
         }
@@ -34,9 +120,9 @@ impl Feedback {
             let Some(y) = read(e + 0x11c).map(f32::from_bits) else {
                 continue;
             };
-            if !(0.0..316.).contains(&x) || !(90.0..=120.).contains(&y) {
+            let Some(slot) = card_slot(x, y) else {
                 continue;
-            }
+            };
             let sign = match (read(e + 4), read(e + 0x90)) {
                 (Some(1000), Some(1002)) => -1,
                 (Some(1001), Some(1004)) => 1,
@@ -45,7 +131,7 @@ impl Feedback {
             let Some(n @ 1..=99999) = read(e + 0x13c) else {
                 continue;
             };
-            let f = &mut party[x as usize / 79];
+            let f = &mut party[slot];
             if alpha >= f.alpha {
                 f.amount = sign * n as i32;
                 f.alpha = alpha;
@@ -54,12 +140,18 @@ impl Feedback {
         party
     }
     /// Reuse a single 96x44 scratch image for every card. Set the anchor below the vitals.
-    pub fn draw(self, art: &Atlas, canvas: &mut Pixmap, buf: &mut Pixmap, x: i32, y: i32) -> bool {
+    pub fn draw(
+        self,
+        art: &Atlas,
+        canvas: &mut Pixmap,
+        buf: &mut Pixmap,
+        [x, y, width, height]: [i32; 4],
+    ) -> bool {
         if (buf.width(), buf.height()) != (96, 44) {
             return false;
         }
         buf.fill(Color::TRANSPARENT);
-        let (shade, w, h, alpha) = if self.amount != 0 && self.alpha != 0 {
+        let (shade, alpha) = if self.amount != 0 && self.alpha != 0 {
             let gain = self.amount > 0;
             let digits = self.amount.unsigned_abs().to_string();
             if digits.len() > 5 {
@@ -97,8 +189,6 @@ impl Feedback {
             }
             (
                 if gain { [255, 244, 90] } else { [255, 48, 48] },
-                126,
-                58,
                 self.alpha,
             )
         } else {
@@ -109,18 +199,63 @@ impl Feedback {
                 px[i] = ((px[i] as u16 * shade[i] + 127) / 255) as u8
             }
         }
-        blit(
-            canvas,
-            buf,
-            [x + (128 - w) / 2, y + (58 - h) / 2, w, h],
-            alpha as f32 / 255.,
-        )
+        blit(canvas, buf, [x, y, width, height], alpha as f32 / 255.)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hit_words_use_their_own_slots_and_lifetime() {
+        let from_pool = |screen, alpha: f32| {
+            HitLabel::read(4, |p| {
+                let row = p.checked_sub(4 + 0xbf4c)?;
+                let n = row / 0xa0;
+                let (x, y): (f32, f32) = match n {
+                    0 => (40., 111.),
+                    1 => (119., 111.),
+                    2 => (198., 111.),
+                    3 => (277., 111.),
+                    4 => (54., 128.),
+                    15 => (159., 206.),
+                    _ => return None,
+                };
+                Some(match row % 0xa0 {
+                    0 => 21,
+                    4 => 1006 + (n % 4),
+                    0x20 => alpha.to_bits(),
+                    0x24 => 1.5f32.to_bits(),
+                    0x8c => x.to_bits(),
+                    0x90 => y.to_bits(),
+                    0x98 => screen,
+                    _ => return None,
+                })
+            })
+        };
+        assert_eq!(
+            from_pool(1, 1.).map(|p| p.map(|v| v.index)),
+            [
+                Some(6),
+                Some(7),
+                Some(8),
+                Some(9),
+                Some(6),
+                None,
+                None,
+                None,
+                Some(9)
+            ]
+        );
+        for inactive in [
+            from_pool(0x101, 1.),
+            from_pool(0, 1.),
+            from_pool(1, 0.),
+            from_pool(1, f32::NAN),
+        ] {
+            assert!(inactive.iter().all(Option::is_none));
+        }
+    }
     #[test]
     fn displayed_amount_does_not_clamp_to_remaining_health() {
         let pool = |screen, alpha: f32, gain| {
@@ -163,7 +298,7 @@ mod tests {
             pool(1, 0., true),
             pool(1, f32::NAN, false),
         ] {
-            assert_eq!(empty, [Feedback::default(); 4]);
+            assert_eq!(empty, [Feedback::default(); 8]);
         }
     }
 }

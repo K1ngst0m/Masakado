@@ -482,6 +482,27 @@ impl Atlas {
                                 _ => (),
                             }
                         }
+                        if bank == "battlelow" && g == 1 {
+                            // IV colors these white masks at draw time. Block stays white.
+                            match index {
+                                6 => {
+                                    let stride = pic.width() as usize * 4;
+                                    for (y, row) in
+                                        pic.data_mut().chunks_exact_mut(stride).enumerate()
+                                    {
+                                        let shade = 255 - ((2 * y + 1) * 255 / 36).min(255) as u16;
+                                        for px in row.chunks_exact_mut(4) {
+                                            for c in &mut px[1..3] {
+                                                *c = ((u16::from(*c) * shade + 127) / 255) as u8;
+                                            }
+                                        }
+                                    }
+                                }
+                                7 => pic = tint(pic, [255, 235, 57]),
+                                9 => pic = tint(pic, [123, 207, 247]),
+                                _ => (),
+                            }
+                        }
                         if bank == "quest" {
                             pic = tint(
                                 pic,

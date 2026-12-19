@@ -370,7 +370,8 @@ impl Smirk {
 #[derive(Default, Clone, Copy, PartialEq)]
 pub struct Effects {
     pub smirks: [Option<Smirk>; 4],
-    pub damage: [crate::damage::Feedback; 4],
+    pub damage: [crate::damage::Feedback; 8],
+    pub labels: [Option<crate::damage::HitLabel>; 9],
 }
 #[derive(Default)]
 pub struct FeedbackQueue {
@@ -390,6 +391,7 @@ impl FeedbackQueue {
             let now = Effects {
                 smirks: std::array::from_fn(|i| Smirk::read(m, base + 0x3a60 + i as u32 * 0x8c)),
                 damage: crate::damage::Feedback::read(base, |a| m.plain_read32(a)),
+                labels: crate::damage::HitLabel::read(base, |a| m.plain_read32(a)),
             };
             self.next = std::mem::replace(&mut self.history[tick as usize % 4], now);
         }

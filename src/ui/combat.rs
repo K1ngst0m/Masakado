@@ -104,6 +104,9 @@ impl Ui {
                 );
             }
             self.iv_number([263, y + 3, 41, 24], 0xffffff, &p.hp.to_string(), 1.);
+            if let Some(label) = self.feedback.visible.labels[8] {
+                label.draw(&self.art, &mut self.canvas, 324, y + 15, 110);
+            }
             if acting {
                 self.art.sprite(
                     &mut self.canvas,
