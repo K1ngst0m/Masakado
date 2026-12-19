@@ -276,6 +276,15 @@ mod tests {
         }
     }
     #[test]
+    fn equipment_shows_gun_coverage_and_ammo_attribute() {
+        assert_eq!(gun_range(1, 0x11), Some(("All", "1".into())));
+        assert_eq!(gun_range(0, 0x11), Some(("Single", "1".into())));
+        assert_eq!(gun_range(6, 0x42), Some(("Multi", "2~4".into())));
+        assert_eq!(weapon_element(0x0010001d), Some("Gun"));
+        assert_eq!(weapon_element(0x00200022), Some("Fire"));
+        assert_eq!(weapon_element(88), Some("Phys"));
+    }
+    #[test]
     fn weapon_hit_counts_use_both_nibbles() {
         assert_eq!(hit_range(0x11).as_deref(), Some("1"));
         assert_eq!(hit_range(0x31).as_deref(), Some("1~3"));
@@ -314,6 +323,25 @@ mod tests {
         assert_eq!(commands(3, 2, 2).unwrap().1[0], "Summon");
         assert!(commands(3, 0, 3).is_none());
     }
+}
+
+// Weapon damage uses the high bits of the power word. The byte at
+// +96 is not the ammo attribute (even FMJ has 7 there).
+fn weapon_element(power: u32) -> Option<&'static str> {
+    crate::battle::damage_element((power >> 20) & 31)
+}
+
+fn weapon_target(target: u8) -> Option<(&'static str, &'static str)> {
+    Some(match target {
+        0 => ("1 enemy", "Single"),
+        1 => ("All enemies", "All"),
+        6 => ("Multi-enemies", "Multi"),
+        _ => return None,
+    })
+}
+
+pub(crate) fn gun_range(target: u8, packed: u8) -> Option<(&'static str, String)> {
+    Some((weapon_target(target)?.1, hit_range(packed)?))
 }
 
 fn hit_range(packed: u8) -> Option<String> {
@@ -412,21 +440,15 @@ pub(crate) fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
                             match code {
                                 2 => out.push_str(&half(m, record + 84)?.to_string()),
                                 3 => out.push_str(&hit_range(byte(m, record + 88)?)?),
-                                4 => out.push_str(
-                                    *[
-                                        "Fire", "Ice", "Elec", "Force", "Almighty", "Light",
-                                        "Dark", "Phys", "Gun",
-                                    ]
-                                    .get(usize::from(byte(m, record + 96)? & 31))?,
-                                ),
-                                5 => out.push_str(match byte(m, record + 89)? {
-                                    0 => "1 enemy",
-                                    6 => "Multi-enemies",
-                                    _ => return None,
-                                }),
+                                4 => out.push_str(weapon_element(m.plain_read32(record + 84)?)?),
+                                5 => out.push_str(weapon_target(byte(m, record + 89)?)?.0),
                                 6 => out.push_str(match byte(m, record + 91)? {
                                     0 => "None",
+                                    5 => "Poison",
+                                    6 => "Panic",
                                     7 => "Sleep",
+                                    8 => "Bind",
+                                    9 => "Sick",
                                     _ => return None,
                                 }),
                                 _ => return None,

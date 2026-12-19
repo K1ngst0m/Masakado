@@ -132,7 +132,10 @@ impl Ui {
             );
         }
         let amount = [r - 183, top, 106, 24];
-        if let Some([_, mp]) = item.armor.filter(|_| armor) {
+        if let Some((scope, hits)) = item.gun_range.as_ref().filter(|_| equipment) {
+            self.iv_name([r - 187, top + 1, 72, 22], foreground, scope, 0.5);
+            self.iv_number([r - 113, top, 42, 24], foreground, hits, 0.5);
+        } else if let Some([_, mp]) = item.armor.filter(|_| armor) {
             self.iv_number(
                 amount,
                 color(
@@ -194,6 +197,8 @@ impl Ui {
         };
         let value = if armor {
             "MP"
+        } else if v.equipment && v.items.iter().any(|i| i.gun_range.is_some()) {
+            "Target Hits"
         } else if v.equipment {
             "Change"
         } else if appraisal {

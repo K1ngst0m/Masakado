@@ -12,6 +12,7 @@ pub struct Item {
     pub id: u16,
     pub have: u32,
     pub power: Option<u32>,
+    pub gun_range: Option<(&'static str, String)>,
     pub armor: Option<[u16; 2]>,
     pub price: u32,
     pub new: bool,
@@ -113,6 +114,11 @@ impl Item {
             new,
             record,
             power,
+            gun_range: if kind == 3 && !sale {
+                crate::camp::gun_range(byte(m, record + 89)?, byte(m, record + 88)?)
+            } else {
+                None
+            },
             armor: if matches!(kind, 4..=7) {
                 Some([half(m, record + 102)?, half(m, record + 104)?])
             } else {
@@ -222,7 +228,8 @@ impl Shop {
         };
         if sort {
             let labels: &[&str] = match k {
-                0 => &["ATK", "Range", "Attacks", "Alphabetic"],
+                0 | 1 => &["ATK", "Range", "Attacks", "Alphabetic"],
+                2 => &["ATK", "Type", "Effect", "Alphabetic"],
                 3 | 5 => &["HP", "STR", "DEX", "MAG", "AGI", "LUC", "Alphabetic"],
                 4 => &["HP", "Element Type", "Alphabetic"],
                 6 => &["Function", "Alphabetic"],
@@ -458,6 +465,7 @@ mod tests {
                     record: 0,
                     have: 3,
                     power: None,
+                    gun_range: None,
                     armor: None,
                     price: 15,
                     new: false,

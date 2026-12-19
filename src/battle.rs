@@ -822,6 +822,21 @@ pub(crate) fn skill_help(m: &Memory, id: u32) -> Option<String> {
     expand_skill(&template, skill_info(m, id)?)
 }
 
+pub(crate) fn damage_element(value: u32) -> Option<&'static str> {
+    Some(match value {
+        0 => "Phys",
+        1 => "Gun",
+        2 => "Fire",
+        3 => "Ice",
+        4 => "Elec",
+        5 => "Force",
+        6 => "Light",
+        7 => "Dark",
+        17 => "Almighty",
+        _ => return None,
+    })
+}
+
 // USA 0x29cc80 uses bits 12..16 for the help element, independently
 // of the icon in bits 0..4. The fourth target bit is set on skill 127.
 fn expand_skill(template: &str, flags: u32) -> Option<String> {
@@ -839,18 +854,7 @@ fn expand_skill(template: &str, flags: u32) -> Option<String> {
     .get(((flags >> 5) & 15) as usize)?;
     let mut desc = template.replace("<help_prm 15>", target);
     if desc.contains("<help_prm 14>") {
-        let element = match (flags >> 12) & 31 {
-            0 => "Phys",
-            1 => "Gun",
-            2 => "Fire",
-            3 => "Ice",
-            4 => "Elec",
-            5 => "Force",
-            6 => "Light",
-            7 => "Dark",
-            17 => "Almighty",
-            _ => return None,
-        };
+        let element = damage_element((flags >> 12) & 31)?;
         desc = desc.replace("<help_prm 14>", element);
     }
     (!desc.contains('<') && desc != "Dummy").then_some(desc)
