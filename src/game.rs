@@ -72,6 +72,12 @@ fn decode(b: &[u8]) -> String {
         })
         .collect()
 }
+// The movie task is allocated before it starts and persists during shutdown.
+// State 5 with the decoder open was observed in both the dream and rooftop films.
+pub(crate) fn movie(m: &Memory) -> bool {
+    m.plain_read32(0x44d048) == Some(1)
+        && ptr(m, 0x44d04c).and_then(|t| m.plain_read32(t + 0x10)) == Some(5)
+}
 fn title(m: &Memory) -> Option<View> {
     let p = ptr(m, 0x44e300)?;
     let table = ptr(m, 0x493bd0)?;

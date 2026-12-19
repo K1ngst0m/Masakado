@@ -99,16 +99,16 @@ fn run() -> Result<()> {
     } else {
         None
     };
-    // The title artwork is framed for the original camera. Use the same
-    // fitted rectangle for projection, input and both presenters.
-    let layout_for = |view: &game::View| {
-        if !o.console && matches!(view, game::View::Title { .. }) {
+    // Keep the original framing of the logo and decoded movies. Movie
+    // decoding can overlap setup of the next scene's widescreen camera.
+    let layout_for = |view: &game::View, m: &zakuro_core::memory::Memory| {
+        if !o.console && (matches!(view, game::View::Title { .. }) || game::movie(m)) {
             projection::BASE
         } else {
             o.aspect
         }
     };
-    let mut layout = layout_for(&view);
+    let mut layout = layout_for(&view, &s.memory);
     let mut completed = scene.start;
     let mut faults = Vec::new();
     for frame in scene.start + 1..=o.frames {
@@ -135,8 +135,13 @@ fn run() -> Result<()> {
             controls.apply(&view, &mut input, click);
         }
         if !o.console {
+            let aspect = if matches!(view, game::View::Title { .. }) {
+                projection::BASE
+            } else {
+                o.aspect
+            };
             s.recompiled.as_mut().unwrap().plugin_state().unwrap().0[0] =
-                u64::from(layout.to_bits());
+                u64::from(aspect.to_bits());
         }
         s.set_input(input);
         let outcome = s.run_frame();
@@ -150,7 +155,7 @@ fn run() -> Result<()> {
         completed = frame;
         if !o.console || o.trace {
             view = game::View::read(&s.memory);
-            layout = layout_for(&view);
+            layout = layout_for(&view, &s.memory);
             if !o.console {
                 if let Some(title) = s.title.as_ref() {
                     ui.prepare(title, &view, &s.memory, frame)

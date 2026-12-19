@@ -637,7 +637,17 @@ impl Ui {
             self.actions_at(a, 1252, 72);
             return;
         }
-        // Compact command hints share a single rail along the top edge.
+        // Keep the middle of the picture clear for the speaker. The lower
+        // edge is reserved for dialogue, even between consecutive lines.
+        if a.len() >= 3 && a.iter().any(|a| a.1 == "Fast-forward") {
+            for (i, row) in a.chunks(2).enumerate() {
+                self.keycaps(row, 14 + 54 * i as i32);
+            }
+        } else {
+            self.keycaps(a, 14);
+        }
+    }
+    fn keycaps(&mut self, a: &[Action], y: i32) {
         // Width follows the live binding, including Enter and shoulder keys.
         let mut right = 1260;
         for Action(k, label) in a.iter().rev() {
@@ -662,19 +672,19 @@ impl Ui {
                     _ => 84,
                 };
             let x = right - w;
-            let bounds = [x, 14, w, 46];
-            self.rect([x - 3, 11, w + 6, 52], 0x566167, 230);
+            let bounds = [x, y, w, 46];
+            self.rect([x - 3, y - 3, w + 6, 52], 0x566167, 230);
             self.rect(bounds, 0x030509, 240);
             self.art.sprite(
                 &mut self.canvas,
                 "buttonhelp",
                 0,
                 2,
-                [x + 6, 21, cap, 32],
+                [x + 6, y + 7, cap, 32],
                 1.,
             );
-            self.text([x + 6, 21, cap, 32], INK, 24., legend);
-            self.text([x + cap + 6, 14, w - cap - 8, 46], PAPER, 26., label);
+            self.text([x + 6, y + 7, cap, 32], INK, 24., legend);
+            self.text([x + cap + 6, y, w - cap - 8, 46], PAPER, 26., label);
             self.hits.push((bounds, Intent::Key(*k)));
             right = x - 3;
         }
@@ -1081,6 +1091,7 @@ impl Ui {
                 if *phase == 2 {
                     self.actions_at(
                         &[
+                            Action(Pad::R, "Hide text"),
                             Action(Pad::B, "Delete"),
                             Action(Pad::Y, "End"),
                             Action(Pad::A, "OK"),
