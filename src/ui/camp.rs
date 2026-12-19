@@ -5,6 +5,7 @@ pub(super) struct Panel {
     pub(super) backdrop: Pixmap,
     full: Option<Pixmap>,
     keyboard: Option<Pixmap>,
+    pub(super) roster: Option<Pixmap>,
 }
 
 impl Panel {
@@ -21,6 +22,7 @@ impl Panel {
         Self {
             backdrop,
             keyboard: None,
+            roster: None,
             full: ((x | y) != 0).then_some(bg),
         }
     }

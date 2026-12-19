@@ -179,8 +179,24 @@ impl Ui {
         let rows = grid.capacity.div_ceil(4).max(1) as i32;
         let step = ((611 - top) / rows).min(if grid.compact { 44 } else { 82 });
         self.rect([0, 216, 520, 504], 0, 255);
-        self.art
-            .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 247, 520, 365], 1.);
+        // Cache only the static paper. Preserve destination coordinates on
+        // the first draw so the sampler rounds identically on later frames.
+        let area = tiny_skia::IntRect::from_xywh(0, 247, 520, 365).unwrap();
+        if let Some(bg) = &self.panel.roster {
+            let stride = self.canvas.width() as usize * 4;
+            let width = bg.width() as usize * 4;
+            let dst = &mut self.canvas.data_mut()[area.y() as usize * stride..];
+            for (out, src) in dst
+                .chunks_exact_mut(stride)
+                .zip(bg.data().chunks_exact(width))
+            {
+                out[..width].copy_from_slice(src);
+            }
+        } else {
+            self.art
+                .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 247, 520, 365], 1.);
+            self.panel.roster = self.canvas.clone_rect(area);
+        }
         for (x, part) in [(0, 30), (260, 31)] {
             self.art.sprite(
                 &mut self.canvas,
