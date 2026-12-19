@@ -1,7 +1,7 @@
 //! The live Camp command hierarchy and party/stock preview share the same
 //! controller. G orders the cards, S owns their current vitals and membership.
 use crate::{
-    game::{actions, ptr, string, Action, View},
+    game::{ptr, string, Action, View},
     pages::{byte, half, party, unit, Hero},
     stock::Stock,
 };
@@ -57,6 +57,7 @@ fn commands(
             &["Sword", "Head", "Upper Body", "Lower Body", "Accessory"],
         ),
         (3 | 5, 3, 7) => ("Equip", &crate::shop::GEAR),
+        (3, 5, 2) => ("Quest", &["Main", "Challenge"]),
         (3, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
         (3 | 20, 2, 2) => ("Stock", &["Summon", "Delete"]),
         (3, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
@@ -72,6 +73,7 @@ impl Camp {
         let selected = self.stock.selected.map_or(self.row, |x| x.index());
         match self.parent {
             "Burroughs" => ("burroughs", self.row),
+            "Quest" => ("camp_quest", self.row),
             "Item" => ("camp_item", self.row),
             "Equip" => ("camp_equip", self.row),
             "Stock" => ("camp_stock", self.row),
@@ -94,14 +96,21 @@ impl Camp {
             gear.keys.clear();
             return Some(View::Shop(gear));
         }
-        if !matches!(mode, 6 | 10 | 11 | 14 | 15 | 21 | 24 | 26 | 41 | 42)
-            || ptr(m, 0x44de2c).is_some()
+        if !matches!(
+            mode,
+            6 | 10 | 11 | 12 | 13 | 14 | 15 | 21 | 24 | 26 | 41 | 42
+        ) || ptr(m, 0x44de2c).is_some()
         {
             return None;
         }
         let root = ptr(m, 0x43da2c)?;
         if parent_id == 3 && (mode == 26 || mode == 41 && section == 26) {
             return crate::shop::Shop::equipment(m, c, mode == 41).map(View::Shop);
+        }
+        if parent_id == 1
+            && (matches!(mode, 10 | 12 | 13) || mode == 41 && matches!(section, 10 | 12 | 13))
+        {
+            return Inventory::read(m, c, ptr(m, 0x43e2ac)?).map(View::Inventory);
         }
         if matches!(mode, 14 | 21 | 41) {
             return Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills);
@@ -110,9 +119,6 @@ impl Camp {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
-        if mode == 10 && m.plain_read32(c + 0x24)? == 4 && parent_id == 1 {
-            return Inventory::read(m, c, s).map(View::Inventory);
-        }
         let g = ptr(m, 0x43dcf0)?;
         let stock = Stock::read(g, s, ptr(m, 0x43dd24), mode, |a| m.plain_read32(a))?;
         let (parent, labels, row) = match (mode, m.plain_read32(c + 0x24)?) {
@@ -388,51 +394,97 @@ pub(crate) fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
 pub struct Inventory {
     pub list: Vec<crate::battle::Entry>,
     pub row: usize,
+    pub start: usize,
+    pub total: usize,
+    pub title: &'static str,
+    pub sort: Option<usize>,
     pub keys: Vec<Action>,
     pub help: String,
     pub macca: u32,
 }
 impl Inventory {
     fn read(m: &Memory, c: u32, s: u32) -> Option<Self> {
-        let n = m.plain_read32(c + 0xcc)?;
-        let row = m
-            .plain_read32(c + 0xd0)?
-            .checked_add(m.plain_read32(c + 0xd4)?)?;
-        if n > 60 || row >= n {
+        let mode = m.plain_read32(c + 0x18)?;
+        let kind = match mode {
+            41 => m.plain_read32(c + 0x24)?,
+            11 => 10,
+            _ => mode,
+        };
+        // The three lists have independent cursors, order and quantity banks.
+        let (title, cursor, order, section, stride, first, qty, capacity) = match kind {
+            10 => ("Expendables", 0xb0, 0x147c, 1, 128, 1, 0x9964, 60),
+            12 => ("Relics", 0x114, 0x14f4, 3, 60, 951, 0x9fe0, 200),
+            13 => ("Key Items", 0x178, 0x1cc4, 0, 88, 831, 0x9874, 120),
+            _ => return None,
+        };
+        let n = m.plain_read32(c + cursor + 28)?;
+        let start = m.plain_read32(c + cursor + 36)?;
+        let row = m.plain_read32(c + cursor + 32)?;
+        let visible = m.plain_read32(c + cursor + 16)?;
+        if n > capacity || row >= visible || visible > 11 || start.checked_add(visible)? > n {
             return None;
         }
-        let (base, count) = crate::pages::table(m, 8, 1, 128)?;
-        let mut help = String::new();
+        let (base, count) = crate::pages::table(m, 8, section, stride)?;
         let mut list = Vec::new();
-        for i in 0..n {
-            let id = half(m, c + 0x147c + i * 2)? as u32;
-            if id == 0 || id > count {
+        let mut help = String::new();
+        for i in 0..visible {
+            let id = u32::from(half(m, c + order + 2 * (start + i))?);
+            let j = id.checked_sub(first)?;
+            if j >= count.min(capacity) {
                 return None;
             }
-            let entry = base + (id - 1) * 128;
-            if half(m, entry + 96)? as u32 != id {
+            let at = base + stride * j;
+            let (check, icon) = match kind {
+                10 => (96, byte(m, at + 108)? as u16),
+                12 => (32, 22),
+                _ => (80, if byte(m, at + 83)? == 15 { 27 } else { 23 }),
+            };
+            if u32::from(half(m, at + check)?) != id {
                 return None;
             }
-            let name = string(m, entry, 32)?;
-            let qty = half(m, s + 0x9962 + 2 * id)?;
-            let icon = byte(m, entry + 108)? as u16;
+            let name = string(m, at, 32)?;
+            let owned = half(m, s + qty + 2 * j)?;
+            let detail = format!("×{owned}");
             if i == row {
-                help = description(m, id, entry).unwrap_or_else(|| name.clone());
+                help = description(m, id, at).unwrap_or_else(|| name.clone());
+                if mode == 11 {
+                    help = format!("{name}   {detail}\n{}", help.replace('\n', "  "))
+                }
             }
             list.push(crate::battle::Entry {
                 name,
-                detail: format!("×{qty}"),
+                detail,
                 icon: Some(icon),
                 id: None,
             });
         }
-        let keys = match actions(m) {
+        let sort = if mode == 41 {
+            let z = ptr(m, 0x43dd24)?;
+            let i = m.plain_read32(z + 0x7a8)?;
+            if m.plain_read32(z + 0x798)? != 3 || i >= 3 {
+                return None;
+            }
+            let root = ptr(m, 0x43da2c)?;
+            help = format!(
+                "{}\n{}",
+                string(m, root + 0x4d0, 64)?,
+                string(m, root + 0x510, 64)?
+            );
+            Some(i as usize)
+        } else {
+            None
+        };
+        let keys = match crate::game::read_actions(m, true) {
             Some(View::Actions(a)) => a,
             _ => vec![],
         };
         Some(Self {
             list,
             row: row as usize,
+            start: start as usize,
+            total: n as usize,
+            title,
+            sort,
             keys,
             help,
             macca: m.plain_read32(s + 0x8c)?,

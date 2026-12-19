@@ -497,6 +497,8 @@ impl Atlas {
             ("Accessory", 53),
             ("Status", 54),
             ("Quest", 59),
+            ("Main", 59),
+            ("Challenge", 62),
             ("Mido", 65),
             ("Book", 68),
             ("View", 68),

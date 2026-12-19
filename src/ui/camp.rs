@@ -226,28 +226,99 @@ impl Ui {
         self.camp_help(&c.help, &c.keys)
     }
     pub(super) fn inventory(&mut self, v: &crate::camp::Inventory) {
-        self.heading("Item   /   Expendable", v.macca);
-        let start = v.row / 10 * 10;
+        self.heading("Item", v.macca);
+        self.align(
+            [660, 7, 202, 43],
+            PAPER,
+            27.,
+            &format!("{} / {}", v.start + v.row + 1, v.total),
+            1.,
+        );
+        let step = if v.list.len() > 10 { 43 } else { 47 };
+        self.rect([158, 75, 964, 36], 0xffa800, 255);
+        self.align([194, 75, 520, 36], INK, 27., v.title, 0.);
+        self.align([916, 75, 176, 36], INK, 25., "On Hand", 1.);
         for active in [false, true] {
-            for (i, entry) in v
+            for (i, e) in v
                 .list
                 .iter()
                 .enumerate()
-                .skip(start)
-                .take(10)
                 .filter(|(i, _)| (*i == v.row) == active)
             {
-                let y = 84 + 49 * (i - start) as i32;
-                let bounds = if active {
-                    [181, y - 4, 902, 54]
+                let y = 111 + i as i32 * step;
+                let b = if active {
+                    [144, y - 3, 978, step + 6]
                 } else {
-                    [197, y, 886, 45]
+                    [158, y, 964, step - 1]
                 };
-                self.move_row(entry, bounds, active);
-                self.hits.push((bounds, Intent::Move(i)));
+                self.destination(b, "", i, active, false);
+                let color = if active { LIME } else { INK };
+                if active {
+                    self.rect([144, y + step + 1, 978, 3], 0xd63512, 255);
+                }
+                if let Some(icon) = e.icon {
+                    self.art
+                        .sprite(&mut self.canvas, "icon", 1, icon, [192, y + 6, 32, 32], 1.);
+                }
+                self.align([231, y, 689, step], color, 32., &e.name, 0.);
+                self.rect([944, y + 3, 151, step - 6], 0x121115, 221);
+                self.align([947, y, 140, step], PAPER, 30., &e.detail, 1.);
+                if v.sort.is_none() {
+                    self.hits.push((b, Intent::Move(v.start + i)));
+                }
             }
         }
-        self.camp_help(&v.help, &v.keys)
+        let origin = if v.sort.is_some() {
+            595
+        } else {
+            128 + step * v.list.len() as i32
+        };
+        self.rect([158, origin, 964, 98], 0x111518, 246);
+        self.rect([158, origin, 4, 98], 0xffaa00, 255);
+        for (i, line) in v.help.lines().take(2).enumerate() {
+            self.align(
+                [177, origin + 5 + i as i32 * 43, 739, 43],
+                PAPER,
+                31.,
+                line,
+                0.,
+            );
+        }
+        self.actions_at(
+            &v.keys
+                .iter()
+                .filter(|k| k.1 == "Sort")
+                .cloned()
+                .collect::<Vec<_>>(),
+            1111,
+            origin + 25,
+        );
+        if let Some(index) = v.sort {
+            self.rect([0, 0, 1280, 592], INK, 157);
+            self.rect([423, 185, 434, 207], INK, 255);
+            self.rect([427, 189, 426, 42], 0xffa800, 255);
+            self.text([427, 189, 426, 42], INK, 32., "Sort");
+            for (i, label) in [
+                if v.title == "Expendables" {
+                    "Item Type"
+                } else {
+                    "Type"
+                },
+                "On Hand",
+                "Alphabetic",
+            ]
+            .iter()
+            .enumerate()
+            {
+                self.destination(
+                    [427, 231 + i as i32 * 52, 426, 52],
+                    label,
+                    i,
+                    index == i,
+                    true,
+                );
+            }
+        }
     }
     pub(super) fn heading(&mut self, parent: &str, macca: u32) {
         self.canvas

@@ -27,7 +27,7 @@ impl Ui {
             self.align([x + 12, top, w - 24, h / 2], PAPER, 30., line, 0.);
         }
     }
-    fn destination(
+    pub(super) fn destination(
         &mut self,
         [x, y, w, h]: Box2,
         label: &str,

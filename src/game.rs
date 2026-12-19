@@ -235,7 +235,17 @@ impl View {
                 Some(i) => ("skill_sort", i),
                 None => ("camp_skills", v.start + v.row),
             },
-            Self::Inventory(c) => ("inventory", c.row),
+            Self::Inventory(c) => match c.sort {
+                Some(i) => ("inventory_sort", i),
+                None => (
+                    match c.title {
+                        "Key Items" => "key_items",
+                        "Relics" => "relics",
+                        _ => "inventory",
+                    },
+                    c.start + c.row,
+                ),
+            },
             Self::Level(v) => ("level", v.row),
             Self::Battle(v) => v.tag(),
             Self::Lesson(v) => match v.phase {
@@ -307,6 +317,8 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [6, 0, 0x45, 0] => Action(Pad::R, "Have"),
             [5, 0, 0x1c, 0] => Action(Pad::L, "All"),
             [6, 0, 0x1c, 0] => Action(Pad::R, "All"),
+            [5, 0, 0x2e, 0] => Action(Pad::L, "Info"),
+            [6, 0, 0x2e, 0] => Action(Pad::R, "Info"),
             [5, 0, 0x30, 0] => Action(Pad::L, "Brief"),
             [6, 0, 0x30, 0] => Action(Pad::R, "Brief"),
             [1, 0, 0x32, 0] => Action(Pad::A, "Give"),
