@@ -40,7 +40,7 @@ impl Stock {
         let phase = get(0x1c)?;
         let modal = phase == 15;
         match (camp, phase) {
-            (6, 1) | (11, 8) | (24, 8 | 4 | 6 | 15) | (42, 15) => (),
+            (6, 1) | (11 | 15, 8) | (24, 8 | 4 | 6 | 15) | (42, 15) => (),
             _ => return None,
         }
         let sort = if modal {

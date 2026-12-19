@@ -70,13 +70,14 @@ impl Camp {
             "Stock" => ("camp_stock", self.row),
             "Summon" => ("summon", selected),
             "Use item" => ("recipient", selected),
+            "Use skill" => ("skill_recipient", selected),
             _ => ("camp", self.row),
         }
     }
     pub fn read(m: &Memory) -> Option<View> {
         let c = ptr(m, 0x43da90)?;
         let mode = m.plain_read32(c + 0x18)?;
-        if !matches!(mode, 6 | 10 | 11 | 24 | 42) || ptr(m, 0x44de2c).is_some() {
+        if !matches!(mode, 6 | 10 | 11 | 15 | 24 | 42) || ptr(m, 0x44de2c).is_some() {
             return None;
         }
         let root = ptr(m, 0x43da2c)?;
@@ -108,6 +109,7 @@ impl Camp {
             }
             (24, 22) => ("Summon", vec![], 0),
             (11, 5) => ("Use item", vec![], 0),
+            (15, 5) => ("Use skill", vec![], 0),
             _ => return None,
         };
         let mut help = string(m, root + 0x4d0, 64)?;
@@ -120,6 +122,29 @@ impl Camp {
             if let Some(items) = Inventory::read(m, c, s) {
                 help = items.help;
             }
+        }
+        if mode == 15 {
+            let row = m.plain_read32(c + 0x1fc)?;
+            let count = m.plain_read32(c + 0x1f4)?;
+            if row >= count || count > 200 {
+                return None;
+            }
+            let entry = c + 0xe3c + 8 * row;
+            let id = m.plain_read32(entry)?;
+            let (name, cost) = crate::battle::skill(m, id)?;
+            let caster = match m.plain_read32(entry + 4)? {
+                u32::MAX => Hero::read(m)?,
+                i @ 0..24 => unit(m, s, i as u8)?,
+                _ => return None,
+            };
+            let desc = crate::battle::skill_help(m, id).unwrap_or_default();
+            help = format!(
+                "{}    {}    {} MP\n{}",
+                caster.name,
+                name,
+                cost,
+                desc.replace('\n', "    ")
+            );
         }
         if help.is_empty() && mode == 6 {
             return None;

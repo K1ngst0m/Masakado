@@ -346,7 +346,7 @@ pub(crate) fn skill_flags(m: &Memory, id: u32) -> Option<u8> {
     }
     byte(m, base + (id - 1) * 104 + 40)
 }
-fn skill_help(m: &Memory, id: u32) -> Option<String> {
+pub(crate) fn skill_help(m: &Memory, id: u32) -> Option<String> {
     let flags = skill_flags(m, id)?;
     let (base, count) = table(m, 17, 1, 102)?;
     if !(1..=count).contains(&id) {
