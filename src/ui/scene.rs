@@ -21,16 +21,20 @@ pub(crate) fn sheet(view: &View) -> bool {
     }
 }
 
+pub(crate) fn sheet_dialogue(view: &View) -> bool {
+    matches!(
+        view.tag().0,
+        "book_prompt" | "book_confirm" | "book_notice" | "fusion_notice"
+    )
+}
+
 impl Ui {
     pub(crate) fn regions(&self) -> Vec<Region> {
         let [w, h] = self.viewport;
         let (top, left) = ((720 - h) / 2, (1280 - w) / 2);
         let mut out = Vec::new();
         let mut add = |source, dest| out.push(Region { source, dest });
-        let talking = matches!(
-            self.previous.tag().0,
-            "book_prompt" | "book_confirm" | "book_notice" | "fusion_notice"
-        );
+        let talking = sheet_dialogue(&self.previous);
         let mut dialogue_edge = None;
         match &self.previous {
             View::Apps(v) if matches!(v.mode, 4 | 7) => {
@@ -52,31 +56,30 @@ impl Ui {
             _ if sheet(&self.previous) => {
                 // Keep the portrait at native height including the original
                 // overlapping wings and header. Reflow vitals beside attributes.
-                // Keep the overlap at the name band, then start just
-                // beyond the native MP readout to avoid duplicating digits.
-                let right = 1280 - left;
+                // Both halves share the 1280-wide interaction canvas. On
+                // ultrawide displays keep the extra margin outside the pair.
+                let right = 1280;
                 let width = (209 * h + 120) / 240;
                 let seam = right - width;
                 add([191, 0, 209, 240], [seam, top, width, h]);
                 if talking {
                     dialogue_edge = Some((191, seam));
                 }
-                let wing = (17 * h + 120) / 240;
-                add(
-                    [174, 0, 17, 36],
-                    [seam - wing, top, wing, (36 * h + 120) / 240],
-                );
-                add([0, 11, 174, 23], [0, 0, 520, 69]);
-                add([0, 35, 190, 80], [0, 76, 266, 112]);
-                let rows = if talking { 48 } else { 104 };
-                add([0, 115, 180, rows], [268, 70, 252, (rows * 7 + 2) / 5]);
+                // Match the same scanlines on either side of the seam.
+                // The top of a demon's wing can extend well into the name.
+                let band_end = top + (34 * h + 120) / 240;
+                add([0, 0, 191, 34], [0, top, seam, band_end - top]);
+                let data_y = band_end.max(76);
+                add([0, 35, 190, 80], [0, data_y, 266, 112]);
+                let rows = if talking { 48 } else { 81 };
+                add([0, 115, 180, rows], [268, data_y, 252, (rows * 7 + 2) / 5]);
             }
             View::Shop(v) if v.equipment || v.fitting => {
                 // During fitting, the ledger is on the left of the native
                 // sheet and each stat has a second, prospective value.
                 let speech = self.shop_speech_tail != 0;
                 let width = (180 * h + 120) / 240;
-                let seam = 1280 - left - width;
+                let seam = 1280 - width;
                 add([220, 0, 180, 240], [seam, top, width, h]);
                 if speech {
                     dialogue_edge = Some((220, seam));

@@ -149,8 +149,9 @@ fn run() -> Result<()> {
         if !o.console {
             s.gpu.immediate_transform = match &view {
                 game::View::Shop(v) if v.fitting && v.message() => {
-                    Some((1., projection::shop_message))
+                    Some((1., projection::sheet_message))
                 }
+                _ if ui::sheet_dialogue(&view) => Some((1., projection::sheet_message)),
                 _ if ui::sheet(&view)
                     || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open") =>
                 {

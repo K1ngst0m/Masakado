@@ -90,6 +90,14 @@ pub fn sheet_footer(
 }
 
 fn footer_sprite(bounds: [f32; 4], z: f32, uv: [f32; 2]) -> bool {
+    // The Skills tab adds five empty comparison cells behind the
+    // portrait. On the smith screen those cells hold actual stat deltas,
+    // so this predicate only runs with the profile sheet transform.
+    if z == 40. / 256. && uv == [9., 21.] {
+        if let [181., 118. | 134. | 150. | 166. | 182., 216., end] = bounds {
+            return end == bounds[1] + 14.;
+        }
+    }
     if z != 127. / 256. {
         return false;
     }
@@ -109,16 +117,22 @@ fn footer_sprite(bounds: [f32; 4], z: f32, uv: [f32; 2]) -> bool {
 fn keep_portrait_and_other_screens_in_the_same_band() {
     let z = 127. / 256.;
     let rect = [-22., 219., 422., 235.];
+    for y in [118., 134., 150., 166., 182.] {
+        let cell = [181., y, 216., y + 14.];
+        assert!(footer_sprite(cell, 40. / 256., [9., 21.]));
+        assert!(!footer_sprite(cell, z, [9., 21.]));
+        assert!(!footer_sprite(cell, 40. / 256., [10., 21.]));
+    }
     assert!(footer_sprite(rect, z, [0., 24.]));
     assert!(!footer_sprite(rect, 255. / 256., [0., 24.]));
     assert!(!footer_sprite([191., 222., 200., 231.], z, [2., 10.]));
     assert!(footer_sprite([191., 222., 200., 231.], z, [8., 0.]));
 }
 
-// The smith leaves the Ag/Lu bars and equipment comparison behind the
-// translucent dialogue. Only remove those sprites while fitting a purchase.
+// The smith and Mido leave the Ag/Lu bars and equipment comparison
+// behind translucent dialogue. Keep the band clean during speech.
 // The text, its frame and the underlying model use different depths.
-pub fn shop_message(
+pub fn sheet_message(
     _: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
@@ -128,6 +142,7 @@ pub fn shop_message(
     if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
+    sheet_footer(1., regs, vs, vertices);
     let [x, y, z, _] = vertices[0][0];
     let [r, b, ..] = vertices[3][0];
     if y >= 163.

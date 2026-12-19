@@ -12,7 +12,7 @@ mod mido;
 mod paper;
 mod roster;
 mod scene;
-pub(crate) use scene::{sheet, Region};
+pub(crate) use scene::{sheet, sheet_dialogue, Region};
 mod shop;
 mod skills;
 mod status;
