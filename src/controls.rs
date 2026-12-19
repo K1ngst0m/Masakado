@@ -119,6 +119,12 @@ impl Controls {
             {
                 (b.target.unwrap(), to)
             }
+            (View::Town(v), Intent::Move(to)) if to < v.rows.len() => (v.row, to),
+            (View::Challenges(v), Intent::Move(to)) => match v.sort {
+                Some(i) if to < 5 => (i, to),
+                None if to < v.rows.len() => (v.row, to),
+                _ => return,
+            },
             (View::Inventory(v), Intent::Move(to)) if to < v.list.len() => (v.row, to),
             (View::Camp(c), Intent::Move(to)) if to < 6 && c.stock.sort.is_some() => {
                 (c.stock.sort.unwrap(), to)
@@ -218,6 +224,7 @@ mod tests {
         c.apply(&View::ResultNext, &mut i, Some(Intent::Key(Pad::A)));
         assert_eq!(i.buttons, Pad::A);
         let choice = View::Choice {
+            help: Default::default(),
             keys: Vec::new(),
             rows: vec!["Yes".into(), "No".into()],
             row: 0,

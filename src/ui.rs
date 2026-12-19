@@ -1,4 +1,5 @@
 mod camp;
+mod destinations;
 use crate::{
     controls::Intent,
     game::{Action, View},
@@ -15,6 +16,7 @@ type Box2 = [i32; 4];
 pub struct Ui {
     canvas: Pixmap,
     panel: camp::Panel,
+    previews: std::collections::HashMap<u16, Option<Pixmap>>,
     font: FontArc,
     art: crate::iv_art::Atlas,
     motion: crate::motion::Motion,
@@ -36,6 +38,7 @@ impl Ui {
     pub fn new(title: Option<&zakuro_fs::Title>, aspect: f32) -> Result<Self> {
         let art = title.map(crate::iv_art::Atlas::load).unwrap_or_default();
         Ok(Self {
+            previews: Default::default(),
             motion: Default::default(),
             list_motion: Default::default(),
             target_since: None,
@@ -145,6 +148,15 @@ impl Ui {
             self.target_since = None;
         }
         let (context, row) = match view {
+            View::Town(t) => {
+                if let Some(id) = t.image {
+                    self.previews
+                        .entry(id)
+                        .or_insert_with(|| crate::town::preview(title, id));
+                }
+                (0x100000000 + u64::from(t.area), t.row)
+            }
+            View::Challenges(q) => (500 + u64::from(q.sort.is_some()), q.sort.unwrap_or(q.row)),
             View::Camp(c) => (1 + c.labels.len() as u64, c.row),
             View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
             View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
@@ -806,6 +818,8 @@ impl Ui {
                 }
                 self.actions_at(&[Action(Pad::B, "Back"), Action(Pad::A, "OK")], 1220, 574);
             }
+            View::Town(v) => self.town(v),
+            View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
             View::Inventory(v) => self.inventory(v),
             View::Apps(v) => {
@@ -994,7 +1008,15 @@ impl Ui {
                     self.text(b, LIME, 44., label);
                 }
             }
-            View::Choice { rows, row, keys } => {
+            View::Choice {
+                rows,
+                row,
+                keys,
+                help,
+            } => {
+                if help.iter().any(|s| !s.is_empty()) {
+                    self.travel_help([44, 338, 560, 90], help);
+                }
                 self.actions(keys);
                 self.choice(rows, *row);
             }
@@ -1078,14 +1100,16 @@ impl Ui {
             quality: FilterQuality::Bilinear,
             ..Default::default()
         };
-        out.draw_pixmap(
-            0,
-            0,
-            src,
-            &paint,
-            Transform::from_scale(width as f32 / *w as f32, height as f32 / *h as f32),
-            None,
-        );
+        let transform = if let Some([x, y, rw, rh]) = self.detail_rect() {
+            out.fill(tiny_skia::Color::from_rgba8(9, 13, 15, 255));
+            Transform::from_scale(rw / *w as f32, rh / *h as f32).post_translate(
+                x + (width - 1280) as f32 * 0.5,
+                y + (height - 720) as f32 * 0.5,
+            )
+        } else {
+            Transform::from_scale(width as f32 / *w as f32, height as f32 / *h as f32)
+        };
+        out.draw_pixmap(0, 0, src, &paint, transform, None);
         if self.previous != View::Hidden {
             let layer = self.layer();
             let (x, y) = (

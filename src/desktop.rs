@@ -3,6 +3,8 @@ use crate::{Options, Result};
 mod presenter;
 #[derive(Default)]
 pub struct Pictures<'a> {
+    details_revision: u64,
+    details: Layer<'a>,
     composed: Option<presenter::FrameTexture<'a>>,
 }
 use sdl3::{
@@ -267,7 +269,9 @@ impl Desktop {
             return Ok(false);
         }
         let (w, h) = crate::ui::extent(aspect);
+        let detail = ui.and_then(crate::ui::Ui::detail_rect);
         let pixels = {
+            let ui = if detail.is_some() { None } else { ui };
             let target = self.target(creator, pictures, (w, h))?;
             let [cw, ch] = ui.map_or([0, 0], |v| [v.layer().width(), v.layer().height()]);
             let params = zakuro_gpu::DisplayParams {
@@ -299,11 +303,15 @@ impl Desktop {
         }
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
-        self.canvas.copy(
-            &frame.texture,
-            None,
-            viewport(self.canvas.output_size()?, aspect),
-        )?;
+        let dst = viewport(self.canvas.output_size()?, aspect);
+        self.canvas
+            .copy(&frame.texture, None, detail_view(dst, detail))?;
+        if let (Some(ui), Some(_)) = (ui, detail) {
+            std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
+            let res = self.draw_layer(creator, &mut pictures.details, ui, dst);
+            std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
+            res?;
+        }
         if extra {
             self.deadline += self.cadence.consume();
         }
@@ -333,58 +341,84 @@ impl Desktop {
         let dst = viewport(self.canvas.output_size()?, aspect);
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
-        self.canvas.copy(t, None, dst)?;
+        self.canvas.copy(
+            t,
+            None,
+            detail_view(dst, ui.and_then(crate::ui::Ui::detail_rect)),
+        )?;
         if let Some(ui) = ui {
-            let layer = ui.layer();
-            let (cw, ch) = (layer.width(), layer.height());
-            if overlay.as_ref().is_none_or(|tex| {
-                let q = tex.query();
-                (q.width, q.height) != (cw, ch)
-            }) {
-                self.overlay_revision = 0;
-                let tex = creator.create_texture_streaming(PixelFormat::RGBA32, cw, ch)?;
-                // tiny-skia stores premultiplied color. The SDL renderer and
-                // texture are live on this thread for the entire call.
-                if !unsafe {
-                    sdl3::sys::render::SDL_SetTextureBlendMode(
-                        tex.raw(),
-                        sdl3::sys::blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED,
-                    )
-                } {
-                    return Err(sdl3::get_error().into());
-                }
-                *overlay = Some(tex);
-            }
-            let tex = overlay.as_mut().unwrap();
-            if self.overlay_revision != ui.revision {
-                if let Some([[x, y, r, b]]) = ui
-                    .damage
-                    .filter(|_| self.overlay_revision.wrapping_add(1) == ui.revision)
-                {
-                    let start = (y * cw + x) as usize * 4;
-                    tex.update(
-                        sdl3::rect::Rect::new(x as i32, y as i32, r - x, b - y),
-                        &layer.data()[start..],
-                        cw as usize * 4,
-                    )?;
-                } else {
-                    tex.update(None, layer.data(), cw as usize * 4)?;
-                }
-                self.overlay_revision = ui.revision;
-            }
-            let k = (dst.w / 1280.).min(dst.h / 720.);
-            let rect = FRect::new(
-                dst.x + dst.w / 2. - cw as f32 * 0.5 * k,
-                dst.y + dst.h / 2. - ch as f32 * 0.5 * k,
-                cw as f32 * k,
-                ch as f32 * k,
-            );
-            self.canvas.copy(tex, None, rect)?;
+            self.draw_layer(creator, overlay, ui, dst)?;
         }
         self.read_capture()?;
         self.present();
         Ok(())
     }
+    fn draw_layer<'a>(
+        &mut self,
+        creator: &'a TextureCreator<WindowContext>,
+        overlay: &mut Layer<'a>,
+        ui: &crate::ui::Ui,
+        dst: FRect,
+    ) -> Result<()> {
+        let layer = ui.layer();
+        let (cw, ch) = (layer.width(), layer.height());
+        if overlay.as_ref().is_none_or(|tex| {
+            let q = tex.query();
+            (q.width, q.height) != (cw, ch)
+        }) {
+            self.overlay_revision = 0;
+            let tex = creator.create_texture_streaming(PixelFormat::RGBA32, cw, ch)?;
+            // tiny-skia stores premultiplied color. The SDL renderer and
+            // texture are live on this thread for the entire call.
+            if !unsafe {
+                sdl3::sys::render::SDL_SetTextureBlendMode(
+                    tex.raw(),
+                    sdl3::sys::blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED,
+                )
+            } {
+                return Err(sdl3::get_error().into());
+            }
+            *overlay = Some(tex);
+        }
+        let tex = overlay.as_mut().unwrap();
+        if self.overlay_revision != ui.revision {
+            if let Some([[x, y, r, b]]) = ui
+                .damage
+                .filter(|_| self.overlay_revision.wrapping_add(1) == ui.revision)
+            {
+                let start = (y * cw + x) as usize * 4;
+                tex.update(
+                    sdl3::rect::Rect::new(x as i32, y as i32, r - x, b - y),
+                    &layer.data()[start..],
+                    cw as usize * 4,
+                )?;
+            } else {
+                tex.update(None, layer.data(), cw as usize * 4)?;
+            }
+            self.overlay_revision = ui.revision;
+        }
+        let k = (dst.w / 1280.).min(dst.h / 720.);
+        let rect = FRect::new(
+            dst.x + dst.w / 2. - cw as f32 * 0.5 * k,
+            dst.y + dst.h / 2. - ch as f32 * 0.5 * k,
+            cw as f32 * k,
+            ch as f32 * k,
+        );
+        self.canvas.copy(tex, None, rect)?;
+        Ok(())
+    }
+}
+fn detail_view(dst: FRect, detail: Option<[f32; 4]>) -> FRect {
+    let Some([x, y, w, h]) = detail else {
+        return dst;
+    };
+    let k = (dst.w / 1280.).min(dst.h / 720.);
+    FRect::new(
+        dst.x + dst.w * 0.5 + (x - 640.) * k,
+        dst.y + dst.h * 0.5 + (y - 360.) * k,
+        w * k,
+        h * k,
+    )
 }
 fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
     let height = (h as f32).min(w as f32 / aspect);

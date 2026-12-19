@@ -12,6 +12,8 @@ pub enum View {
         saving: bool,
         empty: String,
     },
+    Town(crate::town::Town),
+    Challenges(crate::quest::Challenges),
     Camp(crate::camp::Camp),
     Inventory(crate::camp::Inventory),
     Battle(Battle),
@@ -20,6 +22,7 @@ pub enum View {
     Level(Level),
     ResultNext,
     Choice {
+        help: [String; 2],
         keys: Vec<Action>,
         rows: Vec<String>,
         row: usize,
@@ -166,12 +169,19 @@ impl View {
             .or_else(|| Battle::read(m).map(Self::Battle))
             .or_else(|| title(m))
             .or_else(|| name(m))
+            .or_else(|| crate::quest::Challenges::read(m).map(Self::Challenges))
+            .or_else(|| crate::town::Town::read(m).map(Self::Town))
             .or_else(|| actions(m))
             .unwrap_or_default()
     }
     pub fn tag(&self) -> (&'static str, usize) {
         match self {
             Self::Files { row, saving, .. } => (if *saving { "save" } else { "load" }, *row),
+            Self::Town(t) => ("town", t.row),
+            Self::Challenges(q) => match q.sort {
+                Some(i) => ("quest_sort", i),
+                None => ("challenges", q.start + q.row),
+            },
             Self::Camp(c) => c.tag(),
             Self::Inventory(c) => ("inventory", c.row),
             Self::Level(v) => ("level", v.row),
@@ -211,11 +221,13 @@ fn engage(m: &Memory) -> Option<View> {
 }
 pub(crate) fn actions(m: &Memory) -> Option<View> {
     let root = ptr(m, 0x43da2c)?;
-    if m.plain_read32(root + 0x10)? & 255 != 2 {
+    let phase = m.plain_read32(root + 0x10)? & 255;
+    if !matches!(phase, 1 | 2) {
         return None;
     }
     let b = bytes(m, root + 0x494, 60)?;
-    if b[48] != 1 {
+    // The Tavern owns its keys during the first four ticks of entry.
+    if b[48] != 1 || (phase == 1 && b[8..12] != [4, 0, 0x50, 0]) {
         return None;
     }
     let mut commands = Vec::new();
@@ -223,6 +235,12 @@ pub(crate) fn actions(m: &Memory) -> Option<View> {
         let action = match slot {
             [18, 0, 0x51 | 0, 0] => continue,
             [4, 0, 8, 0] => Action(Pad::Y, "Zoom in"),
+            [4, 0, 0x50, 0] => Action(Pad::Y, "Quest"),
+            [5, 0, 0x30, 0] => Action(Pad::L, "Brief"),
+            [6, 0, 0x30, 0] => Action(Pad::R, "Brief"),
+            [1, 0, 0x31, 0] => Action(Pad::A, "Take"),
+            [1, 0, 0x33, 0] => Action(Pad::A, "Abandon"),
+            [4, 0, 0x33, 0] => Action(Pad::Y, "Abandon"),
             [4, 0, 7, 0] => Action(Pad::Y, "Zoom out"),
             [3, 0, 11, 0] => Action(Pad::X, "Sort"),
             [5, 0, 25, 0] => Action(Pad::L, "Profile"),
@@ -300,5 +318,16 @@ fn choices(m: &Memory) -> Option<View> {
         Some(View::Actions(keys)) => keys,
         _ => Vec::new(),
     };
-    Some(View::Choice { rows, row, keys })
+    let mut help = Default::default();
+    if keys.contains(&Action(Pad::Y, "Quest")) {
+        if let Some(p) = ptr(m, 0x43da2c) {
+            help = [0x4d0, 0x510].map(|o| string(m, p + o, 64).unwrap_or_default());
+        }
+    }
+    Some(View::Choice {
+        rows,
+        row,
+        keys,
+        help,
+    })
 }

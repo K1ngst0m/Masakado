@@ -11,10 +11,12 @@ mod motion;
 mod options;
 mod pages;
 mod projection;
+mod quest;
 #[path = "../engine/src/scene.rs"]
 mod scene;
 mod stock;
 mod targets;
+mod town;
 mod ui;
 use options::Options;
 use sha2::{Digest, Sha256};
