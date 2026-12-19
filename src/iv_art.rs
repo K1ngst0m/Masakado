@@ -668,6 +668,7 @@ impl Atlas {
         }
         for (label, id) in [
             ("Skill", 239),
+            ("DDS", 240),
             ("Item", 241),
             ("Talk", 242),
             ("Swap", 243),

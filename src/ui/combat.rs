@@ -268,27 +268,44 @@ impl Ui {
         }
     }
     pub(super) fn battle_grid(&mut self, b: &Battle) {
-        let start = b.selected / 6 * 6;
+        // Items already arrive as a window into the guest order. The
+        // skill grid is a full list. Keep six rows visible in both cases.
+        let start = b.selected.saturating_sub(5);
         let rows = b.list.iter().enumerate().skip(start).take(6);
         let top = 638 - 43 * rows.len() as i32;
-        if b.list.len() > 6 {
+        if b.total > rows.len() {
+            let first = b.first + start;
+            let height = 638 - top;
+            let x = EDGE + 3;
+            self.rect([x, top, 30, height], INK, 226);
+            self.scroll_track([x, top + 5, 30, height - 10], first, rows.len(), b.total);
+            if first > 0 {
+                self.hits
+                    .push(([x, top, 30, height / 2], Intent::Key(Pad::UP)));
+            }
+            if first + rows.len() < b.total {
+                self.hits.push((
+                    [x, top + height / 2, 30, height / 2],
+                    Intent::Key(Pad::DOWN),
+                ));
+            }
             self.rect([EDGE - 110, top - 34, 110, 29], INK, 239);
-            self.text(
-                [EDGE - 110, top - 34, 110, 29],
+            self.iv_number(
+                [EDGE - 104, top - 31, 98, 24],
                 GOLD,
-                24.,
-                &format!("{} / {}", b.selected + 1, b.list.len()),
+                &format!("{}/{}", b.first + b.selected + 1, b.total),
+                0.5,
             );
         }
         for active in [false, true] {
             for (i, entry) in rows.clone().filter(|(i, _)| (*i == b.selected) == active) {
-                let lift = self.list_motion.lift(i);
+                let lift = self.list_motion.lift(b.first + i);
                 let grow = (13. * lift).round() as i32;
                 let dy = (3. * lift).round() as i32;
                 let y = top + 43 * (i - start) as i32;
                 let area = [EDGE - 312 - grow, y - dy, 312 + grow, 42 + 2 * dy];
-                self.move_row(entry, area, active);
-                self.hits.push((area, Intent::Move(i)));
+                self.move_ink(entry, area, active, b.dimmed & (1 << i) != 0);
+                self.hits.push((area, Intent::Move(b.first + i)));
             }
         }
     }
@@ -297,6 +314,52 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scrolled_items_use_absolute_hits_and_keep_disabled_rows_inspectable() {
+        use crate::controls::Controls;
+        use zakuro_core::services::hid::InputState;
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let b = Battle {
+            actor: 0,
+            mode: 10,
+            first: 2,
+            total: 8,
+            selected: 5,
+            dimmed: 0b011000,
+            list: (0..6)
+                .map(|i| crate::battle::Entry {
+                    name: i.to_string(),
+                    detail: "×1".to_string(),
+                    id: None,
+                    icon: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        ui.list_motion.advance(1, 5, 1);
+        ui.battle_grid(&b);
+        let click = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+        assert_eq!(click(1240., 418.), Some(Intent::Key(Pad::UP)));
+        assert_eq!(click(1240., 600.), None);
+        assert_eq!(click(960., 398.), Some(Intent::Move(2)));
+        assert_eq!(click(960., 614.), Some(Intent::Move(7)));
+        let grey = click(960., 574.);
+        assert_eq!(grey, Some(Intent::Move(6)));
+        let mut view = View::Battle(b);
+        let input = |v: &View, intent| {
+            let mut state = InputState::default();
+            Controls::default().apply(v, &mut state, intent);
+            state.buttons
+        };
+        assert_eq!(input(&view, grey), Pad::UP);
+        assert_eq!(input(&view, click(960., 614.)), Pad::A);
+        assert!(input(&view, Some(Intent::Move(0))).is_empty());
+        if let View::Battle(b) = &mut view {
+            b.selected = 4;
+        }
+        assert!(input(&view, grey).is_empty());
+    }
+
     #[test]
     fn only_the_guest_left_plate_requests_space() {
         use zakuro_gpu::{

@@ -290,9 +290,14 @@ impl Controls {
                 (b.row, to)
             }
             (View::Battle(b), Intent::Move(to))
-                if matches!(b.mode, 8 | 10 | 12) && to < b.list.len() =>
+                if matches!(b.mode, 8 | 10 | 12)
+                    && (b.first..b.first + b.list.len()).contains(&to) =>
             {
-                (b.selected, to)
+                let current = b.first + b.selected;
+                if current == to && b.dimmed & (1 << b.selected) != 0 {
+                    return;
+                }
+                (current, to)
             }
             (View::SkillChange(v), Intent::Move(to)) if v.inspect && to <= v.old.len() => {
                 (v.focus, to)

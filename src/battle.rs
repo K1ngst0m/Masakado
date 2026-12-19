@@ -5,6 +5,7 @@ use crate::pages::{byte, half, party, table, Hero};
 use zakuro_core::memory::Memory;
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Battle {
     pub members: Vec<(usize, Hero)>,
     pub partner: Option<Partner>,
@@ -14,6 +15,9 @@ pub struct Battle {
     pub row: usize,
     pub commands: Vec<String>,
     pub list: Vec<Entry>,
+    pub first: usize,
+    pub total: usize,
+    pub dimmed: u16,
     pub help: String,
     pub selected: usize,
     pub target: Option<usize>,
@@ -38,14 +42,104 @@ impl Entry {
         }
     }
 }
-fn commands(actor: u32, count: u32) -> &'static [&'static str] {
-    match (actor, count) {
-        (0, 4) => &["Skill", "Item", "Flee", "Next"],
-        (0, 6) => &["Skill", "Item", "Talk", "Swap", "Flee", "Next"],
-        (1..=3, 3) => &["Skill", "Flee", "Next"],
-        (1..=3, 4) => &["Skill", "Swap", "Flee", "Next"],
-        _ => &[],
+// USA 0x292bb8 checks the complete skill list. The battle grid omits
+// passives, including both kinds of Knowhow that grant Item.
+fn item_knowhow(m: &Memory, s: u32, actor: u32) -> Option<bool> {
+    let index = u32::from(byte(m, s + 0x9193 + actor)?);
+    if index >= 24 {
+        return None;
     }
+    let d = s + 0x11c + 0x604 * index;
+    for i in 0..8 {
+        let id = u32::from(half(m, d + 0x34 + i * 2)?);
+        if (401..=500).contains(&id) {
+            let (base, n) = table(m, 4, 1, 60)?;
+            let row = base + (id - 401) * 60;
+            if id - 401 >= n || u32::from(half(m, row + 32)?) != id {
+                return None;
+            }
+            if byte(m, row + 0x35)? != 0 {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+fn command_labels(mask: u16, count: u32) -> Option<Vec<&'static str>> {
+    if mask.count_ones() != count || !(2..=8).contains(&count) || mask & !0x1fe != 0 {
+        return None;
+    }
+    let names = [
+        "Skill", "DDS", "Item", "Talk", "Swap", "Flee", "Fusion", "Next",
+    ];
+    Some(
+        names
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, name)| (mask & (2 << i) != 0).then_some(name))
+            .collect(),
+    )
+}
+
+// USA 0x297f40 tests BattleComTable IDs in ascending order. Different
+// unlocks can have the same count. Recheck against the live rail.
+fn commands(m: &Memory, q: u32, actor: u32, count: u32) -> Option<Vec<&'static str>> {
+    let s = ptr(m, 0x43e2ac)?;
+    let j = ptr(m, q)?;
+    let (rows, n) = table(m, 22, u32::from(actor != 0), 96)?;
+    if actor > 3 || n > 9 {
+        return None;
+    }
+    let restricted = m.plain_read32(j + 0x44a0)? & 0x40000 != 0;
+    let enabled = |base: u32, bit: u16| -> Option<bool> {
+        Some(bit == 0 || byte(m, base + u32::from(bit / 8))? & (1 << (bit % 8)) != 0)
+    };
+    let mut mask = 0u16;
+    for i in 0..n {
+        let row = rows + 96 * i;
+        let id = byte(m, row)?;
+        if !(1..=8).contains(&id)
+            || byte(m, row + 1)? != 1
+            || !enabled(s + 0xb9a4, half(m, row + 0x5c)?)?
+            || !enabled(s + 0x981e, half(m, row + 0x5e)?)?
+            || (restricted && byte(m, row + 0x5b)? != 0)
+        {
+            continue;
+        }
+        match id {
+            2 => {
+                // USA 0x293c2c checks twelve DDS slots.
+                let mut dds = m.plain_read32(j + 0x44a8)? & 64 != 0
+                    || (1..=4).contains(&m.plain_read32(j + 0x2f34)?);
+                for slot in 0..12 {
+                    dds = dds || half(m, s + 0x2485c + 76 * slot)? != 0;
+                }
+                if restricted || !dds {
+                    continue;
+                }
+            }
+            3 if actor != 0 && !item_knowhow(m, s, actor)? => continue,
+            5 if actor != 0 && byte(m, q + 0x891)? != 0 => continue,
+            _ => {}
+        }
+        mask |= 1 << id;
+    }
+    // USA 0x23de14 can leave only Flee and Next for Flynn.
+    if actor == 0 && count == 2 && half(m, s + 0x97a0)? & 1 != 0 {
+        let guest = half(m, s + 0x91de)?;
+        let (base, rows) = table(m, 28, 2, 16)?;
+        if guest == 0
+            || !(0..rows.min(256)).any(|i| {
+                let row = base + i * 16;
+                half(m, row) == Some(guest) && half(m, row + 4).is_some_and(|bits| bits & 1 != 0)
+            })
+        {
+            return None;
+        }
+        mask &= (1 << 6) | (1 << 8);
+    }
+    command_labels(mask, count)
 }
 fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<Entry>, usize)> {
     let count = m.plain_read32(q + 0x1f4)? as usize;
@@ -124,7 +218,60 @@ impl Partner {
     }
 }
 
-fn items(m: &Memory, q: u32, help: &mut String) -> Option<(Vec<Entry>, usize)> {
+// Recovery availability uses the current fighting party. The reserve
+// and the guest partner do not count. IV still lets the cursor inspect
+// an unusable item, so leave acceptance to the game.
+#[derive(Clone, Copy)]
+struct Recipient {
+    condition: u16,
+    hurt: bool,
+    spent: bool,
+}
+
+fn recipients(m: &Memory, q: u32) -> Option<[Option<Recipient>; 4]> {
+    let first = ptr(m, ptr(m, q)? + 0x1fc0)?;
+    let mut party = [None; 4];
+    for (i, slot) in party.iter_mut().enumerate() {
+        let p = first + 0x288 * i as u32;
+        if byte(m, p)? & 0x41 == 1 {
+            *slot = Some(Recipient {
+                condition: half(m, p + 0x1c6)?,
+                hurt: half(m, p + 0x1b4)? != half(m, p + 0x1b6)?,
+                spent: half(m, p + 0x1b8)? != half(m, p + 0x1ba)?,
+            });
+        }
+    }
+    party.iter().any(Option::is_some).then_some(party)
+}
+
+fn can_restore(unit: Recipient, hp: bool, mp: bool, mask: u16) -> bool {
+    let status = mask == 0 || unit.condition & mask != 0;
+    status && ((!hp && !mp) || (hp && unit.hurt && unit.condition & 2 == 0) || (mp && unit.spent))
+}
+
+fn usable(m: &Memory, record: u32, party: &[Option<Recipient>; 4]) -> Option<bool> {
+    // Skills, revivals and other special effects have separate predicates.
+    if half(m, record + 0x62)? != 0 {
+        return None;
+    }
+    let hp = half(m, record + 0x64)? != 0 || byte(m, record + 0x68)? != 0;
+    let mp = half(m, record + 0x66)? != 0 || byte(m, record + 0x69)? != 0;
+    let mask = match byte(m, record + 0x6a)? & 0x7f {
+        0 => 0,
+        12 => 0x3e0,
+        18 => 0x1c0,
+        21 => 0x220,
+        _ => return None,
+    };
+    Some(
+        party
+            .iter()
+            .flatten()
+            .any(|&unit| can_restore(unit, hp, mp, mask)),
+    )
+}
+
+fn items(m: &Memory, q: u32, battle: &mut Battle) -> Option<(Vec<Entry>, usize)> {
     let start = m.plain_read32(q + 0x2c4)?;
     let count = m.plain_read32(q + 0x2bc)?;
     let row = m.plain_read32(q + 0x2c0)?;
@@ -139,6 +286,8 @@ fn items(m: &Memory, q: u32, help: &mut String) -> Option<(Vec<Entry>, usize)> {
     let (base, n) = table(m, 8, 1, 128)?;
     let mut rows = Vec::new();
     let mut selected = None;
+    let party = recipients(m, q);
+    let mut dimmed = 0;
     for i in start..start + visible {
         let id = half(m, q + 0x440 + 2 * i)? as u32;
         if id == 0 || id > n {
@@ -153,6 +302,9 @@ fn items(m: &Memory, q: u32, help: &mut String) -> Option<(Vec<Entry>, usize)> {
         }
         let name = string(m, record, 32)?;
         let owned = half(m, s + 0x9962 + 2 * id)?;
+        if party.as_ref().and_then(|p| usable(m, record, p)) == Some(false) {
+            dimmed |= 1 << (i - start);
+        }
         rows.push(Entry {
             name,
             icon: byte(m, record + 108).map(u16::from),
@@ -161,7 +313,10 @@ fn items(m: &Memory, q: u32, help: &mut String) -> Option<(Vec<Entry>, usize)> {
         });
     }
     let (id, record) = selected?;
-    *help = crate::camp::description(m, id, record).unwrap_or_default();
+    battle.first = start as usize;
+    battle.total = count as usize;
+    battle.dimmed = dimmed;
+    battle.help = crate::camp::description(m, id, record).unwrap_or_default();
     Some((rows, row as usize))
 }
 fn turn_order(ranks: [u16; 4]) -> [Option<u16>; 4] {
@@ -198,7 +353,7 @@ impl Battle {
             1 => ("battle", self.row),
             2 => ("battle_effects", 0),
             8 => ("skills", self.selected),
-            10 => ("items", self.selected),
+            10 => ("items", self.first + self.selected),
             12 => ("talk", self.selected),
             19 => ("target", self.selected),
             34 => ("ally", self.target.unwrap_or(0)),
@@ -252,6 +407,9 @@ impl Battle {
             row: 0,
             commands: Vec::new(),
             list: Vec::new(),
+            first: 0,
+            total: 0,
+            dimmed: 0,
             selected: 0,
             target: None,
             keys: Vec::new(),
@@ -268,7 +426,9 @@ impl Battle {
         let rail = q + actor * 0x64;
         let count = m.plain_read32(rail + 0x80)?;
         let row = m.plain_read32(rail + 0x90)? as usize;
-        let commands = commands(actor, count);
+        let Some(commands) = commands(m, q, actor, count) else {
+            return Some(b);
+        };
         let Some(&command) = commands.get(row) else {
             return Some(b);
         };
@@ -292,7 +452,7 @@ impl Battle {
         }
         let grid = match (command, mode) {
             ("Skill", 8 | 18 | 19 | 34) => skills(m, q, actor, target),
-            ("Item", 10 | 18 | 19 | 34) => items(m, q, &mut b.help),
+            ("Item", 10 | 18 | 19 | 34) => items(m, q, &mut b),
             ("Talk", 12 | 18 | 19)
                 if m.plain_read32(q + 0x320) == Some(1) && m.plain_read32(q + 0x324) == Some(0) =>
             {
@@ -310,6 +470,7 @@ impl Battle {
         };
         if let Some((labels, selected)) = grid {
             b.selected = selected;
+            b.total = b.total.max(labels.len());
             b.list = labels;
         }
         if let Some(item) = b.list.get(b.selected).filter(|_| b.help.is_empty()) {
@@ -403,15 +564,42 @@ impl FeedbackQueue {
 mod tests {
     use super::*;
     #[test]
-    fn actor_changes_the_four_command_strip() {
-        assert_eq!(commands(0, 4)[1], "Item");
-        assert_eq!(commands(1, 4)[1], "Swap");
-        for actor in 1..=3 {
-            assert_eq!(commands(actor, 3), ["Skill", "Flee", "Next"]);
-        }
-        assert!(commands(0, 3).is_empty());
-        assert_eq!(commands(0, 6)[2], "Talk");
-        assert!(commands(4, 4).is_empty());
+    fn healing_items_use_live_vitals_and_curable_conditions() {
+        let mut unit = Recipient {
+            condition: 0,
+            hurt: false,
+            spent: true,
+        };
+        assert!(!can_restore(unit, true, false, 0));
+        assert!(can_restore(unit, true, true, 0));
+        assert!(!can_restore(unit, false, false, 0x220));
+        unit.condition = 0x20;
+        assert!(can_restore(unit, false, false, 0x220));
+        assert!(!can_restore(unit, false, false, 0x1c0));
+        unit.hurt = true;
+        assert!(can_restore(unit, true, false, 0));
+        unit.condition = 2;
+        assert!(!can_restore(unit, true, false, 0));
+    }
+    #[test]
+    fn actor_and_passives_change_the_four_command_strip() {
+        assert_eq!(
+            command_labels(0x14a, 4).unwrap(),
+            ["Skill", "Item", "Flee", "Next"]
+        );
+        assert_eq!(
+            command_labels(0x162, 4).unwrap(),
+            ["Skill", "Swap", "Flee", "Next"]
+        );
+        assert_eq!(
+            command_labels(0x16a, 5).unwrap(),
+            ["Skill", "Item", "Swap", "Flee", "Next"]
+        );
+        assert_eq!(command_labels(0x142, 3).unwrap(), ["Skill", "Flee", "Next"]);
+        assert_eq!(command_labels(0x17a, 6).unwrap()[2], "Talk");
+        assert_eq!(command_labels(0x1fa, 7).unwrap()[5], "Fusion");
+        assert!(command_labels(0x162, 3).is_none());
+        assert!(command_labels(0, 0).is_none());
     }
     #[test]
     fn order_follows_living_members_instead_of_party_indices() {

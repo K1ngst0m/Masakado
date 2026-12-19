@@ -8,7 +8,6 @@ pub(crate) use combat::observe_plate;
 mod destinations;
 mod entrance;
 mod entry;
-mod play_log;
 mod fill;
 mod growth;
 mod hints;
@@ -17,6 +16,7 @@ mod mido;
 mod navigator;
 mod paper;
 mod pause;
+mod play_log;
 mod roster;
 mod scene;
 pub(crate) use scene::{sheet, Region};
@@ -278,9 +278,10 @@ impl Ui {
             _ => (0, 0),
         };
         let (list, entry) = match view {
-            View::Battle(b) if !b.commands.is_empty() && !b.list.is_empty() => {
-                (1000 + b.mode as u64 * 4 + b.actor as u64, b.selected)
-            }
+            View::Battle(b) if !b.commands.is_empty() && !b.list.is_empty() => (
+                1000 + b.mode as u64 * 4 + b.actor as u64,
+                b.first + b.selected,
+            ),
             _ => (0, 0),
         };
         // Sample motion on every tick, including sparse screenshot runs
