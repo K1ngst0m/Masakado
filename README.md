@@ -43,7 +43,9 @@ Captures are in `$RUN/captures`. Console mode disables custom projection and int
 
 At the start of live play Masakado backs up the current `user` directory under `backups` in the same profile. Both cartridge slots and ExtData stay together. Unchanged files reuse an existing verified backup. Automated replays and headless tests skip the startup backup. Settings are independent of saves.
 
-Close the game before managing a profile. Supply the same data directory you use to play.
+Open **F6 or L3 → Save backups** to back up the last in-game save or browse earlier copies. Each row shows the local backup time and both slot previews. Use left and right to page through the list. Select a row, then choose **Restore** to replace both slots and ExtData and restart at the title screen. The prompt defaults to **Cancel**. Unsaved progress is lost on restart.
+
+For command-line management, close the game first. Supply the same data directory you use to play.
 
 ```sh
 target/release/masakado --data "$PROFILE" --backup

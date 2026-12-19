@@ -51,7 +51,7 @@ fn save(path: &Path, (pixels, w, h): &zakuro_core::Screen) -> Result<()> {
     Ok(())
 }
 fn run() -> Result<()> {
-    let Some(o) = Options::parse()? else {
+    let Some(mut o) = Options::parse()? else {
         return Ok(());
     };
     let code = iv::verify(&o.game)?;
@@ -60,6 +60,21 @@ fn run() -> Result<()> {
     }
     // Keep the lock until guest archives and their remaining file handles close.
     let _session = saves::Session::acquire(&o.data)?;
+    while let Some(restore) = play(&o, &code)? {
+        // The old guest, file handles, SDL window and renderer are now gone.
+        // Keep the profile locked across the directory swap and next boot.
+        restore.commit(&o.data)?;
+        let next = Options::parse()?.ok_or("Missing launch options")?;
+        if next.data != o.data || next.game != o.game {
+            return Err("Profile or game changed during restart".into());
+        }
+        o = next;
+        println!("restarting");
+    }
+    Ok(())
+}
+
+fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
     if !o.headless && o.replay.is_none() && !o.console {
         if let Some(id) = saves::backup(&o.data)? {
             println!("startup_backup={id}");
@@ -68,7 +83,7 @@ fn run() -> Result<()> {
     let mut desktop = if o.headless {
         None
     } else {
-        Some(desktop::Desktop::new(&o)?)
+        Some(desktop::Desktop::new(o)?)
     };
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
@@ -82,12 +97,12 @@ fn run() -> Result<()> {
         fs::create_dir_all(&capture)?
     }
     let mut s = iv::boot(
-        &o,
+        o,
         clock,
-        &code,
+        code,
         desktop.as_ref().and_then(|d| d.shared.clone()),
     )?;
-    let scene = scene::Scene::begin(&o, &mut s)?;
+    let scene = scene::Scene::begin(o, &mut s)?;
     let mut pcm = Sha256::new();
     let mut audio = 0;
     let mut between = 0;
@@ -131,6 +146,7 @@ fn run() -> Result<()> {
         }
     };
     let mut layout = layout_for(&view, &s.memory);
+    let mut restart = None;
     let mut completed = scene.start;
     let mut faults = Vec::new();
     for frame in scene.start + 1..=o.frames {
@@ -141,8 +157,13 @@ fn run() -> Result<()> {
             }
             let Some(mut i) = d.poll(layout)? else { break };
             if std::mem::take(&mut d.open_settings) && replay.is_none() && !o.console {
-                if !d.pause_menu(&mut ui, &o, &mut s)? {
-                    break;
+                match d.pause_menu(&mut ui, o, &mut s)? {
+                    settings::Exit::Resume => (),
+                    settings::Exit::Quit => break,
+                    settings::Exit::Restore(name) => {
+                        restart = Some(name);
+                        break;
+                    }
                 }
                 last_audio = None;
                 controls = controls::Controls::default();
@@ -347,7 +368,7 @@ fn run() -> Result<()> {
                 )?;
             }
         }
-        scene.finish_frame(&o, &mut s, frame)?;
+        scene.finish_frame(o, &mut s, frame)?;
         if let Some(d) = desktop.as_mut() {
             if let Some(f) = &mut timing {
                 let (work, submit, reserve, starved, skipped) = d.timing();
@@ -413,10 +434,10 @@ fn run() -> Result<()> {
     }
     let stats = &s.recompiled.as_mut().unwrap().plugin_state().unwrap().0;
     println!("completed={} raw={} direct={} interpreted={} unmapped={} interpolated={between} cameras={} projections={} audio_samples={audio} pcm_sha256={}",completed,o.raw,s.recompiled_instructions,s.interpreted_instructions,s.memory.fault_summary().len(),stats[1],stats[2],if o.headless||o.trace{format!("{:x}",pcm.finalize())}else{"off".to_string()});
-    if s.recompiled_instructions == 0 {
+    if s.recompiled_instructions == 0 && restart.is_none() {
         return Err("No direct execution".into());
     }
-    Ok(())
+    Ok(restart)
 }
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();

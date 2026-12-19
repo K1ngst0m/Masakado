@@ -2,6 +2,7 @@
 //! both trees are copied and verified. A restore stages on the same volume.
 //! Adapted from Dagda engine/src/saves.rs (MIT). IV stores both slots on
 //! the cartridge. Only inspect the headers after checking the whole tree.
+pub mod browser;
 use crate::Result;
 use sha2::{Digest, Sha256};
 use std::{
@@ -165,20 +166,44 @@ fn check(data: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Verify and copy while cancellation is still possible. Only commit after
+/// the old guest has dropped every handle to its archives.
+#[derive(Debug)]
+pub struct Prepared {
+    stage: tempfile::TempDir,
+    id: String,
+    files: usize,
+}
+impl Prepared {
+    pub fn stage(data: &Path, name: &str) -> Result<Self> {
+        if !valid(name) {
+            return Err("Choose a backup ID from --list-backups".into());
+        }
+        let root = data.join("backups");
+        if !fs::symlink_metadata(&root)?.is_dir() {
+            return Err("Invalid backup directory".into());
+        }
+        let source = root.join(name);
+        let scratch = tempfile::tempdir_in(data)?;
+        let candidate = scratch.path().join("user");
+        let (sum, n) = hash(&source, Some(&candidate))?;
+        if n == 0 || !name.ends_with(&sum) {
+            return Err("Save backup checksum mismatch".into());
+        }
+        Ok(Self {
+            stage: scratch,
+            id: name.into(),
+            files: n,
+        })
+    }
+    pub fn commit(self, data: &Path) -> Result<()> {
+        publish(data, &self.stage.path().join("user"))?;
+        println!("restored={} files={}", self.id, self.files);
+        Ok(())
+    }
+}
 fn restore(data: &Path, name: &str) -> Result<()> {
-    if !valid(name) {
-        return Err("Choose a backup ID from --list-backups".into());
-    }
-    let source = data.join("backups").join(name);
-    let scratch = tempfile::tempdir_in(data)?;
-    let candidate = scratch.path().join("user");
-    let (sum, n) = hash(&source, Some(&candidate))?;
-    if n == 0 || !name.ends_with(&sum) {
-        return Err("Save backup checksum mismatch".into());
-    }
-    publish(data, &candidate)?;
-    println!("restored={name} files={n}");
-    Ok(())
+    Prepared::stage(data, name)?.commit(data)
 }
 
 fn publish(data: &Path, candidate: &Path) -> Result<()> {

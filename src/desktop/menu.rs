@@ -55,7 +55,7 @@ impl Desktop {
         ui: &mut Ui,
         o: &Options,
         s: &mut zakuro_core::System,
-    ) -> Result<bool> {
+    ) -> Result<Exit> {
         if let Some(stream) = &self.audio {
             stream.pause()?;
             set_frequency(stream, 1.)?;
@@ -97,7 +97,9 @@ impl Desktop {
                 self.canvas
                     .copy(&tex, None, viewport(size, crate::projection::WIDE))?;
                 if crate::developer_env("DUMP_MENU").is_some() {
-                    let name = if let Some(e) = &menu.editor {
+                    let name = if let Some(b) = &menu.backups {
+                        format!("backup-{}-{}-{}", b.row, b.confirm, b.replace)
+                    } else if let Some(e) = &menu.editor {
                         format!("control-{}-{}-{}", e.row, e.pad, e.waiting)
                     } else if menu.confirm {
                         "quit".into()
@@ -138,7 +140,7 @@ impl Desktop {
                 | Event::KeyDown {
                     scancode: Some(Key::F10),
                     ..
-                } => return Ok(false),
+                } => return Ok(Exit::Quit),
                 Event::KeyDown {
                     scancode: Some(key),
                     repeat,
@@ -153,7 +155,9 @@ impl Desktop {
                     let r = viewport(self.canvas.window().size(), crate::projection::WIDE);
                     let x = ((x - r.x) * 1280. / r.w) as i32;
                     let y = ((y - r.y) * 720. / r.h) as i32;
-                    if let Some(editor) = &menu.editor {
+                    if let Some(b) = &menu.backups {
+                        b.click(x, y)
+                    } else if let Some(editor) = &menu.editor {
                         editor.click(x, y)
                     } else {
                         settings::click(x, y, menu.confirm)
@@ -179,7 +183,24 @@ impl Desktop {
             dirty = true;
             let dismiss_error = menu.error && cmd == Command::Back;
             let was_controls = menu.editor.is_some();
-            let Some(exit) = menu.apply(cmd) else {
+            let exit = if let Some(browser) = &mut menu.backups {
+                use crate::saves::browser::Action;
+                match browser.apply(&o.data, cmd) {
+                    Action::Close => {
+                        menu.backups = None;
+                        continue;
+                    }
+                    Action::Stay => continue,
+                    Action::Restart(name) => Some(Exit::Restore(name)),
+                }
+            } else {
+                let exit = menu.apply(cmd);
+                if let Some(b) = &mut menu.backups {
+                    b.open(&o.data);
+                }
+                exit
+            };
+            let Some(exit) = exit else {
                 if !was_controls && matches!(event, Event::GamepadButtonDown { .. }) {
                     if let Some(editor) = &mut menu.editor {
                         editor.pad = true;
@@ -190,14 +211,15 @@ impl Desktop {
             if !dismiss_error {
                 if let Err(e) = menu.prefs.save_changes(self.prefs, &o.data) {
                     log::warn!("Settings were not saved: {e}");
+                    menu.backups = None;
                     menu.error = true;
                     continue;
                 }
             } else {
                 menu.prefs = self.prefs;
             }
-            if exit == Exit::Quit {
-                return Ok(false);
+            if !matches!(exit, Exit::Resume) {
+                return Ok(exit);
             }
             break;
         }
@@ -221,7 +243,7 @@ impl Desktop {
         self.configure_pacing(self.unpaced);
         self.deadline = Instant::now() + self.playback.lead;
         log::debug!("Resuming with preferences {:?}", self.prefs);
-        Ok(true)
+        Ok(Exit::Resume)
     }
 }
 

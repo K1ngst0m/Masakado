@@ -143,9 +143,10 @@ pub enum Row {
     Volume,
     Mute,
     Controls,
+    Backups,
     Quit,
 }
-pub const ROWS: [Row; 9] = [
+pub const ROWS: [Row; 10] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
@@ -154,9 +155,11 @@ pub const ROWS: [Row; 9] = [
     Row::Volume,
     Row::Mute,
     Row::Controls,
+    Row::Backups,
     Row::Quit,
 ];
 pub struct Menu {
+    pub backups: Option<crate::saves::browser::Browser>,
     pub prefs: Settings,
     pub editor: Option<crate::desktop::bindings::Editor>,
     pub index: usize,
@@ -175,15 +178,17 @@ pub enum Command {
     Back,
     Click(usize, i32),
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Exit {
     Resume,
+    Restore(crate::saves::Prepared),
     Quit,
 }
 impl Menu {
     pub fn new(prefs: Settings, interpolation_available: bool) -> Self {
         Self {
             prefs,
+            backups: None,
             editor: None,
             index: 0,
             confirm: false,
@@ -243,6 +248,7 @@ impl Menu {
         match ROWS[self.index] {
             Row::Resume if accept => return Some(Exit::Resume),
             Row::Controls if accept => self.editor = Some(Default::default()),
+            Row::Backups if accept => self.backups = Some(Default::default()),
             Row::Quit if accept => {
                 self.confirm = true;
                 self.quit = false;
@@ -270,7 +276,7 @@ impl Menu {
 }
 
 pub const TOP: i32 = 117;
-pub const STEP: i32 = 52;
+pub const STEP: i32 = 47;
 pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {
     if modal {
         return match (x, y) {
@@ -347,13 +353,16 @@ mod tests {
         let mut menu = Menu::new(Settings::default(), true);
         menu.apply(Previous);
         assert_eq!(ROWS[menu.index], Row::Quit);
-        assert_eq!(menu.apply(Confirm), None);
+        assert!(menu.apply(Confirm).is_none());
         assert!(menu.confirm);
         assert!(click(442, TOP + STEP * 7, true).is_none());
-        assert_eq!(menu.apply(Confirm), None);
+        assert!(menu.apply(Confirm).is_none());
         assert!(!menu.confirm);
         menu.apply(Confirm);
-        assert_eq!(menu.apply(click(700, 410, true).unwrap()), Some(Exit::Quit));
+        assert!(matches!(
+            menu.apply(click(700, 410, true).unwrap()),
+            Some(Exit::Quit)
+        ));
     }
 
     #[test]

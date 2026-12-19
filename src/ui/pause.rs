@@ -30,6 +30,10 @@ impl Ui {
         self.rect([0, 77, 1280, 3], 0xffa300, 255);
         self.iv_text([48, 27, 690, 40], 0xffae00, "System Settings", 0.);
         self.iv_text([850, 32, 375, 30], 0xffffff, "Game paused", 1.);
+        if let Some(b) = &menu.backups {
+            self.backup_page(b);
+            return;
+        }
         if let Some(editor) = &menu.editor {
             self.bind_page(editor, &menu.prefs.bindings, pad);
             return;
@@ -62,6 +66,7 @@ impl Ui {
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
                 Row::Controls => ("Control bindings", String::new()),
+                Row::Backups => ("Save backups", String::new()),
                 Row::Quit => ("Quit game", String::new()),
             };
             let y = TOP + i as i32 * STEP;
@@ -73,10 +78,10 @@ impl Ui {
             } else {
                 self.rect([55, y + STEP - 1, 690, 1], 0x444444, 213);
             }
-            self.iv_text([83, y + 13, 343, 32], text, title, 0.);
+            self.iv_text([83, y + 9, 343, 32], text, title, 0.);
             if !value.is_empty() {
                 let fg = if selected { 0xadff3b } else { 0x131313 };
-                self.iv_text([450, y + 14, 253, 30], fg, &value, 0.5);
+                self.iv_text([450, y + 10, 253, 30], fg, &value, 0.5);
                 if *row != Row::Interpolation || menu.interpolation_available {
                     for (x, arrow) in [(423, 279), (716, 278)] {
                         self.art.sprite(
@@ -84,7 +89,7 @@ impl Ui {
                             "levelupresult",
                             0,
                             if selected { arrow } else { arrow | 0x8000 },
-                            [x, y + 17, 12, 24],
+                            [x, y + 13, 12, 24],
                             1.,
                         );
                     }
@@ -141,6 +146,7 @@ impl Ui {
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
                 Row::Controls => "Change the keyboard and controller buttons used in game.",
+                Row::Backups => "Back up both slots and ExtData or restore a previous backup.",
                 Row::Quit => "Return to the desktop. Save in the game first to keep your progress.",
             }
         };
@@ -246,5 +252,116 @@ impl Ui {
             help,
             0.,
         );
+    }
+}
+
+impl Ui {
+    fn backup_page(&mut self, b: &crate::saves::browser::Browser) {
+        use crate::saves::browser::{COUNT, FIRST, STEP};
+        self.silver_paper([50, 98, 1180, 444]);
+        self.rect(
+            [50, 98, 1180, 62],
+            if b.row == 0 { 0 } else { 0xffffff },
+            255,
+        );
+        self.iv_text(
+            [77, 111, 465, 34],
+            if b.row == 0 { 0xb6ff40 } else { 0 },
+            "Back up now",
+            0.,
+        );
+        self.iv_text(
+            [558, 114, 634, 29],
+            if b.row == 0 { 0xffffff } else { 0 },
+            "Both save slots and ExtData",
+            1.,
+        );
+        self.rect([50, 160, 1180, 56], 0xffa300, 255);
+        for (x, s) in [(77, "Local time"), (450, "Slot 1"), (832, "Slot 2")] {
+            self.iv_text([x, 172, 301, 30], 0, s, 0.);
+        }
+        if b.count() == 0 {
+            self.iv_text([77, 343, 1110, 35], 0, "No backups available", 0.5);
+        }
+        for (i, r) in b.visible.iter().enumerate() {
+            let y = FIRST + i as i32 * STEP;
+            let active = i + b.first + 1 == b.row;
+            let c = if active { 0xffffff } else { 0x121212 };
+            if active {
+                self.rect([50, y, 1153, STEP], 0, 250);
+                self.rect([50, y + STEP - 3, 1153, 3], 0xca1407, 255);
+            } else if i % 2 == 1 {
+                self.rect([50, y, 1153, STEP], 0, 27);
+            }
+            self.iv_text(
+                [77, y + 11, 343, 30],
+                if active { 0xb6ff40 } else { c },
+                &r.when,
+                0.,
+            );
+            if let Some(slots) = &r.slots {
+                for (x, s) in [450, 832].into_iter().zip(slots) {
+                    self.iv_text([x, y + 11, 350, 30], c, s, 0.);
+                }
+            } else {
+                self.iv_text(
+                    [450, y + 11, 680, 30],
+                    if active { 0xff976b } else { 0xa41002 },
+                    "Verification failed",
+                    0.,
+                );
+            }
+        }
+        if b.count() > COUNT {
+            self.scroll_track(
+                [1205, FIRST, 22, STEP * COUNT as i32],
+                b.first,
+                COUNT,
+                b.count(),
+            );
+        }
+        if b.confirm {
+            self.rect([50, 548, 1180, 141], 0, 250);
+            self.iv_text(
+                [68, 556, 1140, 32],
+                0xffffff,
+                "Restore both slots and restart? Unsaved progress will be lost.",
+                0.5,
+            );
+            for (x, label, active) in [(278, "Cancel", !b.replace), (652, "Restore", b.replace)] {
+                self.rect(
+                    [x, 604, 350, 62],
+                    if active { 0xffa300 } else { 0xcccccc },
+                    255,
+                );
+                self.iv_text([x, 619, 350, 32], 0, label, 0.5);
+            }
+        } else {
+            let count = if b.row == 0 {
+                format!("Backups    {}", b.count())
+            } else {
+                format!("{} / {}", b.row, b.count())
+            };
+            self.iv_text([58, 554, 340, 31], 0xffffff, &count, 0.);
+            self.iv_text(
+                [430, 554, 779, 31],
+                0xffffff,
+                "Left / Right    Page        Back    Settings",
+                1.,
+            );
+            self.art
+                .sprite(&mut self.canvas, "common", 0, 0, [50, 601, 1180, 82], 1.);
+            let hint = b.message.unwrap_or(if b.row == 0 {
+                "Only progress already saved in game is included."
+            } else {
+                "Select a backup to restore it. Your current saves will be backed up first."
+            });
+            self.iv_text(
+                [70, 624, 1138, 30],
+                if b.failed { 0xa51003 } else { 0 },
+                hint,
+                0.,
+            );
+        }
     }
 }
