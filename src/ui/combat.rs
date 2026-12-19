@@ -1,6 +1,15 @@
 //! Anchor party, turn badges and effects to slots throughout a turn.
 use super::*;
 use crate::{battle::Battle, targets::Targets};
+fn partner_eye(id: u16) -> u16 {
+    match id {
+        3 => 457,
+        4 => 456,
+        5 => 458,
+        _ => 0,
+    }
+}
+
 const EDGE: i32 = 1230;
 const FOOT: i32 = 708;
 
@@ -198,9 +207,77 @@ impl Ui {
         }
     }
 
+    // The game draws an effect column for each occupied slot. Keep the
+    // original columns clear, including the leftmost enemy and party names.
+    // The top 48 pixels remain free for the temporary Auto and Back hints.
+    fn effect_vitals(&mut self, battle: &Battle) {
+        let y = 50;
+        for slot in 0..5 {
+            let x = 24 + slot as i32 * 246;
+            let actor = battle.actor == slot;
+            let member = battle
+                .members
+                .iter()
+                .find(|(i, _)| *i == slot)
+                .map(|(_, h)| h);
+            let (name, hp, max_hp, mp) = if let Some(h) = member {
+                (h.name.as_str(), h.hp, h.max_hp, Some(h.mp))
+            } else if let Some(p) = battle.partner.as_ref().filter(|_| slot == 4) {
+                (p.name.as_str(), p.hp, p.max_hp, None)
+            } else {
+                continue;
+            };
+            self.rect([x, y, 242, 48], if actor { LIME } else { 0xbababa }, 244);
+            self.rect([x + 2, y + 2, 238, 44], 0x080808, 255);
+            let eye = [x + 4, y + 8, 64, 32];
+            if let Some(h) = member {
+                self.unit_eye(h, eye);
+            } else if let Some(p) = &battle.partner {
+                self.art
+                    .eye_key(&mut self.canvas, partner_eye(p.id), eye, 1.);
+            }
+            self.iv_name(
+                [x + 72, y + 2, 165, 21],
+                if actor { LIME } else { 0xffffff },
+                name,
+                0.,
+            );
+            self.art.sprite(
+                &mut self.canvas,
+                "battlelow",
+                0,
+                6,
+                [x + 72, y + 28, 24, 14],
+                1.,
+            );
+            self.iv_number(
+                [x + 98, y + 24, 52, 21],
+                if crate::pages::low_hp(hp, max_hp) {
+                    0xff3931
+                } else {
+                    0xffffff
+                },
+                &hp.to_string(),
+                1.,
+            );
+            if let Some(mp) = mp {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "battlelow",
+                    0,
+                    7,
+                    [x + 157, y + 28, 24, 14],
+                    1.,
+                );
+                self.iv_number([x + 183, y + 24, 53, 21], 0xffffff, &mp.to_string(), 1.);
+            }
+        }
+    }
+
     pub(super) fn battle(&mut self, b: &Battle) {
         // Effects already draws one column per party member on the top screen.
         if b.mode == 2 && !b.auto {
+            self.effect_vitals(b);
             self.actions(&b.keys);
             return;
         }
@@ -211,12 +288,7 @@ impl Ui {
         self.battle_cards(b, formation);
         if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
             let acting = b.actor == 4 && (b.mode == 31 || b.auto && b.mode == 32);
-            let eye = match p.id {
-                3 => 457,
-                4 => 456,
-                5 => 458,
-                _ => 0,
-            };
+            let eye = partner_eye(p.id);
             self.rect([38, y, 270, 30], 0, 235);
             let left = if eye != 0
                 && self
@@ -381,6 +453,52 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effect_vitals_leave_guest_columns_and_input_alone() {
+        let view = View::Battle(Battle {
+            mode: 2,
+            actor: 0,
+            keys: vec![Action(Pad::R, "Auto"), Action(Pad::B, "Back")],
+            partner: Some(crate::battle::Partner {
+                id: 4,
+                name: "Walter".into(),
+                hp: 0,
+                max_hp: 228,
+            }),
+            members: vec![(
+                0,
+                crate::pages::Hero {
+                    unit: 0,
+                    species: 0,
+                    name: "Flynn".into(),
+                    hp: 29,
+                    max_hp: 194,
+                    mp: 10,
+                    max_mp: 105,
+                    level: 19,
+                    ailments: 0,
+                    smirk: true,
+                },
+            )],
+            ..Default::default()
+        });
+        for aspect in [1.6, 16. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            ui.update(&view, 1, None);
+            let alpha = |x: usize, y: usize| ui.canvas.data()[4 * (1280 * y + x) + 3];
+            assert_eq!(alpha(30, 55), 255);
+            assert_eq!(alpha(1020, 55), 255);
+            assert_eq!(alpha(320, 55), 0);
+            assert!(ui.canvas.data()[1280 * 98 * 4..].iter().all(|&n| n == 0));
+            assert!(ui.hits.is_empty());
+            ui.inspect(2, &view, true, Pad::empty());
+            ui.update(&view, 2, None);
+            assert_eq!(ui.hint_hits.len(), 2);
+            assert!(ui.hits.is_empty());
+            assert_eq!(ui.hit((0.05, 0.1), true), None);
+        }
+    }
+
     #[test]
     fn talk_rows_retire_before_target_confirmation() {
         use crate::controls::Controls;
