@@ -7,6 +7,7 @@ mod combat;
 mod destinations;
 mod entrance;
 mod entry;
+mod play_log;
 mod fill;
 mod growth;
 mod hints;
@@ -677,6 +678,7 @@ impl Ui {
             View::Town(v) => self.town(v),
             View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
+            View::PlayLog(v) => self.play_log(v),
             View::Inventory(v) => self.inventory(v),
             View::Status(v) => self.status(v),
             View::Shop(v) => self.shop(v),

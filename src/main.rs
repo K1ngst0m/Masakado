@@ -14,6 +14,7 @@ mod mido;
 mod motion;
 mod options;
 mod pages;
+mod play_log;
 mod projection;
 mod quest;
 #[path = "../engine/src/scene.rs"]

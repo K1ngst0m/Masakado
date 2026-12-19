@@ -19,6 +19,7 @@ pub enum View {
     Book(crate::book::Book),
     Mido(crate::mido::Page),
     Camp(crate::camp::Camp),
+    PlayLog(crate::play_log::PlayLog),
     Inventory(crate::camp::Inventory),
     Skills(crate::camp::Skills),
     Battle(Battle),
@@ -70,7 +71,7 @@ pub(crate) fn string(m: &Memory, p: u32, n: usize) -> Option<String> {
     let b = b.split(|x| *x == 0).next()?;
     Some(decode(b))
 }
-fn decode(b: &[u8]) -> String {
+pub(crate) fn decode(b: &[u8]) -> String {
     let s = encoding_rs::SHIFT_JIS.decode_without_bom_handling(b).0;
     s.chars()
         .map(|c| match c {
@@ -332,6 +333,7 @@ impl View {
             .or_else(|| pages::level(m))
             .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
             .or_else(|| crate::status::Status::read(m).map(Self::Status))
+            .or_else(|| crate::play_log::PlayLog::read(m))
             .or_else(|| crate::camp::Camp::read(m))
             .or_else(|| Battle::read(m))
             .or_else(|| title(m))
@@ -364,6 +366,7 @@ impl View {
             ),
             Self::Mido(v) => (v.tag, v.row),
             Self::Camp(c) => c.tag(),
+            Self::PlayLog(v) => ("play_log", v.first),
             Self::Skills(v) => match v.sort {
                 Some(i) => ("skill_sort", i),
                 None => ("camp_skills", v.start + v.row),

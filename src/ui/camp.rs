@@ -29,7 +29,11 @@ impl Ui {
     pub fn layer(&self) -> &Pixmap {
         if matches!(
             self.previous,
-            View::Camp(_) | View::Inventory(_) | View::Challenges(_) | View::Apps(_)
+            View::Camp(_)
+                | View::Inventory(_)
+                | View::Challenges(_)
+                | View::Apps(_)
+                | View::PlayLog(_)
         ) {
             if let Some(bg) = &self.panel.full {
                 return bg;
@@ -57,7 +61,11 @@ impl Ui {
         let (w, h) = (full.width(), full.height());
         let (x, y) = ((w - 1280) / 2, (h - 720) / 2);
         let full = match view {
-            View::Camp(_) | View::Inventory(_) | View::Challenges(_) | View::Apps(_) => full,
+            View::Camp(_)
+            | View::Inventory(_)
+            | View::Challenges(_)
+            | View::Apps(_)
+            | View::PlayLog(_) => full,
             // Hide the original white prompt beneath the keyboard, including
             // the margin outside the common 16:9 control area.
             View::Name { phase: 2, .. } => self.panel.keyboard.get_or_insert_with(|| {

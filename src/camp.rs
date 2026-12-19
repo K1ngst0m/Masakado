@@ -60,8 +60,8 @@ fn commands(
         (3 | 5, 5, 2) => ("Quest", &["Main", "Challenge"]),
         (3 | 5, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
         (3 | 20, 2, 2) => ("Stock", &["Summon", "Delete"]),
-        (3, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
-        (3, 4 | 6 | 7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
+        (3 | 5, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
+        (3 | 5, 4 | 6 | 7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
         _ => return None,
     })
 }
