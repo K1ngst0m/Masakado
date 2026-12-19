@@ -172,7 +172,10 @@ fn name(m: &Memory) -> Option<View> {
 }
 impl View {
     pub fn refresh(&mut self, m: &Memory) {
-        let next = Self::read(m);
+        let mut next = Self::read(m);
+        if let (Self::Mido(previous), Self::Mido(incoming)) = (&*self, &mut next) {
+            incoming.advance_reveal(previous);
+        }
         // The outgoing menu stops owning input before H publishes its tab.
         // Keep its artwork in place, with neither keys nor selectable rows.
         if matches!(&next, Self::Hidden | Self::Actions(_))

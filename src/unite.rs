@@ -89,7 +89,9 @@ impl Fusion {
                     .filter_map(|i| Recipe::read(raw(0x9438 + 8 * i)?))
                     .collect(),
             ),
-            5 | 6 => {
+            // The condition cursor already contains the expanded rows
+            // during the eight ticks of the disclosure animation.
+            5 | 6 | 9 => {
                 let row = w(0x508)? as usize;
                 if row >= w(0x4f8)? as usize {
                     return None;
@@ -148,6 +150,27 @@ impl Fusion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expanded_cursor_is_already_published_during_disclosure() {
+        let read = |phase| {
+            Fusion::read(0x1000, |addr| {
+                Some(match addr - 0x1000 {
+                    0x400 => phase,
+                    0x4f8 => 8,
+                    0x508 => 5,
+                    _ => 0,
+                })
+            })
+        };
+        assert_eq!(
+            read(9),
+            Some(Fusion::Conditions {
+                row: 5,
+                child: None
+            })
+        );
+        assert_eq!(read(9), read(5));
+    }
     #[test]
     fn hold_the_recipe_until_the_incoming_sheet_is_ready() {
         let encoded = 109u64 | (474u64 << 15) | (78u64 << 34);

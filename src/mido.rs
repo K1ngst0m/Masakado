@@ -12,6 +12,7 @@ pub struct Page {
     pub tag: &'static str,
     pub heading: String,
     pub phase: u32,
+    pub reveal: u8,
     pub horizontal: bool,
     pub row: usize,
     pub start: usize,
@@ -218,6 +219,26 @@ fn keys_for_lobby(keys: &[Action]) -> bool {
 }
 
 impl Page {
+    // The pair cursor settles 20 ticks before the name band arrives,
+    // then the left-side attributes finish sliding in another 12 ticks later.
+    // Advance at guest cadence, including ticks without a host redraw.
+    pub fn advance_reveal(&mut self, previous: &Self) {
+        if self.tag != "fusion_pairs" || self.phase != 13 {
+            return;
+        }
+        if self.reveal == 1 {
+            if matches!(previous.tag, "fusion_result" | "fusion_open") {
+                self.tag = "fusion_open";
+            } else {
+                self.reveal = 0;
+            }
+        } else if previous.reveal > 0 && previous.reveal <= 32 {
+            self.reveal = previous.reveal + 1;
+            if self.reveal <= 21 {
+                self.tag = "fusion_open";
+            }
+        }
+    }
     pub fn read(m: &Memory) -> Option<Self> {
         let f = ptr(m, 0x43dd68)?;
         let c = ptr(m, 0x43da90)?;
@@ -236,6 +257,7 @@ impl Page {
         let mut v = Self {
             tag: "mido",
             phase,
+            reveal: 0,
             horizontal: false,
             row: 0,
             heading: "Cathedral of Shadows".to_owned(),
@@ -400,6 +422,11 @@ impl Page {
                 } else {
                     "fusion_pairs"
                 };
+                // The pair cursor starts publishing rows before the guest
+                // has replaced Mido with the result and attributes.
+                if !modal && !notice && phase == 13 && w(0x6c7c)? == 6 && w(0x45c)? == u32::MAX {
+                    v.reveal = 1;
+                }
                 v.heading = "Combination".into();
                 v.row = row;
                 let first = options.first()?;

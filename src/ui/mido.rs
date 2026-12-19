@@ -61,6 +61,14 @@ impl Ui {
     }
     fn combinations(&mut self, v: &Page) {
         let notice = v.tag == "fusion_notice";
+        // The guest slides three groups on in sequence. Keep the left
+        // edge covered until each band no longer contains the outgoing NPC.
+        if v.reveal > 21 {
+            if v.reveal <= 27 {
+                self.rect([0, 70, 267, 146], INK, 255);
+            }
+            self.rect([267, 70, 253, 146], INK, 255);
+        }
         let count = if notice { 4 } else { 7 };
         let first = v
             .row
@@ -296,17 +304,21 @@ impl Ui {
             "fusion_pairs" | "fusion_notice" | "fusion_inherit" | "fusion_confirm"
         ) || v.tag == "fusion_sort" && !v.pairs.is_empty();
         match v.tag {
-            "fusion_pairs" | "fusion_notice" => self.combinations(v),
+            "fusion_pairs" | "fusion_notice" | "fusion_open" => self.combinations(v),
             "fusion_inherit" | "fusion_confirm" => self.inheritance(v),
             "mido" | "fusion_method" | "compendium_method" => self.recommended(v),
             _ => self.search_mido(v),
+        }
+        if v.tag == "fusion_open" {
+            self.hits.truncate(start);
+            return;
         }
         if sheet {
             self.actions_at(&v.keys, 515, 676);
         } else {
             self.actions_at(&v.keys, 1258, 438);
         }
-        if matches!(v.phase, 16 | 31 | 33) || v.tag == "fusion_notice" {
+        if matches!(v.phase, 9 | 16 | 31 | 33) || v.tag == "fusion_notice" {
             self.hits.truncate(start);
         }
     }

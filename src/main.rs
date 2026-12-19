@@ -147,7 +147,9 @@ fn run() -> Result<()> {
             controls.apply(&view, &mut input, click);
         }
         if !o.console {
-            s.gpu.immediate_transform = ui::sheet(&view).then_some((
+            s.gpu.immediate_transform = (ui::sheet(&view)
+                || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open"))
+            .then_some((
                 1.,
                 projection::sheet_footer as zakuro_gpu::ImmediateTransform,
             ));
