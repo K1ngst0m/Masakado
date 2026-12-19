@@ -86,11 +86,7 @@ impl SkillChange {
         } else {
             None
         };
-        let desc = |e: &Entry| {
-            e.id.and_then(|i| skill_help(m, i))
-                .unwrap_or_default()
-                .replace('\n', "  ")
-        };
+        let desc = |e: &Entry| e.id.and_then(|i| skill_help(m, i)).unwrap_or_default();
         let help = [
             desc(old.get(focus).or_else(|| old.get(source?))?),
             new.as_ref().map(desc).unwrap_or_default(),

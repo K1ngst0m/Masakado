@@ -41,17 +41,17 @@ impl Ui {
                 continue;
             }
             self.rect([x, bottom, 362, 54], INK, 247);
-            if let Some((effect, target)) = s.split_once("Target:") {
-                self.align([x + 3, bottom, 356, 27], PAPER, 24., effect.trim(), 0.);
-                self.align(
-                    [x + 3, bottom + 26, 356, 27],
-                    GOLD,
-                    23.,
-                    &format!("Target:{}", target),
-                    0.,
-                );
+            let (first, second) = description(s);
+            if let Some(line) = second {
+                let color = if line.starts_with("Target:") {
+                    GOLD
+                } else {
+                    PAPER
+                };
+                self.iv_name([x + 6, bottom + 2, 350, 23], PAPER, &first, 0.);
+                self.iv_name([x + 6, bottom + 28, 350, 23], color, line, 0.);
             } else {
-                self.align([x + 3, bottom, 356, 54], PAPER, 24., s, 0.);
+                self.align([x + 3, bottom, 356, 54], PAPER, 24., &first, 0.);
             }
         }
         self.actions_at(&v.keys, 1258, 18);
@@ -61,11 +61,38 @@ impl Ui {
     }
 }
 
+// Active attacks may put an ailment before Target on the second line.
+// Passive skills instead need both original lines for the effect and limits.
+fn description(text: &str) -> (std::borrow::Cow<'_, str>, Option<&str>) {
+    if let Some(i) = text.find("Target:") {
+        return (
+            text[..i].trim().replace('\n', "  ").into(),
+            Some(&text[i..]),
+        );
+    }
+    match text.trim().split_once('\n') {
+        Some((first, rest)) => (first.trim().into(), Some(rest.trim())),
+        None => (text.trim().into(), None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{battle::Entry, controls::Controls};
     use zakuro_core::services::hid::InputState;
+    #[test]
+    fn compare_effects_without_losing_the_stock_exception_or_ailment() {
+        let (a, b) = description(
+            "Recover some HP after walking a certain\ndistance. Inactive when in the stock.",
+        );
+        assert_eq!(a, "Recover some HP after walking a certain");
+        assert_eq!(b, Some("distance. Inactive when in the stock."));
+        let (a, b) = description("Weak Gun attack\nInflicts Sleep. Target: 1 enemy");
+        assert_eq!(a, "Weak Gun attack  Inflicts Sleep.");
+        assert_eq!(b, Some("Target: 1 enemy"));
+        assert_eq!(description("Resist Ice").1, None);
+    }
     #[test]
     fn modal_owns_clicks_and_releases_confirm() {
         let mut ui = Ui::new(None, 1.6).unwrap();
