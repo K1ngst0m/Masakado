@@ -70,7 +70,33 @@ impl Ui {
                     );
                 }
             }
-            View::Shop(_) => add([0, 0, 400, 240], [20, 110, 720, 432]),
+            View::Shop(v) if v.equipment || v.fitting => {
+                // During fitting, the ledger is on the left of the native
+                // sheet and each stat has a second, prospective value.
+                let speech = matches!(v.tag, "shop_message" | "shop_buy" | "shop_equip");
+                let sy = if speech { 163 } else { 240 };
+                let height = (sy * h + 120) / 240;
+                let width = (180 * h + 120) / 240;
+                add([220, 0, 180, sy], [1280 - left - width, top, width, height]);
+                if v.fitting {
+                    add([0, 0, 140, 36], [0, 0, 280, 72]);
+                } else {
+                    add([0, 10, 177, 24], [0, 0, 522, 71]);
+                }
+                add([0, 36, 190, 79], [0, 74, 302, 126]);
+                let rows = if speech { 48 } else { 104 };
+                add(
+                    [0, 115, 219, rows],
+                    [306, 74, 260, (rows * 260 + 109) / 219],
+                );
+                if speech {
+                    let dw = (h * 400 / 240).min(w);
+                    add(
+                        [0, 163, 400, 77],
+                        [(1280 - dw) / 2, top + height, dw, h - height],
+                    );
+                }
+            }
             _ => (),
         }
         out

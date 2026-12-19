@@ -78,19 +78,6 @@ impl Ui {
         }
         self.travel_help([32, 518, 690, 88], &v.help);
     }
-    pub(super) fn detail_window(&mut self) {
-        self.plate([16, 106, 728, 440], false);
-        // Transparent window onto the live detail sheet.
-        for row in self
-            .canvas
-            .data_mut()
-            .chunks_exact_mut(1280 * 4)
-            .take(542)
-            .skip(110)
-        {
-            row[20 * 4..740 * 4].fill(0);
-        }
-    }
     fn quest_body(&mut self, body: &[Vec<(String, bool)>]) {
         let mut px = (290. / body.len().max(1) as f32).clamp(20., 34.);
         let width = |s: &str| {

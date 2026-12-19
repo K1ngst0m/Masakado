@@ -132,6 +132,7 @@ pub struct Menu {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shop {
+    pub fitting: bool,
     pub sale: bool,
     pub equipment: bool,
     pub title: &'static str,
@@ -313,6 +314,7 @@ impl Shop {
                         "Items",
                     ][k as usize]
                 };
+                page.fitting = k < 7;
                 if k < 7 {
                     let id = half(m, s + 0x90 + 2 * k)?;
                     page.equipped = Item::read(m, s, id, false, false);
