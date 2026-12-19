@@ -14,14 +14,18 @@ type Box2 = [i32; 4];
 pub struct Ui {
     pub canvas: Pixmap,
     font: FontArc,
+    art: crate::iv_art::Atlas,
+    motion: crate::motion::Motion,
     hits: Vec<(Box2, Intent)>,
     previous: View,
     pub revision: u64,
     gamepad: Option<crate::desktop::Legends>,
 }
 impl Ui {
-    pub fn new() -> Result<Self> {
+    pub fn new(title: Option<&zakuro_fs::Title>) -> Result<Self> {
         Ok(Self {
+            motion: Default::default(),
+            art: title.map(crate::iv_art::Atlas::load).unwrap_or_default(),
             canvas: Pixmap::new(1280, 720).unwrap(),
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
             hits: Vec::new(),
@@ -103,61 +107,190 @@ impl Ui {
     fn key(&self, p: Pad) -> &'static str {
         crate::desktop::legend(p, self.gamepad)
     }
-    fn party(&mut self, members: &[(usize, crate::pages::Hero)], y: i32, active: usize) {
-        for (index, h) in members {
-            let x = 40 + *index as i32 * 301;
-            self.rect(
-                [x, y, 295, 118],
-                if *index == active { 0x233e33 } else { INK },
-                238,
-            );
-            self.rect(
-                [x, y, 295, 3],
-                if *index == active { LIME } else { GOLD },
-                255,
-            );
-            self.text([x + 5, y + 5, 196, 41], PAPER, 32., &h.name);
+    pub fn prepare(&mut self, title: &zakuro_fs::Title, view: &View) {
+        let members = match view {
+            View::Battle(b) => &b.members,
+            View::Camp { members, .. } => members,
+            _ => return,
+        };
+        for (_, h) in members {
+            self.art.prepare(title, h.species)
+        }
+    }
+    fn plate(&mut self, [x, y, w, h]: Box2, active: bool) {
+        let edge = if active { LIME } else { 0x778185 };
+        self.rect([x - 2, y - 2, w + 4, h + 4], 0x030507, 207);
+        self.rect([x, y, w, h], edge, if active { 253 } else { 168 });
+        self.rect(
+            [x + 1, y + 1, w - 2, h - 2],
+            if active { 0x1d3518 } else { 0x070b10 },
+            242,
+        );
+        self.rect([x + 2, y + 2, w - 4, h / 3], 0xbecaca, 18);
+        if active {
+            self.rect([x + 1, y + 1, 4, h - 2], LIME, 255)
+        }
+    }
+    fn card(&mut self, x: i32, y: i32, h: &crate::pages::Hero, active: bool) {
+        self.plate([x, y, 276, 98], active);
+        self.art.portrait(
+            &mut self.canvas,
+            h.species,
+            [x + 5, y + 2, 59, 94],
+            if h.hp > 0 { 1. } else { 0.42 },
+        );
+        self.rect([x + 65, y + 4, 1, 90], 0x80878b, 160);
+        self.text(
+            [x + 67, y + 1, 144, 34],
+            if active { LIME } else { PAPER },
+            30.,
+            &h.name,
+        );
+        self.text(
+            [x + 209, y + 1, 66, 34],
+            GOLD,
+            23.,
+            &format!("Lv.{}", h.level),
+        );
+        for (i, (label, value, max, color)) in [
+            ("HP", h.hp, h.max_hp, 0xffc147),
+            ("MP", h.mp, h.max_mp, 0x74dfff),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let top = y + 34 + i as i32 * 30;
+            self.text([x + 66, top, 42, 29], color, 22., label);
+            self.rect([x + 108, top + 9, 76, 11], 0x353b43, 255);
+            let width = 76 * value as i32 / max.max(1) as i32;
+            if width > 0 {
+                self.rect([x + 108, top + 9, width, 11], color, 255);
+                self.rect([x + 108, top + 9, width, 3], PAPER, 121);
+            }
             self.text(
-                [x + 201, y + 5, 87, 41],
-                GOLD,
+                [x + 184, top, 90, 29],
+                if value == 0 { 0xff735c } else { PAPER },
                 25.,
-                &format!("Lv. {}", h.level),
+                &format!("{value}/{max}"),
             );
-            for (idx, (label, n, max, color)) in [
-                ("HP", h.hp, h.max_hp, LIME),
-                ("MP", h.mp, h.max_mp, 0x84dffc),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let top = y + 45 + idx as i32 * 33;
-                self.text([x + 4, top, 51, 31], color, 25., label);
-                self.rect([x + 58, top + 11, 103, 9], 0x43505c, 255);
-                let width = 103 * n as i32 / max.max(1) as i32;
-                if width > 0 {
-                    self.rect([x + 58, top + 11, width, 9], color, 255);
-                }
-                self.text([x + 163, top, 132, 31], PAPER, 26., &format!("{n} / {max}"));
+        }
+    }
+    fn commands(&mut self, labels: &[String], selected: usize, battle: bool, enabled: bool) {
+        let step = if battle { 103 } else { 129 };
+        let left = if battle {
+            1260 - step * labels.len() as i32
+        } else {
+            640 - step * labels.len() as i32 / 2
+        };
+        let y = if battle { 536 } else { 423 };
+        for (i, label) in labels.iter().enumerate() {
+            let active = i == selected;
+            let x = left + step * i as i32;
+            let side = 66 + (16. * self.motion.lift(i)).round() as i32;
+            let top = y + 82 - side;
+            let box2 = [x + (step - side) / 2, top, side, side];
+            let (bank, n) = if battle {
+                ("battlelow", 221)
+            } else {
+                ("commandmenu", 34)
+            };
+            self.plate(box2, active);
+            self.art.sprite(
+                &mut self.canvas,
+                bank,
+                0,
+                n + active as u16,
+                box2,
+                if active { 0.64 } else { 0.24 },
+            );
+            if active {
+                self.rect([box2[0] + 4, top + 4, side - 8, side - 8], 0x99ef29, 255);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "partypanel",
+                    0,
+                    16,
+                    [box2[0] - 5, top - 4, side + 10, side + 9],
+                    0.96,
+                );
+            }
+            self.art.command(
+                &mut self.canvas,
+                label,
+                battle,
+                [box2[0] + 10, top + 10, side - 20, side - 20],
+                active,
+            );
+            self.rect([x + 1, y + 80, step - 2, 32], INK, 218);
+            self.text(
+                [x + 1, y + 80, step - 2, 32],
+                if active { LIME } else { PAPER },
+                27.,
+                label,
+            );
+            if enabled {
+                self.hits.push((
+                    [x, y - 4, step, 116],
+                    if battle {
+                        Intent::Battle(i)
+                    } else {
+                        Intent::Camp(i)
+                    },
+                ))
             }
         }
     }
-    fn rail(
-        &mut self,
-        labels: &[String],
-        row: usize,
-        y: i32,
-        intent: fn(usize) -> Intent,
-        enabled: bool,
-    ) {
-        let step = 1200 / labels.len() as i32;
-        for (n, label) in labels.iter().enumerate() {
-            self.row(
-                [40 + step * n as i32, y, step - 5, 68],
-                label,
-                row == n,
-                34.,
-                enabled.then_some(intent(n)),
-            );
+    fn battle(&mut self, b: &crate::battle::Battle) {
+        let selecting = !b.commands.is_empty() || matches!(b.mode, 19 | 34);
+        for (i, h) in &b.members {
+            if selecting {
+                let y = 13 + *i as i32 * 104;
+                let chosen = b.target.unwrap_or(b.actor) == *i;
+                let x = if chosen { 25 } else { 13 };
+                self.card(x, y, h, chosen);
+                if b.target.is_some() {
+                    self.hits.push(([x, y, 276, 98], Intent::Ally(*i)));
+                    if chosen {
+                        self.row([x + 279, y + 30, 100, 38], "Target", true, 28., None);
+                    }
+                }
+            } else {
+                let x = 14 + *i as i32 * 130;
+                self.plate([x, 12, 127, 68], false);
+                self.art
+                    .portrait(&mut self.canvas, h.species, [x + 2, 14, 41, 64], 1.);
+                self.text([x + 43, 13, 82, 33], GOLD, 30., &h.hp.to_string());
+                self.text([x + 43, 45, 82, 33], 0x7edbff, 30., &h.mp.to_string());
+                if b.hits[*i] != 0 {
+                    self.plate([x, 82, 127, 46], false);
+                    self.text(
+                        [x, 82, 127, 46],
+                        if b.hits[*i] < 0 { 0xff8866 } else { LIME },
+                        41.,
+                        &format!("{:+}", b.hits[*i]),
+                    );
+                }
+            }
+        }
+        if !b.commands.is_empty() {
+            self.commands(&b.commands, b.row, true, b.mode == 1);
+            let start = b.selected / 4 * 4;
+            for (i, label) in b.list.iter().enumerate().skip(start).take(4) {
+                let y = 441 + (i - start) as i32 * 49;
+                let on = i == b.selected;
+                let area = [if on { 25 } else { 13 }, y, 389, 45];
+                self.plate(area, on);
+                self.text(area, if on { LIME } else { PAPER }, 31., label);
+                self.hits.push((area, Intent::Move(i)));
+            }
+            self.actions_at(&b.keys, 1260, 660);
+        } else if matches!(b.mode, 19 | 34) {
+            if let Some(label) = b.list.get(b.selected) {
+                let area = [318, 13, 402, 54];
+                self.plate(area, true);
+                self.text(area, PAPER, 33., label);
+            }
+            self.actions_at(&b.keys, 1260, 660);
         }
     }
     fn actions(&mut self, a: &[Action]) {
@@ -172,15 +305,28 @@ impl Ui {
             let w = if label.len() > 9 { 221 } else { 181 };
             let x = right - w;
             self.rect([x, y, w, 46], INK, 225);
-            self.rect([x + 5, y + 5, 56, 36], 0x384344, 255);
-            self.text([x + 5, y + 5, 56, 36], LIME, 23., self.key(*key));
+            self.art.sprite(
+                &mut self.canvas,
+                "buttonhelp",
+                0,
+                3,
+                [x + 5, y + 5, 56, 36],
+                1.,
+            );
+            self.text([x + 5, y + 5, 56, 36], PAPER, 28., self.key(*key));
             self.text([x + 61, y, w - 61, 46], PAPER, 26., label);
             self.hits.push(([x, y, w, 46], Intent::Key(*key)));
             right = x - 5;
         }
     }
-    pub fn update(&mut self, view: &View, pad: Option<crate::desktop::Legends>) {
-        if self.previous == *view && self.gamepad == pad {
+    pub fn update(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
+        let (context, row) = match view {
+            View::Camp { row, section, .. } => (1 + *section as u64, *row),
+            View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
+            _ => (0, 0),
+        };
+        let moving = self.motion.advance(context, row, frame);
+        if !moving && self.previous == *view && self.gamepad == pad {
             return;
         }
         self.previous = view.clone();
@@ -245,8 +391,10 @@ impl Ui {
                 help,
                 ..
             } => {
-                self.party(members, 350, usize::MAX);
-                self.rail(labels, *row, 490, Intent::Camp, true);
+                for (index, h) in members {
+                    self.card(49 + *index as i32 * 302, 230, h, false)
+                }
+                self.commands(labels, *row, false, true);
                 self.rect([40, 577, 1200, 59], INK, 238);
                 self.text([50, 577, 1180, 59], PAPER, 31., help);
                 self.actions_at(
@@ -365,57 +513,8 @@ impl Ui {
                 }
                 self.actions_at(&v.keys, 1231, 452);
             }
-            View::Battle(b) => {
-                let y = if b.commands.is_empty() { 398 } else { 505 };
-                if let Some(target) = b.target {
-                    let x = 40 + target as i32 * 301;
-                    self.rect([x - 3, y - 4, 301, 126], LIME, 255);
-                    self.rect([x - 3, y - 47, 301, 44], LIME, 255);
-                    self.text([x, y - 47, 295, 44], INK, 32., "Target");
-                    for (index, _) in &b.members {
-                        self.hits.push((
-                            [40 + *index as i32 * 301, y, 295, 118],
-                            Intent::Ally(*index),
-                        ))
-                    }
-                }
-                self.party(&b.members, y, b.target.unwrap_or(b.actor));
-                for (index, hit) in b.hits.iter().enumerate() {
-                    if *hit == 0 {
-                        continue;
-                    }
-                    let area = [96 + index as i32 * 301, y - 66, 180, 62];
-                    self.rect(area, INK, 244);
-                    self.text(
-                        area,
-                        if *hit < 0 { 0xff8866 } else { LIME },
-                        54.,
-                        &format!("{hit:+}"),
-                    );
-                }
-                if !b.commands.is_empty() {
-                    self.rail(&b.commands, b.row, 635, Intent::Battle, b.mode == 1);
-                    let start = b.selected / 6 * 6;
-                    let rows = b.list.iter().enumerate().skip(start).take(6);
-                    let top = 494 - rows.len() as i32 * 54;
-                    for (i, label) in rows {
-                        self.row(
-                            [40, top + 54 * (i - start) as i32, 388, 51],
-                            label,
-                            i == b.selected,
-                            32.,
-                            Some(Intent::Move(i)),
-                        );
-                    }
-                    self.actions_at(&b.keys, 1238, 441);
-                } else if matches!(b.mode, 19 | 34) {
-                    if let Some(label) = b.list.get(b.selected) {
-                        self.row([40, 532, 395, 55], label, false, 32., None);
-                    }
-                    self.actions_at(&b.keys, 1238, 538);
-                }
-            }
-            View::ResultNext => self.actions_at(&[Action(Pad::A, "Next")], 1240, 417),
+            View::Battle(b) => self.battle(b),
+            View::ResultNext => self.actions_at(&[Action(Pad::A, "Next")], 795, 14),
             View::Level(v) => {
                 self.rect([770, 76, 484, 539], INK, 243);
                 self.text(
@@ -501,17 +600,23 @@ impl Ui {
                 } else {
                     446
                 };
-                let l = (1280 - w) / 2;
+                let l = 1238 - w;
                 self.rect([l - 8, y - 8, w + 16, 526 - y], INK, 240);
                 self.rect([l - 8, y - 9, w + 16, 2], GOLD, 255);
                 for (n, label) in rows.iter().enumerate() {
-                    self.row(
-                        [l, y + n as i32 * step, w, step - 3],
-                        label,
-                        n == *row,
-                        33.,
-                        Some(Intent::Choice(n)),
-                    );
+                    let on = n == *row;
+                    let area = [
+                        l - if on { 13 } else { 0 },
+                        y + n as i32 * step,
+                        w,
+                        step - 4,
+                    ];
+                    self.plate(area, on);
+                    self.text(area, if on { LIME } else { PAPER }, 33., label);
+                    if on {
+                        self.text([area[0] + 5, area[1], 36, area[3]], LIME, 38., ">")
+                    }
+                    self.hits.push((area, Intent::Choice(n)));
                 }
             }
             View::Title {

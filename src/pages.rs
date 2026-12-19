@@ -7,6 +7,7 @@ pub(crate) fn half(m: &Memory, a: u32) -> Option<u16> {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hero {
+    pub species: u16,
     pub name: String,
     pub hp: u16,
     pub max_hp: u16,
@@ -29,6 +30,7 @@ impl Hero {
             return None;
         }
         Some(Self {
+            species: 0,
             name,
             hp,
             max_hp,
@@ -225,6 +227,7 @@ pub(crate) fn party(m: &Memory) -> Option<Vec<(usize, Hero)>> {
         }
         let name = string(m, names + id * 32, 32)?;
         let member = Hero {
+            species: id as u16,
             name,
             hp: half(m, p + 0x146)?,
             max_hp: half(m, p + 0x12a)?,

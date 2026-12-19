@@ -364,7 +364,7 @@ impl Desktop {
         if !self.unpaced && ready < self.deadline {
             std::thread::sleep(self.deadline - ready);
         }
-        if ready > self.deadline + STEP {
+        if !self.unpaced && ready > self.deadline + STEP {
             self.late += 1;
         }
         let submit = Instant::now();

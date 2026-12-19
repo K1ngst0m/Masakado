@@ -3,6 +3,8 @@ mod controls;
 mod desktop;
 mod game;
 mod iv;
+mod iv_art;
+mod motion;
 mod options;
 mod pages;
 mod projection;
@@ -74,7 +76,7 @@ fn run() -> Result<()> {
             "frame\tpc\tstate\tmacca\texp\tap\tdirect\tinterpreted\tbetween\tpage\trow\tbuttons\ttouch"
         )?
     }
-    let mut ui = ui::Ui::new()?;
+    let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console))?;
     let mut view = game::View::read(&s.memory);
     let mut controls = controls::Controls::default();
     let mut completed = scene.start;
@@ -113,6 +115,11 @@ fn run() -> Result<()> {
         completed = frame;
         if !o.console || o.trace {
             view = game::View::read(&s.memory);
+            if !o.console {
+                if let Some(title) = s.title.as_ref() {
+                    ui.prepare(title, &view)
+                }
+            }
         }
         let current = s.memory.fault_summary();
         if current != faults {
@@ -166,6 +173,7 @@ fn run() -> Result<()> {
             if !peek && !o.console {
                 ui.update(
                     &view,
+                    frame,
                     desktop.as_ref().and_then(|d| d.gamepad()).or_else(|| {
                         developer_env("TEST_GAMEPAD").map(|_| desktop::Legends::default())
                     }),
