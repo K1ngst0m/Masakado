@@ -94,45 +94,6 @@ pub fn files(m: &Memory) -> Option<View> {
         empty,
     })
 }
-pub fn camp(m: &Memory) -> Option<View> {
-    let p = ptr(m, 0x43da90)?;
-    if m.plain_read32(p + 0x18)? != 6 || ptr(m, 0x44de2c).is_some() {
-        return None;
-    }
-    let root = ptr(m, 0x43da2c)?;
-    if m.plain_read32(root + 0x10)? & 255 != 2 {
-        return None;
-    }
-    let help = string(m, root + 0x4d0, 96)?;
-    let row = m.plain_read32(p + 0x7c)? as usize;
-    let count = m.plain_read32(p + 0x6c)? as usize;
-    let section = m.plain_read32(p + 0x24)?;
-    let labels: &[&str] = match (section, count) {
-        (0, 7) => &[
-            "Skill",
-            "Item",
-            "Stock",
-            "Equip",
-            "Status",
-            "Quest",
-            "Burroughs",
-        ],
-        (0, 5) => &["Skill", "Item", "Equip", "Status", "Burroughs"],
-        (3, 4) => &["Save", "Load", "App", "Play Log"],
-        (3, 3) => &["Save", "Load", "Play Log"],
-        _ => return None,
-    };
-    if row >= count || help.is_empty() {
-        return None;
-    }
-    Some(View::Camp {
-        members: party(m)?,
-        labels: labels.iter().map(|s| s.to_string()).collect(),
-        row,
-        help,
-        section,
-    })
-}
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
     pub phase: u32,
@@ -213,32 +174,40 @@ fn place(m: &Memory, map: u16, sub: u16) -> Option<String> {
     }
     Some(name)
 }
+pub(crate) fn unit(m: &Memory, s: u32, index: u8) -> Option<Hero> {
+    if index >= 24 {
+        return None;
+    }
+    let p = s + index as u32 * 0x604;
+    let id = half(m, p + 0x162)? as u32;
+    let (names, count) = table(m, 1, 1, 32)?;
+    if id == 0 || id >= count {
+        return None;
+    }
+    let name = string(m, names + id * 32, 32)?;
+    let member = Hero {
+        species: id as u16,
+        smirk: half(m, p + 0x160)? & 0x10 != 0,
+        name,
+        hp: half(m, p + 0x146)?,
+        max_hp: half(m, p + 0x12a)?,
+        mp: half(m, p + 0x148)?,
+        max_mp: half(m, p + 0x12c)?,
+        level: byte(m, p + 0x164)? as u16,
+    };
+    if member.max_hp > 0 && member.hp <= member.max_hp && member.mp <= member.max_mp {
+        Some(member)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn party(m: &Memory) -> Option<Vec<(usize, Hero)>> {
     let mut members = vec![(0, Hero::read(m)?)];
     let s = ptr(m, 0x43e2ac)?;
     let active = m.plain_read32(s + 0x9194)?.to_le_bytes();
     for (i, &index) in active[..3].iter().enumerate() {
-        if index >= 24 {
-            continue;
-        }
-        let p = s + index as u32 * 0x604;
-        let id = half(m, p + 0x162)? as u32;
-        let (names, count) = table(m, 1, 1, 32)?;
-        if id == 0 || id >= count {
-            continue;
-        }
-        let name = string(m, names + id * 32, 32)?;
-        let member = Hero {
-            species: id as u16,
-            smirk: half(m, p + 0x160)? & 0x10 != 0,
-            name,
-            hp: half(m, p + 0x146)?,
-            max_hp: half(m, p + 0x12a)?,
-            mp: half(m, p + 0x148)?,
-            max_mp: half(m, p + 0x12c)?,
-            level: byte(m, p + 0x164)? as u16,
-        };
-        if member.max_hp > 0 && member.hp <= member.max_hp && member.mp <= member.max_mp {
+        if let Some(member) = unit(m, s, index) {
             members.push((i + 1, member))
         }
     }

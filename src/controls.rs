@@ -17,6 +17,7 @@ pub enum Intent {
     Choice(usize),
     Files(usize),
     Camp(usize),
+    Roster(crate::stock::Cell),
     Battle(usize),
     Ally(usize),
     Enemy(usize),
@@ -60,6 +61,7 @@ impl Controls {
             view.tag().0,
             match view {
                 View::Battle(b) => b.actor,
+                View::Camp(c) => c.stock.phase as usize,
                 _ => 0,
             },
         );
@@ -117,7 +119,19 @@ impl Controls {
             {
                 (b.target.unwrap(), to)
             }
-            (View::Camp { row, .. }, Intent::Camp(to)) => (*row, to),
+            (View::Inventory(v), Intent::Move(to)) if to < v.list.len() => (v.row, to),
+            (View::Camp(c), Intent::Move(to)) if to < 6 && c.stock.sort.is_some() => {
+                (c.stock.sort.unwrap(), to)
+            }
+            (View::Camp(c), Intent::Roster(to)) => {
+                let Some(from) = c.stock.selected else {
+                    return;
+                };
+                (from.index(), to.index())
+            }
+            (View::Camp(c), Intent::Camp(to)) if c.stock.sort.is_none() && to < c.labels.len() => {
+                (c.row, to)
+            }
             (View::Battle(b), Intent::Battle(to)) if b.mode == 1 && to < b.commands.len() => {
                 (b.row, to)
             }
@@ -160,7 +174,15 @@ impl Controls {
                         Pad::UP
                     }
                 }
-                Intent::Camp(_)
+                Intent::Roster(_) if from / 4 != to / 4 => {
+                    if from < to {
+                        Pad::DOWN
+                    } else {
+                        Pad::UP
+                    }
+                }
+                Intent::Roster(_)
+                | Intent::Camp(_)
                 | Intent::Enemy(_)
                 | Intent::Ally(_)
                 | Intent::Battle(_)

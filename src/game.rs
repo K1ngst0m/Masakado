@@ -1,6 +1,6 @@
 //! Read-only guest view. Never follow stale task pointers into MMIO.
 use crate::battle::Battle;
-use crate::pages::{self, Hero, Level, Slot};
+use crate::pages::{self, Level, Slot};
 use zakuro_core::memory::Memory;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum View {
@@ -12,13 +12,8 @@ pub enum View {
         saving: bool,
         empty: String,
     },
-    Camp {
-        members: Vec<(usize, Hero)>,
-        labels: Vec<String>,
-        row: usize,
-        help: String,
-        section: u32,
-    },
+    Camp(crate::camp::Camp),
+    Inventory(crate::camp::Inventory),
     Battle(Battle),
     Apps(pages::Apps),
     Lesson(pages::Lesson),
@@ -167,7 +162,7 @@ impl View {
             .or_else(|| pages::lesson(m))
             .or_else(|| pages::level(m))
             .or_else(|| pages::apps(m))
-            .or_else(|| pages::camp(m))
+            .or_else(|| crate::camp::Camp::read(m))
             .or_else(|| Battle::read(m).map(Self::Battle))
             .or_else(|| title(m))
             .or_else(|| name(m))
@@ -177,9 +172,8 @@ impl View {
     pub fn tag(&self) -> (&'static str, usize) {
         match self {
             Self::Files { row, saving, .. } => (if *saving { "save" } else { "load" }, *row),
-            Self::Camp { row, section, .. } => {
-                (if *section == 0 { "camp" } else { "burroughs" }, *row)
-            }
+            Self::Camp(c) => c.tag(),
+            Self::Inventory(c) => ("inventory", c.row),
             Self::Level(v) => ("level", v.row),
             Self::Battle(v) => v.tag(),
             Self::Lesson(v) => match v.phase {
@@ -227,7 +221,12 @@ pub(crate) fn actions(m: &Memory) -> Option<View> {
     let mut commands = Vec::new();
     for slot in b[..24].chunks_exact(4) {
         let action = match slot {
-            [18, 0, 0x51, 0] => continue,
+            [18, 0, 0x51 | 0, 0] => continue,
+            [4, 0, 8, 0] => Action(Pad::Y, "Zoom in"),
+            [4, 0, 7, 0] => Action(Pad::Y, "Zoom out"),
+            [3, 0, 11, 0] => Action(Pad::X, "Sort"),
+            [5, 0, 25, 0] => Action(Pad::L, "Profile"),
+            [6, 0, 21, 0] => Action(Pad::R, "Skill"),
             [6, 0, 5, 0] => Action(Pad::R, "Auto"),
             [3, 0, 3, 0] => Action(Pad::X, "Effects"),
             [5, 0, 5, 0] => Action(Pad::L, "Auto"),

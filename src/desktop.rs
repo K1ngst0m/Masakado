@@ -269,13 +269,14 @@ impl Desktop {
         let (w, h) = crate::ui::extent(aspect);
         let pixels = {
             let target = self.target(creator, pictures, (w, h))?;
+            let [cw, ch] = ui.map_or([0, 0], |v| [v.layer().width(), v.layer().height()]);
             let params = zakuro_gpu::DisplayParams {
                 target,
                 size: [w, h],
-                canvas: if ui.is_some() { [1280, 720] } else { [0, 0] },
-                pixels: ui.map_or(&[][..], |u| u.canvas.data()),
+                canvas: [cw, ch],
+                pixels: ui.map_or(&[][..], |u| u.layer().data()),
                 revision: ui.map_or(0, |u| u.revision),
-                offset: [(w as f32 - 1280.) * 0.5, (h as f32 - 720.) * 0.5],
+                offset: [(w - cw) as f32 * 0.5, (h - ch) as f32 * 0.5],
                 gap: 0.,
                 column_gap: [0.; 2],
                 opacity: 1.,
@@ -334,8 +335,14 @@ impl Desktop {
         self.canvas.clear();
         self.canvas.copy(t, None, dst)?;
         if let Some(ui) = ui {
-            if overlay.is_none() {
-                let tex = creator.create_texture_streaming(PixelFormat::RGBA32, 1280, 720)?;
+            let layer = ui.layer();
+            let (cw, ch) = (layer.width(), layer.height());
+            if overlay.as_ref().is_none_or(|tex| {
+                let q = tex.query();
+                (q.width, q.height) != (cw, ch)
+            }) {
+                self.overlay_revision = 0;
+                let tex = creator.create_texture_streaming(PixelFormat::RGBA32, cw, ch)?;
                 // tiny-skia stores premultiplied color. The SDL renderer and
                 // texture are live on this thread for the entire call.
                 if !unsafe {
@@ -354,23 +361,23 @@ impl Desktop {
                     .damage
                     .filter(|_| self.overlay_revision.wrapping_add(1) == ui.revision)
                 {
-                    let start = (y * 1280 + x) as usize * 4;
+                    let start = (y * cw + x) as usize * 4;
                     tex.update(
                         sdl3::rect::Rect::new(x as i32, y as i32, r - x, b - y),
-                        &ui.canvas.data()[start..],
-                        1280 * 4,
+                        &layer.data()[start..],
+                        cw as usize * 4,
                     )?;
                 } else {
-                    tex.update(None, ui.canvas.data(), 1280 * 4)?;
+                    tex.update(None, layer.data(), cw as usize * 4)?;
                 }
                 self.overlay_revision = ui.revision;
             }
             let k = (dst.w / 1280.).min(dst.h / 720.);
             let rect = FRect::new(
-                dst.x + dst.w / 2. - 640. * k,
-                dst.y + dst.h / 2. - 360. * k,
-                1280. * k,
-                720. * k,
+                dst.x + dst.w / 2. - cw as f32 * 0.5 * k,
+                dst.y + dst.h / 2. - ch as f32 * 0.5 * k,
+                cw as f32 * k,
+                ch as f32 * k,
             );
             self.canvas.copy(tex, None, rect)?;
         }

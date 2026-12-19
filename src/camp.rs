@@ -1,0 +1,282 @@
+//! The live Camp command hierarchy and party/stock preview share the same
+//! controller. G orders the cards, S owns their current vitals and membership.
+use crate::{
+    game::{actions, ptr, string, Action, View},
+    pages::{byte, half, party, unit, Hero},
+    stock::Stock,
+};
+use zakuro_core::memory::Memory;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Camp {
+    pub members: Vec<(usize, Hero)>,
+    pub stock: Stock,
+    pub reserves: Vec<Option<Hero>>,
+    pub labels: Vec<String>,
+    pub row: usize,
+    pub help: String,
+    pub parent: &'static str,
+    pub macca: u32,
+    pub keys: Vec<Action>,
+}
+fn commands(
+    section: u32,
+    parent: u32,
+    count: u32,
+) -> Option<(&'static str, &'static [&'static str])> {
+    Some(match (section, parent, count) {
+        (0, _, 7) => (
+            "Camp",
+            &[
+                "Skill",
+                "Item",
+                "Stock",
+                "Equip",
+                "Status",
+                "Quest",
+                "Burroughs",
+            ],
+        ),
+        (0, _, 5) => ("Camp", &["Skill", "Item", "Equip", "Status", "Burroughs"]),
+        (3, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
+        (3, 2, 2) => ("Stock", &["Summon", "Delete"]),
+        (3, 6, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
+        (3, 6 | 4, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
+        _ => return None,
+    })
+}
+impl Camp {
+    pub fn tag(&self) -> (&'static str, usize) {
+        if let Some(row) = self.stock.sort {
+            return ("stock_sort", row);
+        }
+        let selected = self.stock.selected.map_or(self.row, |x| x.index());
+        match self.parent {
+            "Burroughs" => ("burroughs", self.row),
+            "Item" => ("camp_item", self.row),
+            "Stock" => ("camp_stock", self.row),
+            "Summon" => ("summon", selected),
+            "Use item" => ("recipient", selected),
+            _ => ("camp", self.row),
+        }
+    }
+    pub fn read(m: &Memory) -> Option<View> {
+        let c = ptr(m, 0x43da90)?;
+        let mode = m.plain_read32(c + 0x18)?;
+        if !matches!(mode, 6 | 10 | 11 | 24 | 42) || ptr(m, 0x44de2c).is_some() {
+            return None;
+        }
+        let root = ptr(m, 0x43da2c)?;
+        if byte(m, root + 0x10)? != 2 {
+            return None;
+        }
+        let s = ptr(m, 0x43e2ac)?;
+        if mode == 10 && m.plain_read32(c + 0x24)? == 4 && m.plain_read32(c + 0x9c)? == 1 {
+            return Inventory::read(m, c, s).map(View::Inventory);
+        }
+        let g = ptr(m, 0x43dcf0)?;
+        let stock = Stock::read(g, s, ptr(m, 0x43dd24), mode, |a| m.plain_read32(a))?;
+        let (parent, labels, row) = match (mode, m.plain_read32(c + 0x24)?) {
+            (6, section) | (42, section @ 6) => {
+                let (name, labels) = commands(
+                    if mode == 42 { 0 } else { section },
+                    m.plain_read32(c + 0x9c)?,
+                    m.plain_read32(c + 0x6c)?,
+                )?;
+                let row = m.plain_read32(c + 0x7c)? as usize;
+                if row >= labels.len() {
+                    return None;
+                }
+                (
+                    name,
+                    labels.iter().map(|v| v.to_string()).collect::<Vec<_>>(),
+                    row,
+                )
+            }
+            (24, 22) => ("Summon", vec![], 0),
+            (11, 5) => ("Use item", vec![], 0),
+            _ => return None,
+        };
+        let mut help = string(m, root + 0x4d0, 64)?;
+        let extra = string(m, root + 0x510, 64)?;
+        if !extra.is_empty() {
+            help.push('\n');
+            help.push_str(&extra);
+        }
+        if mode == 11 {
+            if let Some(items) = Inventory::read(m, c, s) {
+                help = items.help;
+            }
+        }
+        if help.is_empty() && mode == 6 {
+            return None;
+        }
+        let keys = match actions(m) {
+            Some(View::Actions(a)) => a,
+            _ => Vec::new(),
+        };
+        let mut reserves = Vec::with_capacity(stock.capacity);
+        for id in &stock.order {
+            reserves.push(id.and_then(|i| unit(m, s, i)));
+        }
+        let members = party(m)?;
+        // When browsing a unit the two global text buffers retain the
+        // previous submenu or sort description. Use the selected record.
+        if mode == 24 && stock.sort.is_none() && keys.iter().any(|a| a.1 == "Profile") {
+            let unit = match stock.selected {
+                Some(crate::stock::Cell::Stock(i)) => reserves.get(i).and_then(Option::as_ref),
+                Some(crate::stock::Cell::Party(i)) => {
+                    members.iter().find(|(pos, _)| *pos == i).map(|v| &v.1)
+                }
+                _ => None,
+            };
+            help = unit.map_or_else(String::new, |h| {
+                format!(
+                    "{}    Lv.{}\nHP  {}/{}       MP  {}/{}",
+                    h.name, h.level, h.hp, h.max_hp, h.mp, h.max_mp
+                )
+            });
+        }
+        Some(View::Camp(Self {
+            members,
+            stock,
+            reserves,
+            labels,
+            row,
+            help,
+            parent,
+            macca: m.plain_read32(s + 0x8c)?,
+            keys,
+        }))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parent_disambiguates_three_command_children() {
+        assert_eq!(commands(3, 1, 3).unwrap().1[0], "Expendable");
+        assert_eq!(commands(3, 6, 3).unwrap().1[0], "Save");
+        assert_eq!(commands(3, 2, 2).unwrap().1[0], "Summon");
+        assert!(commands(3, 0, 3).is_none());
+    }
+}
+
+// ItemHelpMess stores the English USA descriptions as two-byte characters.
+// Read the displayed template and replace the target and inventory limit.
+fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
+    let file = ptr(m, 0x493830 + 15 * 16)?;
+    let size = m.plain_read32(0x493834 + 15 * 16)?;
+    if m.plain_read32(file + 4)? != u32::from_le_bytes(*b"MSG2")
+        || m.plain_read32(file + 20)? != 32
+        || id >= m.plain_read32(file + 16)?
+    {
+        return None;
+    }
+    let e = file + 32 + 16 * id;
+    if m.plain_read32(e)? != id {
+        return None;
+    }
+    let len = m.plain_read32(e + 4)?;
+    let off = m.plain_read32(e + 8)?;
+    if !(2..=512).contains(&len) || off.checked_add(len)? > size {
+        return None;
+    }
+    let mut out = String::new();
+    let mut idx = 0;
+    let start = file.checked_add(off)?;
+    let mut run = 0;
+    while idx + 1 < len {
+        let code = half(m, start + idx)?.swap_bytes();
+        if code >= 0xf800 {
+            if idx > run {
+                out.push_str(&string(m, start + run, (idx - run) as usize)?);
+            }
+            match code {
+                0xffff => break,
+                0xf801 => out.push('\n'),
+                0xf87d if idx + 4 <= len => {
+                    idx += 2;
+                    match half(m, start + idx)? {
+                        0 => {
+                            let skill = half(m, record + 98)?;
+                            if skill != 0 {
+                                let flags = crate::battle::skill_flags(m, skill as u32)?;
+                                out.push_str(
+                                    *["1 enemy", "all enemies", "1 ally", "all allies", "self"]
+                                        .get((flags >> 5) as usize)?,
+                                );
+                            } else if byte(m, record + 106)? & 128 != 0 {
+                                out.push_str("all allies")
+                            } else {
+                                out.push_str("1 ally")
+                            }
+                        }
+                        1 => out.push_str(&byte(m, record + 113)?.to_string()),
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            }
+            run = idx + 2;
+        }
+        idx += 2;
+    }
+    Some(out.trim().to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inventory {
+    pub list: Vec<crate::battle::Entry>,
+    pub row: usize,
+    pub keys: Vec<Action>,
+    pub help: String,
+    pub macca: u32,
+}
+impl Inventory {
+    fn read(m: &Memory, c: u32, s: u32) -> Option<Self> {
+        let n = m.plain_read32(c + 0xcc)?;
+        let row = m
+            .plain_read32(c + 0xd0)?
+            .checked_add(m.plain_read32(c + 0xd4)?)?;
+        if n > 60 || row >= n {
+            return None;
+        }
+        let (base, count) = crate::pages::table(m, 8, 1, 128)?;
+        let mut help = String::new();
+        let mut list = Vec::new();
+        for i in 0..n {
+            let id = half(m, c + 0x147c + i * 2)? as u32;
+            if id == 0 || id > count {
+                return None;
+            }
+            let entry = base + (id - 1) * 128;
+            if half(m, entry + 96)? as u32 != id {
+                return None;
+            }
+            let name = string(m, entry, 32)?;
+            let qty = half(m, s + 0x9962 + 2 * id)?;
+            let icon = byte(m, entry + 108)? as u16;
+            if i == row {
+                help = description(m, id, entry).unwrap_or_else(|| name.clone());
+            }
+            list.push(crate::battle::Entry {
+                name,
+                detail: format!("×{qty}"),
+                icon: Some(icon),
+                id: None,
+            });
+        }
+        let keys = match actions(m) {
+            Some(View::Actions(a)) => a,
+            _ => vec![],
+        };
+        Some(Self {
+            list,
+            row: row as usize,
+            keys,
+            help,
+            macca: m.plain_read32(s + 0x8c)?,
+        })
+    }
+}

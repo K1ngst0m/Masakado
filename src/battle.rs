@@ -339,7 +339,7 @@ pub(crate) fn skill(m: &Memory, id: u32) -> Option<(String, u32)> {
     Some((string(m, addr, 48)?, byte(m, at + 34)? as u32))
 }
 
-fn skill_flags(m: &Memory, id: u32) -> Option<u8> {
+pub(crate) fn skill_flags(m: &Memory, id: u32) -> Option<u8> {
     let (base, count) = table(m, 4, 0, 104)?;
     if !(1..=count).contains(&id) {
         return None;

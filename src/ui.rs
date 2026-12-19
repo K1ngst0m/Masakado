@@ -1,3 +1,4 @@
+mod camp;
 use crate::{
     controls::Intent,
     game::{Action, View},
@@ -12,7 +13,8 @@ const GOLD: u32 = 0xffda83;
 const PAPER: u32 = 0xf8f7ee;
 type Box2 = [i32; 4];
 pub struct Ui {
-    pub canvas: Pixmap,
+    canvas: Pixmap,
+    panel: camp::Panel,
     font: FontArc,
     art: crate::iv_art::Atlas,
     motion: crate::motion::Motion,
@@ -31,7 +33,8 @@ pub struct Ui {
     gamepad: Option<crate::desktop::Legends>,
 }
 impl Ui {
-    pub fn new(title: Option<&zakuro_fs::Title>) -> Result<Self> {
+    pub fn new(title: Option<&zakuro_fs::Title>, aspect: f32) -> Result<Self> {
+        let art = title.map(crate::iv_art::Atlas::load).unwrap_or_default();
         Ok(Self {
             motion: Default::default(),
             list_motion: Default::default(),
@@ -42,7 +45,8 @@ impl Ui {
             animation: [false; 2],
             eye: Pixmap::new(32, 16).unwrap(),
             terrain: Default::default(),
-            art: title.map(crate::iv_art::Atlas::load).unwrap_or_default(),
+            panel: camp::Panel::new(&art, aspect),
+            art,
             canvas: Pixmap::new(1280, 720).unwrap(),
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
             hits: Vec::new(),
@@ -141,7 +145,7 @@ impl Ui {
             self.target_since = None;
         }
         let (context, row) = match view {
-            View::Camp { row, section, .. } => (1 + *section as u64, *row),
+            View::Camp(c) => (1 + c.labels.len() as u64, c.row),
             View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
             View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
             _ => (0, 0),
@@ -160,7 +164,12 @@ impl Ui {
         self.terrain.prepare(title, m);
         let members = match view {
             View::Battle(b) => &b.members,
-            View::Camp { members, .. } => members,
+            View::Camp(c) => {
+                for h in c.reserves.iter().flatten() {
+                    self.art.prepare(title, h.species)
+                }
+                &c.members
+            }
             _ => return,
         };
         for (_, h) in members {
@@ -234,13 +243,13 @@ impl Ui {
         }
     }
     fn commands(&mut self, labels: &[String], selected: usize, battle: bool, enabled: bool) {
-        let step = if battle { 103 } else { 129 };
+        let step = if battle { 103 } else { 161 };
         let left = if battle {
             1260 - step * labels.len() as i32
         } else {
             640 - step * labels.len() as i32 / 2
         };
-        let y = if battle { 536 } else { 423 };
+        let y = if battle { 536 } else { 470 };
         for (i, label) in labels.iter().enumerate() {
             let active = i == selected;
             let x = left + step * i as i32;
@@ -678,7 +687,7 @@ impl Ui {
         }
         self.revision += 1;
     }
-    pub fn update(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
+    fn paint(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
         let [buttons, grid] = std::mem::take(&mut self.animation);
         let moving = buttons || grid;
         let old_glow = self.glow;
@@ -696,10 +705,14 @@ impl Ui {
                     self.battle_grid(b);
                     return;
                 }
-                View::Camp { labels, row, .. } if buttons => {
-                    self.clear_patch([0, 415, 1280, 540]);
+                View::Camp(c) if buttons && !c.labels.is_empty() && c.stock.sort.is_none() => {
+                    self.damage = Some([[0, 461, 1280, 588]]);
+                    self.revision += 1;
+                    let range = 461 * 1280 * 4..588 * 1280 * 4;
+                    self.canvas.data_mut()[range.clone()]
+                        .copy_from_slice(&self.panel.backdrop.data()[range]);
                     self.hits.retain(|(_, h)| !matches!(h, Intent::Camp(_)));
-                    self.commands(labels, *row, false, true);
+                    self.commands(&c.labels, c.row, false, true);
                     return;
                 }
                 View::Battle(b) if buttons && !grid && !b.commands.is_empty() => {
@@ -793,29 +806,8 @@ impl Ui {
                 }
                 self.actions_at(&[Action(Pad::B, "Back"), Action(Pad::A, "OK")], 1220, 574);
             }
-            View::Camp {
-                members,
-                labels,
-                row,
-                help,
-                ..
-            } => {
-                for (index, h) in members {
-                    self.card(49 + *index as i32 * 302, 230, h, false)
-                }
-                self.commands(labels, *row, false, true);
-                self.rect([40, 577, 1200, 59], INK, 238);
-                self.text([50, 577, 1180, 59], PAPER, 31., help);
-                self.actions_at(
-                    &[
-                        Action(Pad::Y, "Zoom"),
-                        Action(Pad::B, "Back"),
-                        Action(Pad::A, "OK"),
-                    ],
-                    1238,
-                    648,
-                );
-            }
+            View::Camp(c) => self.camp(c),
+            View::Inventory(v) => self.inventory(v),
             View::Apps(v) => {
                 let locked = v.mode == 4;
                 let active = v.mode == 3;
@@ -1095,11 +1087,15 @@ impl Ui {
             None,
         );
         if self.previous != View::Hidden {
-            let (x, y) = ((width as i32 - 1280) / 2, (height as i32 - 720) / 2);
+            let layer = self.layer();
+            let (x, y) = (
+                ((width - layer.width()) / 2) as i32,
+                ((height - layer.height()) / 2) as i32,
+            );
             out.draw_pixmap(
                 x,
                 y,
-                self.canvas.as_ref(),
+                layer.as_ref(),
                 &PixmapPaint::default(),
                 Transform::identity(),
                 None,

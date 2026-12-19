@@ -438,6 +438,8 @@ impl Atlas {
             ("commandmenu", &[0, 1, 2][..]),
             ("battlelow", &[0, 1, 3]),
             ("partypanel", &[0, 1, 2]),
+            ("commonbg", &[0]),
+            ("common", &[0]),
             ("messagewindow", &[0, 2]),
             ("buttonhelp", &[0]),
             ("icon", &[0, 1, 3, 7]),
@@ -474,6 +476,13 @@ impl Atlas {
                 }
             }
         }
+        if let Some(img) = a
+            .sprites
+            .get_mut("battlelow")
+            .and_then(|s| s.get_mut(&(3, 2)))
+        {
+            *img = tint(img.clone(), [185, 255, 58]);
+        }
         for (label, id) in [
             ("Skill", 36),
             ("Item", 38),
@@ -493,6 +502,13 @@ impl Atlas {
             ("Delete", 45),
         ] {
             a.icon(label, false, "commandmenu", id);
+        }
+        if let Some(img) = a
+            .sprites
+            .get_mut("battlelow")
+            .and_then(|s| s.get_mut(&(3, 2)))
+        {
+            *img = tint(img.clone(), [185, 255, 58]);
         }
         for (label, id) in [
             ("Skill", 239),

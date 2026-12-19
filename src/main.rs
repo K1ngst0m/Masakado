@@ -1,4 +1,5 @@
 mod battle;
+mod camp;
 mod chart;
 mod controls;
 mod damage;
@@ -12,6 +13,7 @@ mod pages;
 mod projection;
 #[path = "../engine/src/scene.rs"]
 mod scene;
+mod stock;
 mod targets;
 mod ui;
 use options::Options;
@@ -85,7 +87,7 @@ fn run() -> Result<()> {
     if desktop.is_some() && !o.console {
         s.gpu.compose_transfers();
     }
-    let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console))?;
+    let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console), o.aspect)?;
     let mut view = game::View::read(&s.memory);
     let mut controls = controls::Controls::default();
     let mut timing = if desktop.is_some() && developer_env("TIMING").is_some() {
