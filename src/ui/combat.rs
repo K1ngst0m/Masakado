@@ -117,7 +117,7 @@ impl Ui {
                     || t.species
                         .iter()
                         .enumerate()
-                        .any(|(i, id)| t.species[..i].contains(id))))
+                        .any(|(i, id)| t.selectable(i) && t.species[..i].contains(id))))
     }
     pub(super) fn target_strip(&mut self, targets: &Targets) {
         let step = (650 / targets.cells() as i32).min(80);

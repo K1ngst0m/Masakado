@@ -171,7 +171,7 @@ impl Controls {
             (View::Battle(b), Intent::Enemy(to)) if b.mode == 19 => {
                 let Some(enemies) = &b.enemies else { return };
                 let Some(from) = enemies.single() else { return };
-                if to >= enemies.species.len() {
+                if !enemies.selectable(to) {
                     return;
                 }
                 (from, to)

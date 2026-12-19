@@ -28,6 +28,16 @@ impl Targets {
         let mut s = Self::default();
         for i in 0..n {
             let p = q + 0x2720 + 0x2c * i;
+            // The original strip keeps holes in place. A defeated enemy
+            // retains its species, initial vitals and sometimes its mark.
+            match read(p + 0x18)? {
+                0 => {
+                    s.species.push(0);
+                    continue;
+                }
+                1 => (),
+                _ => return None,
+            }
             let id = read(p)? as u16;
             if id == 0 || id > 1200 {
                 return None;
@@ -54,6 +64,10 @@ impl Targets {
         }
         Some(s)
     }
+    pub fn selectable(&self, slot: usize) -> bool {
+        self.species.get(slot).is_some_and(|id| *id != 0)
+    }
+
     pub fn single(&self) -> Option<usize> {
         (self.marks.count_ones() == 1).then(|| self.marks.trailing_zeros() as usize)
     }
@@ -92,6 +106,9 @@ impl Targets {
             art.eye_key(tile, h.get(cell)?.checked_add(1)?, area, 1.)
                 .then_some(0)?
         } else {
+            if !self.selectable(cell) {
+                return None;
+            }
             art.eye(tile, *self.species.get(cell)?, area, 1.)
                 .then_some(cell)?
         };
@@ -111,6 +128,30 @@ impl Targets {
 mod tests {
     use super::*;
     #[test]
+    fn dead_slot_keeps_spacing_but_has_no_eye_or_click() {
+        let t = Targets::read(
+            19,
+            0,
+            0,
+            |_| false,
+            |p| match p {
+                0x2718 => Some(2),
+                0x2738 => Some(0),
+                0x274c => Some(320),
+                0x2764 | 0x2774 => Some(1),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.cells(), 2);
+        assert_eq!(t.single(), Some(1));
+        assert!(!t.selectable(0));
+        assert!(t.selectable(1));
+        assert!(!t.selectable(2));
+        assert_eq!(t.species[1], 320);
+    }
+
+    #[test]
     fn target_state_expires_on_cast() {
         let read = |mode, mask: u16| {
             Targets::read(
@@ -123,6 +164,7 @@ mod tests {
                         0x2718 => 2,
                         0x2720 => 335,
                         0x274c => 320,
+                        0x2738 | 0x2764 => 1,
                         0x2748 => (mask & 1) as u32,
                         0x2774 => (mask >> 1) as u32,
                         _ => return None,
