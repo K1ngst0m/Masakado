@@ -115,13 +115,17 @@ impl Camp {
         if matches!(mode, 14 | 21 | 41) {
             return Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills);
         }
-        if byte(m, root + 0x10)? != 2 && !(mode == 6 && byte(m, root + 0x10)? == 1) {
+        let strip = byte(m, root + 0x10)?;
+        if strip != 2 && !(mode == 6 && strip == 1) && mode != 15 {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
         let g = ptr(m, 0x43dcf0)?;
         let stock = Stock::read(g, s, ptr(m, 0x43dd24), mode, |a| m.plain_read32(a))?;
-        let (parent, labels, row) = match (mode, m.plain_read32(c + 0x24)?) {
+        if mode == 6 && stock.phase == 0 && section != 5 {
+            return None;
+        }
+        let (parent, labels, row) = match (mode, section) {
             (6, section) | (42, section @ 6) => {
                 let (name, labels) = commands(
                     if mode == 42 { 0 } else { section },
@@ -160,7 +164,7 @@ impl Camp {
             if row >= count || count > 200 {
                 return None;
             }
-            let (caster, entry) =
+            let FieldSkill { caster, entry, .. } =
                 field_skill(m, c, s, row.checked_add(m.plain_read32(c + 0x200)?)?)?;
             let desc = crate::battle::skill_help(m, entry.id?).unwrap_or_default();
             help = format!(
@@ -174,9 +178,13 @@ impl Camp {
         if help.is_empty() && mode == 6 {
             return None;
         }
-        let keys = match crate::game::read_actions(m, mode == 6) {
-            Some(View::Actions(a)) => a,
-            _ => Vec::new(),
+        let keys = if matches!(stock.phase, 0 | 19) || mode == 15 && strip != 2 {
+            Vec::new()
+        } else {
+            match crate::game::read_actions(m, mode == 6) {
+                Some(View::Actions(a)) => a,
+                _ => Vec::new(),
+            }
         };
         let mut reserves = Vec::with_capacity(stock.capacity);
         for id in &stock.order {
@@ -500,7 +508,8 @@ impl Inventory {
 // Keep the controller order, including repeated skills owned by different units.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skills {
-    pub list: Vec<(Hero, crate::battle::Entry)>,
+    pub list: Vec<FieldSkill>,
+    pub patients: Patients,
     pub row: usize,
     pub start: usize,
     pub count: usize,
@@ -510,7 +519,61 @@ pub struct Skills {
     pub macca: u32,
 }
 
-fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<(Hero, crate::battle::Entry)> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldSkill {
+    pub caster: Hero,
+    pub entry: crate::battle::Entry,
+    pub rank: u8,
+    pub cost: u32,
+}
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Patients {
+    injured: bool,
+    fallen: bool,
+    poisoned: bool,
+}
+impl Patients {
+    fn read(m: &Memory, s: u32) -> Option<Self> {
+        let mut v = Self::default();
+        for i in 0..=24 {
+            let (hp, max, state) = if i == 0 {
+                (half(m, s + 0xba)?, half(m, s + 0xac)?, half(m, s + 0x102)?)
+            } else {
+                let id = byte(m, s + 0x917b + i)?;
+                if id >= 24 {
+                    continue;
+                }
+                let d = s + u32::from(id) * 0x604;
+                (
+                    half(m, d + 0x146)?,
+                    half(m, d + 0x12a)?,
+                    half(m, d + 0x160)?,
+                )
+            };
+            if max == 0 || hp > max {
+                continue;
+            }
+            v.injured |= hp > 0 && hp < max;
+            v.fallen |= hp == 0;
+            v.poisoned |= state & 0x20 != 0;
+        }
+        Some(v)
+    }
+    // Styling only. Confirm always goes to the guest, including on grey rows.
+    pub fn dim(&self, skill: &FieldSkill) -> bool {
+        if skill.caster.hp == 0 || u32::from(skill.caster.mp) < skill.cost {
+            return true;
+        }
+        match skill.entry.id.unwrap_or_default() {
+            81..=86 => !self.injured,
+            90 => !self.poisoned,
+            93 | 94 => !self.fallen,
+            1..=80 | 170 | 181 | 401..=500 => true,
+            _ => false,
+        }
+    }
+}
+fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
     if index >= 200 {
         return None;
     }
@@ -522,15 +585,30 @@ fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<(Hero, crate::b
         i @ 0..24 => unit(m, s, i as u8)?,
         _ => return None,
     };
-    Some((
-        owner,
-        crate::battle::Entry {
+    let mut rank = 0;
+    if owner.species == 0 {
+        for i in 0..8 {
+            if u32::from(half(m, s + 0xc4 + i * 2)?) == id {
+                rank = byte(m, s + 0xd4 + i)?.saturating_sub(1);
+                break;
+            }
+        }
+    }
+    Some(FieldSkill {
+        caster: owner,
+        cost,
+        rank,
+        entry: crate::battle::Entry {
             name,
-            icon: crate::battle::skill_flags(m, id).map(|f| (f & 31) as u16),
+            icon: if id >= 401 {
+                Some(13)
+            } else {
+                crate::battle::skill_flags(m, id).map(|f| (f & 31) as u16)
+            },
             detail: format!("{cost} MP"),
             id: Some(id),
         },
-    ))
+    })
 }
 impl Skills {
     fn read(m: &Memory, c: u32, s: u32, root: u32, mode: u32) -> Option<Self> {
@@ -563,12 +641,13 @@ impl Skills {
                 string(m, root + 0x510, 64)?
             )
         } else {
-            crate::battle::skill_help(m, list[row as usize].1.id?).unwrap_or_default()
+            crate::battle::skill_help(m, list[row as usize].entry.id?).unwrap_or_default()
         };
         let View::Actions(keys) = crate::game::read_actions(m, true)? else {
             return None;
         };
         Some(Self {
+            patients: Patients::read(m, s)?,
             list,
             row: row as usize,
             start: start as usize,

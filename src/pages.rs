@@ -9,6 +9,7 @@ pub(crate) fn half(m: &Memory, a: u32) -> Option<u16> {
 pub struct Hero {
     pub species: u16,
     pub smirk: bool,
+    pub poisoned: bool,
     pub name: String,
     pub hp: u16,
     pub max_hp: u16,
@@ -32,6 +33,7 @@ impl Hero {
         }
         Some(Self {
             species: 0,
+            poisoned: half(m, p + 0x102)? & 0x20 != 0,
             smirk: half(m, p + 0x102)? & 0x10 != 0,
             name,
             hp,
@@ -194,6 +196,7 @@ pub(crate) fn unit(m: &Memory, s: u32, index: u8) -> Option<Hero> {
     let name = string(m, names + id * 32, 32)?;
     let member = Hero {
         species: id as u16,
+        poisoned: half(m, p + 0x160)? & 0x20 != 0,
         smirk: half(m, p + 0x160)? & 0x10 != 0,
         name,
         hp: half(m, p + 0x146)?,

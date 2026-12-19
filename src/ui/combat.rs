@@ -53,7 +53,11 @@ impl Ui {
             // A fixed slot between the target label (ends at 208/240) and
             // live battle captions (start at 220/240), even at 16:10.
             let h = self.viewport[1];
-            let y = (720 - h) / 2 + h * 210 / 240;
+            let y = if b.mode == 19 {
+                (720 - h) / 2 + h * 210 / 240
+            } else {
+                576
+            };
             let acting = b.actor == 4 && (b.mode == 31 || b.auto && b.mode == 32);
             let eye = match p.id {
                 3 => 457,

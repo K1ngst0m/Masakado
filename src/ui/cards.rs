@@ -34,7 +34,13 @@ impl Ui {
                     p,
                     "battlelow",
                     0,
-                    if n == 0 { 10 } else { 14 },
+                    if n == 0 && u32::from(value) * 5 <= u32::from(max) {
+                        11
+                    } else if n == 0 {
+                        10
+                    } else {
+                        14
+                    },
                     [5, 22 + y, width, 2],
                     1.,
                 );
@@ -79,12 +85,18 @@ impl Ui {
             );
             art.sprite(p, "battlelow", 0, 19 + n, [8, 41, 10, 10], 1.);
         }
-        if h.hp == 0 || h.smirk {
+        if h.hp == 0 || h.smirk || h.poisoned {
             art.sprite(
                 p,
                 "icon",
                 0,
-                if h.hp == 0 { 5 } else { 8 },
+                if h.hp == 0 {
+                    5
+                } else if h.poisoned {
+                    2
+                } else {
+                    8
+                },
                 [3, 54, 16, 16],
                 1.,
             );

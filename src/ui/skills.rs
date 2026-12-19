@@ -29,7 +29,7 @@ impl Ui {
         self.silver_paper([0, 247, 520, 365]);
         self.scroll_track([492, 255, 24, 349], v.start, v.list.len(), v.count);
         for active in [false, true] {
-            for (i, (owner, entry)) in v
+            for (i, skill) in v
                 .list
                 .iter()
                 .enumerate()
@@ -40,14 +40,22 @@ impl Ui {
                 let h = 32 + 2 * grow;
                 let x = 11 - 3 * grow;
                 self.rect([x, y, 67, h], if active { 0 } else { INK }, 255);
-                self.art.eye(
-                    &mut self.canvas,
-                    owner.species,
-                    [x + 3, y + h / 2 - 15, 60, 30],
-                    1.,
+                self.unit_eye(&skill.caster, [x + 3, y + h / 2 - 15, 60, 30]);
+                self.move_ink(
+                    &skill.entry,
+                    [x + 67, y, 490 - x - 67, h],
+                    active,
+                    v.patients.dim(skill),
                 );
-                self.move_row(entry, [x + 67, y, 490 - x - 67, h], active);
-                if v.sort.is_none() {
+                if active {
+                    self.rect([x, y + h - 3, 67, 3], 0xc3080a, 255);
+                }
+                if skill.rank > 0 {
+                    let plate = [x + 89, y + h / 2, 22, 15];
+                    self.rect(plate, 0, 212);
+                    self.iv_number(plate, 0xa6ff00, &format!("+{}", skill.rank), 0.);
+                }
+                if v.sort.is_none() && !v.keys.is_empty() {
                     self.hits
                         .push(([x, y, 490 - x, h], Intent::Move(v.start + i)));
                 }

@@ -10,6 +10,7 @@ mod hints;
 mod ink;
 mod mido;
 mod paper;
+mod roster;
 mod scene;
 pub(crate) use scene::{sheet, Region};
 mod shop;
@@ -276,8 +277,8 @@ impl Ui {
                 return;
             }
             View::Skills(v) => {
-                for (h, _) in &v.list {
-                    self.art.prepare(title, h.species);
+                for skill in &v.list {
+                    self.art.prepare(title, skill.caster.species);
                 }
                 return;
             }
@@ -313,51 +314,6 @@ impl Ui {
         );
         if active {
             self.rect([x + 1, y + 1, 4, h - 2], LIME, 255)
-        }
-    }
-    fn card(&mut self, x: i32, y: i32, h: &crate::pages::Hero, active: bool) {
-        self.plate([x, y, 276, 98], active);
-        self.art.portrait(
-            &mut self.canvas,
-            h.species,
-            [x + 5, y + 2, 59, 94],
-            if h.hp > 0 { 1. } else { 0.42 },
-        );
-        self.rect([x + 65, y + 4, 1, 90], 0x80878b, 160);
-        self.align(
-            [x + 67, y + 1, 144, 34],
-            if active { LIME } else { PAPER },
-            30.,
-            &h.name,
-            0.,
-        );
-        self.text(
-            [x + 209, y + 1, 66, 34],
-            GOLD,
-            23.,
-            &format!("Lv.{}", h.level),
-        );
-        for (i, (label, value, max, color)) in [
-            ("HP", h.hp, h.max_hp, 0xffc147),
-            ("MP", h.mp, h.max_mp, 0x74dfff),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let top = y + 34 + i as i32 * 30;
-            self.text([x + 66, top, 42, 29], color, 22., label);
-            self.rect([x + 108, top + 9, 76, 11], 0x353b43, 255);
-            let width = 76 * value as i32 / max.max(1) as i32;
-            if width > 0 {
-                self.rect([x + 108, top + 9, width, 11], color, 255);
-                self.rect([x + 108, top + 9, width, 3], PAPER, 121);
-            }
-            self.text(
-                [x + 184, top, 90, 29],
-                if value == 0 { 0xff735c } else { PAPER },
-                25.,
-                &format!("{value}/{max}"),
-            );
         }
     }
     fn commands(&mut self, labels: &[String], selected: usize, battle: bool, enabled: bool) {
@@ -417,33 +373,10 @@ impl Ui {
             }
         }
     }
-    fn badges(&mut self, x: i32, y: i32, h: &crate::pages::Hero, rank: Option<u16>) {
-        if h.hp > 0 {
-            if let Some(n) = rank {
-                self.art
-                    .sprite(&mut self.canvas, "battlelow", 0, 17, [x, y, 40, 22], 1.);
-                self.art.sprite(
-                    &mut self.canvas,
-                    "battlelow",
-                    0,
-                    19 + n,
-                    [x + 11, y + 2, 18, 18],
-                    1.,
-                );
-            }
-        }
-        if h.hp == 0 || h.smirk {
-            self.art.sprite(
-                &mut self.canvas,
-                "icon",
-                0,
-                if h.hp == 0 { 5 } else { 8 },
-                [x + 18, y - 24, 26, 26],
-                1.,
-            );
-        }
-    }
     fn move_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool) {
+        self.move_ink(entry, area, on, false);
+    }
+    fn move_ink(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool, dim: bool) {
         let [x, y, w, h] = area;
         if on {
             self.rect(area, 0x000000, 255);
@@ -477,7 +410,13 @@ impl Ui {
         let label_h = if on { 30 } else { 26 };
         self.iv_text(
             [x + 44, mid - label_h / 2, label_width, label_h],
-            if on { 0xffffff } else { 0 },
+            if dim {
+                0x626264
+            } else if on {
+                0xffffff
+            } else {
+                0
+            },
             &entry.name,
             0.,
         );

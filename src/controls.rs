@@ -195,7 +195,7 @@ impl Controls {
                 None if to < v.rows.len() => (v.row, to),
                 _ => return,
             },
-            (View::Skills(v), Intent::Move(to)) => match v.sort {
+            (View::Skills(v), Intent::Move(to)) if !v.keys.is_empty() => match v.sort {
                 Some(i) if to < 6 => (i, to),
                 None if to < v.count => (v.start + v.row, to),
                 _ => return,
@@ -208,13 +208,15 @@ impl Controls {
             (View::Camp(c), Intent::Move(to)) if to < 6 && c.stock.sort.is_some() => {
                 (c.stock.sort.unwrap(), to)
             }
-            (View::Camp(c), Intent::Roster(to)) => {
+            (View::Camp(c), Intent::Roster(to)) if !c.keys.is_empty() => {
                 let Some(from) = c.stock.selected else {
                     return;
                 };
                 (from.index(), to.index())
             }
-            (View::Camp(c), Intent::Camp(to)) if c.stock.sort.is_none() && to < c.labels.len() => {
+            (View::Camp(c), Intent::Camp(to))
+                if c.stock.phase != 0 && c.stock.sort.is_none() && to < c.labels.len() =>
+            {
                 (c.row, to)
             }
             (View::Battle(b), Intent::Battle(to)) if b.mode == 1 && to < b.commands.len() => {

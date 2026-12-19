@@ -13,15 +13,6 @@ impl Panel {
         let mut bg = Pixmap::new(w, h).unwrap();
         bg.fill(tiny_skia::Color::from_rgba8(9, 13, 15, 255));
         art.sprite(&mut bg, "commonbg", 0, 0, [0, 0, w as i32, h as i32], 1.);
-        // Keep the original digital pattern visible in the gutters too.
-        for (i, p) in bg.data_mut().chunks_exact_mut(4).enumerate() {
-            let y = i / w as usize;
-            let shade = if y % 4 == 0 { 3 } else { 0 };
-            let value = (p[0] as u16 * 3 / 10) as u8;
-            p[0] = value.saturating_sub(shade + 6);
-            p[1] = value + 6 - shade;
-            p[2] = value + 9 - shade;
-        }
         let x = (w - 1280) / 2;
         let y = (h - 720) / 2;
         let backdrop = bg
@@ -94,33 +85,6 @@ impl Ui {
             full.data_mut()[dst..dst + len].copy_from_slice(&self.canvas.data()[src..src + len]);
         }
     }
-    fn band(&mut self, y: i32, label: &str, counts: Option<(usize, usize)>) {
-        self.rect([42, y, 1196, 34], 0x11181d, 255);
-        self.art.sprite(
-            &mut self.canvas,
-            "partypanel",
-            0,
-            30,
-            [42, y, 598, 34],
-            0.62,
-        );
-        self.art.sprite(
-            &mut self.canvas,
-            "partypanel",
-            0,
-            31,
-            [640, y, 598, 34],
-            0.62,
-        );
-        self.rect([42, y, 1196, 1], 0xc0d3d5, 225);
-        self.rect([42, y + 33, 1196, 1], 0x95b4b5, 200);
-        self.text([544, y + 1, 192, 34], 0x060a0b, 29., label);
-        self.text([544, y - 1, 192, 34], PAPER, 29., label);
-        if let Some((n, cap)) = counts {
-            self.rect([708, y + 1, 96, 32], INK, 244);
-            self.text([708, y, 96, 33], GOLD, 27., &format!("{n} / {cap}"));
-        }
-    }
     pub(super) fn camp(&mut self, c: &Camp) {
         self.heading(c.parent, c.macca);
         self.band(69, "Party", None);
@@ -187,6 +151,11 @@ impl Ui {
                 "Stock",
                 Some((c.stock.order.iter().flatten().count(), c.stock.capacity)),
             );
+            self.rect([42, 254, 1196, 202], 0xffffff, 72);
+            for i in 1..4 {
+                self.rect([39 + 300 * i, 254, 3, 202], 0x141414, 115);
+                self.rect([42 + 300 * i, 254, 2, 202], 0xffffff, 89);
+            }
             let rows = c.stock.capacity.div_ceil(4);
             let step = if c.stock.compact {
                 (202 / rows.max(3)).min(68)
@@ -206,7 +175,13 @@ impl Ui {
             }
         }
         if !c.labels.is_empty() {
-            self.commands(&c.labels, c.row, false, c.stock.sort.is_none());
+            self.rect([42, 68, 1196, 389], 0x222222, 72);
+            self.commands(
+                &c.labels,
+                c.row,
+                false,
+                c.stock.sort.is_none() && c.stock.phase != 0,
+            );
         }
         if let Some(row) = c.stock.sort {
             self.rect([0, 0, 1280, 594], INK, 166);
@@ -330,117 +305,33 @@ impl Ui {
         self.canvas
             .data_mut()
             .copy_from_slice(self.panel.backdrop.data());
-        self.rect([0, 0, 1280, 57], 0x030709, 195);
-        self.rect([0, 56, 1280, 2], 0x92ba5c, 240);
+        self.rect([0, 0, 1280, 57], 0, 238);
         self.align([40, 3, 220, 48], PAPER, 40., "Camp", 0.);
         if parent != "Camp" {
-            self.align([160, 5, 385, 44], LIME, 32., &format!(" /  {}", parent), 0.);
+            self.align(
+                [160, 5, 385, 44],
+                0xffaf00,
+                32.,
+                &format!(" /  {}", parent),
+                0.,
+            );
         }
-        self.rect([878, 7, 360, 42], 0xaabfc1, 213);
+        self.rect([878, 7, 360, 42], 0xeeeeee, 213);
         self.rect([880, 9, 117, 38], 0x020507, 255);
         self.text([880, 8, 117, 40], GOLD, 29., label);
-        self.align([997, 7, 228, 42], 0x05090b, 36., &value.to_string(), 1.);
+        self.iv_number([997, 10, 225, 36], 0, &value.to_string(), 1.);
     }
     pub(super) fn camp_help(&mut self, help: &str, keys: &[Action]) {
-        self.rect([0, 594, 1280, 126], 0x020507, 163);
-        self.plate([41, 606, 620, 97], false);
+        self.art
+            .sprite(&mut self.canvas, "common", 0, 0, [42, 593, 1196, 79], 1.);
         for (i, line) in help.lines().take(2).enumerate() {
             let y = if help.contains('\n') {
-                611 + i as i32 * 42
+                599 + i as i32 * 36
             } else {
-                633
+                615
             };
-            self.align([54, y, 590, 41], PAPER, 30., line, 0.);
+            self.iv_text([57, y, 1166, 30], 0, line, 0.);
         }
-        for (i, chunk) in keys
-            .rchunks(if keys.len() <= 4 { 2 } else { 3 })
-            .enumerate()
-        {
-            self.actions_at(chunk, 1240, 655 - 51 * i as i32)
-        }
-    }
-    fn camp_cell(
-        &mut self,
-        c: &Camp,
-        cell: Cell,
-        y: i32,
-        height: i32,
-        h: Option<&crate::pages::Hero>,
-        deployed: bool,
-    ) {
-        let col = match cell {
-            Cell::Party(i) => i,
-            Cell::Stock(i) => i % 4,
-        };
-        let x = 52 + col as i32 * 300;
-        let active = Some(cell) == c.stock.selected;
-        let source = Some(cell) == c.stock.source;
-        let bounds = [x, y, 276, height];
-        if let Some(h) = h {
-            if height >= 94 {
-                self.card(x, y, h, active);
-                self.badges(x + 3, y + 74, h, None);
-            } else {
-                self.plate(bounds, active);
-                let mid = y + height / 2;
-                self.art
-                    .eye(&mut self.canvas, h.species, [x + 3, mid - 13, 52, 26], 1.);
-                self.align(
-                    [x + 57, y, 130, height],
-                    if h.hp == 0 { 0xff7662 } else { PAPER },
-                    25.,
-                    &h.name,
-                    0.,
-                );
-                self.align(
-                    [x + 186, y, 88, height],
-                    GOLD,
-                    23.,
-                    &format!("Lv.{}", h.level),
-                    1.,
-                );
-            }
-            if deployed {
-                self.rect(bounds, 0x091115, 95);
-                self.rect([x + 2, y + height - 27, 62, 25], 0x030506, 245);
-                self.text([x + 2, y + height - 27, 62, 25], PAPER, 21., "Party");
-            }
-        } else {
-            self.rect(bounds, 0x071115, 138);
-            self.art
-                .sprite(&mut self.canvas, "partypanel", 2, 0, bounds, 0.12);
-            if matches!(cell, Cell::Party(_)) || active {
-                self.art.sprite(
-                    &mut self.canvas,
-                    "partypanel",
-                    0,
-                    14,
-                    [x + 74, y + height / 2 - 20, 128, 40],
-                    0.9,
-                );
-            } else {
-                self.rect([x + 121, y + height / 2 - 1, 34, 2], 0xd4e3ed, 94);
-            }
-        }
-        if c.stock.selected.is_some()
-            && matches!(
-                (c.stock.phase, cell),
-                (8, _) | (4, Cell::Party(1..=3)) | (6, Cell::Stock(_))
-            )
-        {
-            self.hits.push((bounds, Intent::Roster(cell)));
-        }
-        if active || source {
-            let edge = if active { LIME } else { GOLD };
-            self.rect([x - 3, y - 2, 282, height + 4], edge, 42);
-            for b in [
-                [x - 3, y - 2, 282, 3],
-                [x - 3, y + height - 1, 282, 3],
-                [x - 3, y, 3, height],
-                [x + 276, y, 3, height],
-            ] {
-                self.rect(b, edge, 255);
-            }
-        }
+        self.actions_at(keys, 1238, 677);
     }
 }

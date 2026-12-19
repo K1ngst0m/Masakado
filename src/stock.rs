@@ -19,6 +19,9 @@ pub struct Stock {
     pub party: [Option<u8>; 3],
     pub order: Vec<Option<u8>>,
     pub selected: Option<Cell>,
+    /// Guest eligibility follows the on-screen stock permutation. It does not
+    /// follow the saved index or the cursor, which may stay on a full unit.
+    pub recipients: Option<u32>,
     pub source: Option<Cell>,
     pub sort: Option<usize>,
     pub phase: u32,
@@ -40,7 +43,12 @@ impl Stock {
         let phase = get(0x1c)?;
         let modal = phase == 15;
         match (camp, phase) {
-            (6, 1) | (11 | 15 | 20, 8) | (20, 0 | 15 | 21) | (24, 8 | 4 | 6 | 15) | (42, 15) => (),
+            (6, 0 | 1)
+            | (11 | 20, 8)
+            | (15, 8 | 19)
+            | (20, 0 | 15 | 21)
+            | (24, 8 | 4 | 6 | 15)
+            | (42, 15) => (),
             _ => return None,
         }
         let sort = if modal {
@@ -118,7 +126,7 @@ impl Stock {
                 if let Some(cell) = grid(a, true) {
                     if matches!(
                         (phase, cell),
-                        (8, _) | (6, Cell::Party(_)) | (4, Cell::Stock(_))
+                        (8 | 19, _) | (6, Cell::Party(_)) | (4, Cell::Stock(_))
                     ) {
                         return Some(cell);
                     }
@@ -129,6 +137,7 @@ impl Stock {
         let (selected, source) = match phase {
             8 if camp == 20 => (parent(), None),
             8 => (Some(parent()?), None),
+            19 => (parent(), None),
             6 => (
                 Some(grid(if compact { 0x9a4 } else { 0x940 }, false)?),
                 Some(parent()?),
@@ -142,7 +151,24 @@ impl Stock {
             }
             _ => (None, None),
         };
+        let recipients = if camp == 15 {
+            let mut mask = 0;
+            for (i, value) in get(0x678)?.to_le_bytes().iter().enumerate() {
+                if *value != 0 {
+                    mask |= 1 << i;
+                }
+            }
+            for (i, id) in order.iter().enumerate() {
+                if id.is_some() && get(0x73c + 8 * i as u32)? & 0xffff != 0 {
+                    mask |= 1 << (4 + i);
+                }
+            }
+            Some(mask)
+        } else {
+            None
+        };
         Some(Self {
+            recipients,
             compact,
             capacity,
             party,
@@ -152,5 +178,43 @@ impl Stock {
             sort,
             phase,
         })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn roster(phase: u32, mask: u32, column: u32) -> Stock {
+        Stock::read(0x100, 0x1000, None, 15, |addr| match addr {
+            0xa194 => Some(0x08020100),
+            _ => Some(match addr - 0x100 {
+                0x1c => phase,
+                0x28 => 2,
+                0x518 => 8 << 16,
+                0x678 => mask,
+                0x738 => 1,
+                0x740 => 3,
+                0x744 => 1,
+                0x748..=0x770 => u32::MAX,
+                0xa08 => 7,
+                0xa50 => column,
+                _ => 0,
+            }),
+        })
+        .unwrap()
+    }
+    #[test]
+    fn visual_order_owns_the_recipient_mask() {
+        let g = roster(8, 0x01010000, 2);
+        assert_eq!(g.selected, Some(Cell::Party(2)));
+        assert_eq!(g.order[1], Some(3));
+        assert_eq!(g.recipients, Some(0b00101100));
+    }
+    #[test]
+    fn a_healed_character_can_retain_focus() {
+        for phase in [19, 8] {
+            let g = roster(phase, 0, 3);
+            assert_eq!(g.selected, Some(Cell::Party(3)));
+            assert_eq!(g.recipients.unwrap() & 15, 0);
+        }
     }
 }

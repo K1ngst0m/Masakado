@@ -7,6 +7,7 @@ pub struct QuestRow {
     pub id: u16,
     pub name: String,
     pub new: bool,
+    pub icon: Option<u16>,
     pub status: &'static str,
     pub done: bool,
 }
@@ -182,7 +183,12 @@ impl Challenges {
             rows.push(QuestRow {
                 id,
                 name: string(m, at + 8, 48)?,
+                // The type icon and unread tag coexist, even on the quest
+                // just accepted. NEW is cleared only after moving away.
                 new: flags & 32 != 0,
+                icon: crate::pages::byte(m, at + 6)
+                    .filter(|v| *v < 7)
+                    .map(|n| 27 + u16::from(n)),
                 done: flags & 8 != 0,
                 status: status(main, id == taken, delivery, flags),
             });

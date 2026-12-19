@@ -117,15 +117,7 @@ impl Ui {
             .copy_from_slice(self.panel.backdrop.data());
         let selected = &v.rows[v.row];
         let sheet = &v.sheet;
-        self.rect([28, 36, 778, 587], 0xf4f1eb, 255);
-        self.art.sprite(
-            &mut self.canvas,
-            "partypanel",
-            2,
-            0,
-            [28, 36, 778, 587],
-            0.15,
-        );
+        self.silver_paper([28, 36, 778, 587]);
         self.rect([28, 36, 778, 53], 0x08090b, 255);
         self.align([42, 36, 537, 53], PAPER, 36., &selected.name, 0.);
         for i in 0..8 {
@@ -179,79 +171,134 @@ impl Ui {
         self.align([42, 551, 500, 50], INK, 29., &sheet.tally, 0.);
         self.rect([28, 621, 778, 3], 0xffa000, 255);
         self.rect([825, 36, 428, 53], INK, 255);
-        self.align(
-            [832, 36, 304, 53],
-            GOLD,
-            31.,
-            if v.main {
-                "Main Quest"
-            } else {
-                "Challenge Quest"
-            },
-            0.,
+        self.art.sprite(
+            &mut self.canvas,
+            "quest",
+            0,
+            if v.main { 130 } else { 131 },
+            [837, 50, 276, 23],
+            1.,
         );
-        self.align(
-            [1126, 36, 121, 53],
-            PAPER,
-            25.,
-            &format!("{} / {}", v.start + v.row + 1, v.total),
+        self.iv_number(
+            [1123, 50, 118, 24],
+            0xffffff,
+            &format!("{}/{}", v.start + v.row + 1, v.total),
             1.,
         );
         self.rect([825, 89, 428, 34], 0xffa000, 255);
-        self.text([825, 89, 303, 34], INK, 26., "Quest");
-        self.text(
-            [1128, 89, 125, 34],
-            INK,
-            25.,
-            if v.main { "Progress" } else { "Status" },
+        self.art
+            .sprite(&mut self.canvas, "quest", 0, 125, [924, 94, 110, 23], 1.);
+        self.art.sprite(
+            &mut self.canvas,
+            "quest",
+            0,
+            if v.main { 126 } else { 127 },
+            [1126, 94, 106, 23],
+            1.,
         );
-        let step = if v.rows.len() > 9 { 49 } else { 54 };
-        for (i, r) in v.rows.iter().enumerate() {
-            let y = 123 + i as i32 * step;
-            let on = i == v.row && v.sort.is_none();
-            self.destination(
-                [825, y, 428, step],
-                "",
-                i,
-                on,
-                v.sort.is_none() && !v.switching,
-            );
-            let mut left = 850;
-            if r.new {
-                self.rect([842, y + step / 2 - 12, 53, 24], 0xb40b08, 255);
-                self.text([840, y + step / 2 - 13, 57, 26], 0xffef4a, 21., "NEW");
-                left = 897;
-            }
-            let right = if r.status.is_empty() { 1249 } else { 1152 };
-            let fg = if on { LIME } else { INK };
-            if r.name.len() > ((right - left) / 13) as usize {
-                let split = r
-                    .name
-                    .match_indices(' ')
-                    .min_by_key(|(k, _)| k.abs_diff(r.name.len() / 2))
-                    .map(|(k, _)| k)
-                    .unwrap_or(r.name.len());
-                let (a, b) = r.name.split_at(split);
-                for (k, part) in [a, b.trim()].iter().enumerate() {
-                    self.align(
-                        [left, y + (step / 2) * k as i32, right - left, step / 2],
-                        fg,
-                        24.,
-                        part,
-                        0.,
-                    )
-                }
-            } else {
-                self.align([left, y, right - left, step], fg, 27., &r.name, 0.);
-            }
-            if !r.status.is_empty() {
-                let (bg, text) = match r.status {
-                    "Delivery" => (0x712e8e, PAPER),
-                    "Done" => (0x19191c, 0xffb639),
-                    _ => (0x9cfa65, INK),
+        let step = 49;
+        self.silver_paper([825, 123, 428, 501]);
+        self.rect([1127, 125, 99, 494], 0x444444, 60);
+        for i in 1..10 {
+            self.rect([832, 127 + i * step, 394, 2], 0xffffff, 237);
+            self.rect([832, 129 + i * step, 394, 1], 0, 77);
+        }
+        self.scroll_track([1227, 132, 24, 481], v.start, 10, v.total);
+        for raised in [false, true] {
+            for (i, r) in v
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| (*i == v.row && v.sort.is_none()) == raised)
+            {
+                let y = 128 + i as i32 * step;
+                let lift = if v.sort.is_some() {
+                    0
+                } else {
+                    (self.motion.lift(i) * 5.).round() as i32
                 };
-                self.rect([1153, y + step / 2 - 15, 94, 30], bg, 255);
-                self.text([1153, y + step / 2 - 15, 94, 30], text, 23., r.status);
+                let x = 831 - 2 * lift;
+                let area = [x, y - lift, 1226 - x, step + 2 * lift];
+                if raised {
+                    self.rect(area, 0, 255);
+                    self.rect([x, y + step + lift - 3, 1226 - x, 3], 0xc60000, 255);
+                }
+                if !v.switching && v.sort.is_none() {
+                    self.hits.push((area, Intent::Move(i)));
+                }
+                if let Some(icon) = r.icon {
+                    let bounds = [x + 6, y + 11, 26, 26];
+                    self.rect(bounds, 0, 248);
+                    self.art
+                        .sprite(&mut self.canvas, "icon", 1, icon, bounds, 1.);
+                }
+                // On the native sheet the selected callout lifts above the
+                // white type icon. Keep both visible on a compact two-line row.
+                if r.new {
+                    let yy = if raised { y - 9 } else { y + 12 };
+                    self.art
+                        .sprite(&mut self.canvas, "quest", 0, 151, [x - 5, yy, 53, 17], 1.);
+                    self.art.sprite(
+                        &mut self.canvas,
+                        "quest",
+                        0,
+                        150,
+                        [x - 3, yy + 1, 43, 15],
+                        1.,
+                    );
+                }
+                let left = x + if r.new && !raised { 49 } else { 37 };
+                let width = 1124 - left;
+                let color = if !raised {
+                    0
+                } else if r.status == "Taken" {
+                    0x91ff16
+                } else {
+                    0xffffff
+                };
+                if r.name.len() > 20 && r.name.contains(' ') {
+                    let at = r
+                        .name
+                        .match_indices(' ')
+                        .min_by_key(|(k, _)| k.abs_diff(r.name.len() / 2))
+                        .unwrap()
+                        .0;
+                    let (a, b) = r.name.split_at(at);
+                    for (j, text) in [a, b.trim()].into_iter().enumerate() {
+                        self.iv_name([left, y + 1 + j as i32 * 22, width, 22], color, text, 0.);
+                    }
+                } else {
+                    self.iv_name(
+                        [left, y + 12, width, if raised { 25 } else { 22 }],
+                        color,
+                        &r.name,
+                        0.,
+                    );
+                }
+                let (plate, stamp) = match r.status {
+                    "Delivery" if v.keys.iter().any(|a| a.1 == "Give") => (0x78208a, 144),
+                    "Taken" => (0x67f551, 143),
+                    "Active" => (0x67f551, 142),
+                    "Done" => (0x363536, 147),
+                    _ => continue,
+                };
+                self.rect([1130, y + 11, 93, 27], plate, 250);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "partypanel",
+                    2,
+                    1,
+                    [1130, y + 11, 93, 27],
+                    0.18,
+                );
+                self.art.sprite(
+                    &mut self.canvas,
+                    "quest",
+                    0,
+                    stamp,
+                    [1130, y + 13, 93, 23],
+                    1.,
+                );
             }
         }
         if let Some(row) = v.sort {

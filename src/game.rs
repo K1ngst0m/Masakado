@@ -191,6 +191,29 @@ impl View {
         if matches!(&next, Self::Hidden | Self::Actions(_))
             || matches!(&next, Self::Status(v) if v.tag == "status_transition")
         {
+            // During a return from a field cast, the guest closes the
+            // button strip before handing the cursor back to the parent.
+            // Keep the outgoing page read-only while the templates change.
+            if let Some(c) = ptr(m, 0x43da90) {
+                match (
+                    &mut *self,
+                    m.plain_read32(c + 0x18),
+                    m.plain_read32(c + 0x24),
+                ) {
+                    (Self::Camp(v), Some(4), Some(15)) | (Self::Camp(v), Some(15), Some(5))
+                        if v.parent == "Use skill" =>
+                    {
+                        v.keys.clear();
+                        return;
+                    }
+                    (Self::Skills(v), Some(5), Some(14))
+                    | (Self::Skills(v), Some(1..=3 | 6), Some(5)) => {
+                        v.keys.clear();
+                        return;
+                    }
+                    _ => (),
+                }
+            }
             match self {
                 Self::Mido(page)
                     if ptr(m, 0x43dd68)
