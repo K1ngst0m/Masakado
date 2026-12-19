@@ -60,7 +60,13 @@ fn commands(
         (3 | 5, 5, 2) => ("Quest", &["Main", "Challenge"]),
         (3 | 5, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
         (3 | 20 | 24 | 25, 2, 2) => ("Stock", &["Summon", "Delete"]),
-        (3 | 5, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
+        // The section is the preceding task. App and StreetPass return
+        // directly to the selected row, without reopening the root.
+        (3 | 5 | 34 | 52, 7, 5) => (
+            "Burroughs",
+            &["Save", "Load", "App", "StreetPass", "Play Log"],
+        ),
+        (3 | 5 | 34, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
         (3 | 5, 4 | 6 | 7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
         _ => return None,
     })
@@ -288,7 +294,19 @@ mod tests {
         assert_eq!(commands(3, 7, 4), commands(3, 6, 4));
     }
     #[test]
+    fn streetpass_moves_play_log_without_replacing_the_equipment_menu() {
+        for section in [3, 5, 34, 52] {
+            let (name, list) = commands(section, 7, 5).unwrap();
+            assert_eq!(name, "Burroughs");
+            assert_eq!(list, ["Save", "Load", "App", "StreetPass", "Play Log"]);
+        }
+        for section in [3, 5, 34] {
+            assert_eq!(commands(section, 7, 4).unwrap().1[3], "Play Log");
+        }
+    }
+    #[test]
     fn parent_disambiguates_three_command_children() {
+        assert_eq!(commands(3, 3, 5).unwrap().0, "Equip");
         assert_eq!(commands(5, 1, 3), commands(3, 1, 3));
         assert_eq!(commands(5, 5, 2), commands(3, 5, 2));
         assert_eq!(commands(3, 1, 3).unwrap().1[0], "Expendable");

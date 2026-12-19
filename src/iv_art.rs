@@ -658,6 +658,7 @@ impl Atlas {
             ("Save", 73),
             ("Load", 74),
             ("App", 57),
+            ("StreetPass", 253),
             ("Play Log", 77),
             ("Expendable", 39),
             ("Relic", 40),
@@ -709,6 +710,7 @@ impl Atlas {
             (false, "Main") => [145, 188],
             (false, "Quest") => [144, 187],
             (false, "Challenge") => [148, 191],
+            (false, "StreetPass") => [255, 256],
             (false, "Register") => return self.command_icon(label, battle, bank, id),
             _ => [id + 86, id + 129],
         };

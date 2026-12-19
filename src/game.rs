@@ -249,6 +249,13 @@ impl View {
                         v.keys.clear();
                         return;
                     }
+                    (Self::Camp(v), Some(3), Some(6)) | (Self::Camp(v), Some(2), Some(3))
+                        if v.labels.get(v.row).is_some_and(|s| s == "Burroughs") =>
+                    {
+                        v.stock.phase = 0;
+                        v.keys.clear();
+                        return;
+                    }
                     (Self::Camp(v), Some(3), Some(6))
                     | (Self::Camp(v), Some(27), Some(3))
                     | (Self::Camp(v), Some(28), Some(27))
