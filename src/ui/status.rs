@@ -154,6 +154,9 @@ impl Ui {
                 alignment,
             } => {
                 self.profile_sheet(lines, *total, v.row, alignment, &v.keys);
+                if v.name == "???" {
+                    self.iv_text([0, 375, 520, 128], 0x77767a, "?", 0.5);
+                }
             }
         }
         if matches!(v.content, Content::Dismiss { .. }) {

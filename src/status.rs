@@ -208,7 +208,12 @@ impl Status {
             if m.plain_read32(fusion + 0x400)? != 32 {
                 return None;
             }
-            let name = crate::mido::Demon::read(m, half(m, h + 0x47e)?)?.name;
+            let species = half(m, h + 0x47e)?;
+            let name = if crate::mido::concealed(m, species) {
+                "???".into()
+            } else {
+                crate::mido::Demon::read(m, species)?.name
+            };
             return Self::detail(m, s, h, name, keys);
         }
         // Book has its own phase and can retain a different stock selection.
@@ -372,8 +377,11 @@ impl Status {
     }
 
     fn detail(m: &Memory, s: u32, h: u32, name: String, keys: Vec<Action>) -> Option<Self> {
-        let mut help = Default::default();
+        let mut help: [String; 2] = Default::default();
         let species = half(m, h + 0x47e)?;
+        // Unknown special fusions show affinity icons only in both lists.
+        // Do not resolve names, MP, biography or help for the locked entry.
+        let hidden = species != 0xffff && name == "???";
         let (tag, row, content) = match byte(m, h + 0x3fc)? {
             1 => {
                 let count = m.plain_read32(h + 0x4f0)?;
@@ -385,6 +393,17 @@ impl Status {
                 let mut entries = vec![];
                 for i in 0..count {
                     let id = u32::from(half(m, h + 0x482 + 2 * i)?);
+                    if hidden {
+                        entries.push(Entry {
+                            id: None,
+                            rank: 0,
+                            name: "???".into(),
+                            icon: skill_icon(m, id),
+                            detail: String::new(),
+                        });
+                        help[0] = "???".into();
+                        continue;
+                    }
                     let (name, cost) = skill(m, id)?;
                     entries.push(Entry {
                         rank: if hero {
@@ -500,7 +519,11 @@ impl Status {
             }
             5 if species != 0xffff => {
                 let row = m.plain_read32(h + 0x22cc)? as usize;
-                let (lines, total) = profile(m, species, row)?;
+                let (lines, total) = if hidden {
+                    (vec![], 0)
+                } else {
+                    profile(m, species, row)?
+                };
                 let (base, count) = crate::pages::table(m, 0, 0, 148)?;
                 if u32::from(species) >= count {
                     return None;

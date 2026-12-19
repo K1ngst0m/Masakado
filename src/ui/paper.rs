@@ -103,7 +103,9 @@ impl Ui {
         }
         self.tab_arrows(keys);
         self.silver_paper([0, 248, 520, 390]);
-        self.scroll_track([481, 259, 28, 367], first, 8, total);
+        if total > 0 {
+            self.scroll_track([481, 259, 28, 367], first, 8, total);
+        }
         for (row, line) in lines.iter().take(8).enumerate() {
             self.iv_text([17, 273 + 45 * row as i32, 458, 30], 0, line, 0.);
         }

@@ -6,6 +6,8 @@ use crate::{
     unite::{Fusion, Recipe},
 };
 use zakuro_core::memory::Memory;
+mod special;
+pub(crate) use special::concealed;
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(test, derive(Default))]
@@ -26,6 +28,8 @@ pub struct Page {
     pub species: Vec<u16>,
     pub results: Vec<Demon>,
     pub pairs: Vec<[Demon; 2]>,
+    pub special: bool,
+    pub components: Vec<Demon>,
     pub charges: Vec<Option<u32>>,
     pub money: u32,
     pub capacity: usize,
@@ -503,6 +507,10 @@ fn book_cost(m: &Memory, s: u32, id: u16) -> Option<u32> {
 }
 
 impl Page {
+    pub(crate) fn transitioning(&self) -> bool {
+        matches!(self.phase, 9 | 16 | 31 | 33)
+    }
+
     // The pair cursor settles 20 ticks before the name band arrives,
     // then the left-side attributes finish sliding in another 12 ticks later.
     // Advance at guest cadence, including ticks without a host redraw.
@@ -532,7 +540,10 @@ impl Page {
         let phase = w(0x400)?;
         let active = if phase == 33 { w(0x408)? } else { phase };
         let shortcut = matches!(active, 15 | 16 | 19) && byte(m, f + 0x9431)? == 1;
-        let current = if shortcut {
+        let special = matches!(active, 26 | 27) || (active == 12 && w(0x420)? == 1);
+        let current = if special {
+            special::read(m, f, active)?
+        } else if shortcut {
             recommended_lesson(m, f, c, active)?
         } else {
             Fusion::read(f, |a| m.plain_read32(a))?
@@ -541,7 +552,7 @@ impl Page {
             return None;
         };
         let notice = keys.iter().any(|k| k.1 == "Next");
-        if notice && !matches!(current, Fusion::Pairs { sort: false, .. }) {
+        if notice && active != 27 && !matches!(current, Fusion::Pairs { sort: false, .. }) {
             return None;
         }
         let mut v = Self {
@@ -560,6 +571,8 @@ impl Page {
             rows: vec![],
             species: vec![],
             pairs: vec![],
+            special,
+            components: vec![],
             charges: vec![],
             money: 0,
             capacity: 0,
@@ -698,7 +711,32 @@ impl Page {
                 row,
                 sort: modal,
             } => {
-                if modal {
+                if active == 27 {
+                    let result = *species.get(row)?;
+                    v.tag = if notice {
+                        "fusion_special_notice"
+                    } else {
+                        "fusion_special"
+                    };
+                    v.heading = "Special".into();
+                    v.components = special::components(m, f, s, result)?;
+                    let d = special::entry(m, s, result)?;
+                    v.unregistered
+                        .push(byte(m, s + 0xc20e + 52 * u32::from(result))? & 2 == 0);
+                    v.rows.push(d.name.clone());
+                    v.results.push(d);
+                    v.total = 1;
+                    v.charges.push(Some(w(0x418)?));
+                    v.money = m.plain_read32(s + 0x8c)?;
+                    v.help = if v.results[0].name == "???" {
+                        [
+                            "Ailment resistance: ?".into(),
+                            "Normal attack: ? element x ? hits, ?".into(),
+                        ]
+                    } else {
+                        crate::status::normal_attack_help(m)
+                    };
+                } else if modal {
                     v.start = 0;
                     v.tag = "fusion_sort";
                     v.heading = "Sort".into();
@@ -712,11 +750,20 @@ impl Page {
                     v.horizontal = byte(m, s + 0x1ec4c)? == 0;
                     v.total = species.len();
                     let limit = if v.horizontal { 4 } else { 8 };
-                    let scroll = if v.horizontal { w(0x61d4)? } else { w(0x6260)? } as usize;
+                    let scroll = w(match (special, v.horizontal) {
+                        (true, true) => 0x9320,
+                        (true, false) => 0x92c8,
+                        (false, true) => 0x61d4,
+                        (false, false) => 0x6260,
+                    })? as usize;
                     v.start = scroll.min(row).max(row.saturating_sub(limit - 1));
                     v.row = row - v.start;
                     for &id in species.iter().skip(v.start).take(limit) {
-                        let d = demon(id, false)?;
+                        let d = if special {
+                            special::entry(m, s, id)?
+                        } else {
+                            demon(id, false)?
+                        };
                         v.rows.push(d.name.clone());
                         v.unregistered
                             .push(byte(m, s + 0xc20e + 52 * u32::from(id))? & 2 == 0);
@@ -849,6 +896,7 @@ impl Page {
             .results
             .iter()
             .chain(v.pairs.iter().flatten())
+            .chain(v.components.iter().filter(|d| d.name != "???"))
             .map(|d| d.id)
             .collect();
         Some(v)

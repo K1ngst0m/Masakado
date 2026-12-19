@@ -821,9 +821,25 @@ impl Atlas {
             .is_some_and(|p| blit(dst, p, rect, opacity))
     }
     /// Fill the narrow fusion card, keeping the original bust proportions.
-    pub fn fusion_portrait(&self, dst: &mut Pixmap, id: u16, b: Box2, opacity: f32) {
+    pub fn fusion_portrait(
+        &mut self,
+        dst: &mut Pixmap,
+        id: u16,
+        b: Box2,
+        opacity: f32,
+        hidden: bool,
+    ) {
         let Some(Some(pic)) = self.portraits.get(&id) else {
             return;
+        };
+        // A special fusion can reveal the outline without revealing either
+        // the portrait or its name. Preserve the normal cached bust for later.
+        let pic: &Pixmap = if hidden {
+            self.afflicted
+                .entry((id, [0; 3]))
+                .or_insert_with(|| tint(pic.clone(), [0; 3]))
+        } else {
+            pic
         };
         let [x, y, w, h] = b;
         let scale = (w as f32 / pic.width() as f32).max(h as f32 / pic.height() as f32);

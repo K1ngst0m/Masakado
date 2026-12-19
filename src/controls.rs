@@ -141,6 +141,17 @@ impl Controls {
             self.cooldown = 0;
             return;
         }
+        // Menu transitions can still contain the old list. Retire
+        // queued pointer presses without swallowing physical input.
+        if matches!(view, View::Mido(v) if v.transitioning() || v.tag == "fusion_open"
+            || (matches!(v.tag,"fusion_special_notice" | "fusion_notice")
+                && !matches!(click, Some(Intent::Key(_)))))
+        {
+            self.goal = None;
+            self.cooldown = 0;
+            self.page = None;
+            return;
+        }
         let page = (
             match view {
                 View::Mido(v) if v.tag == "fusion_recommended" => "mido",

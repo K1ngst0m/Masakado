@@ -9,6 +9,8 @@ impl Page {
                 | "fusion_recommended"
                 | "fusion_pairs"
                 | "fusion_notice"
+                | "fusion_special"
+                | "fusion_special_notice"
                 | "fusion_inherit"
                 | "fusion_confirm"
         ) || (self.tag == "fusion_sort" && !self.pairs.is_empty())
@@ -50,31 +52,25 @@ impl Ui {
             self.align([x + 5, y + 29 * i as i32, w - 10, 30], PAPER, 24., line, 0.);
         }
     }
-    fn component(&mut self, x: i32, y: i32, d: &Demon, on: bool, book: bool) {
-        self.art
-            .eye(&mut self.canvas, d.id, [x, y + 10, 64, 32], 1.);
-        self.align(
-            [x + 65, y, 157, 27],
-            if on { LIME } else { INK },
-            27.,
-            &d.name,
+    fn recommended_result(&mut self, y: i32, d: &Demon, new: bool) {
+        self.fusion_eye(d, [215, y + 10, 64, 32]);
+        self.iv_text([286, y + 1, 158, 26], INK, &d.name, 0.);
+        self.iv_name(
+            [286, y + 29, if new { 104 } else { 158 }, 22],
+            0x383238,
+            &format!("Lv.{}  {}", d.level, d.race),
             0.,
         );
-        let info = format!("Lv.{}  {}", d.level, d.race);
-        self.align(
-            [x + 65, y + 25, if book { 105 } else { 161 }, 24],
-            if on { PAPER } else { 0x383238 },
-            22.,
-            &info,
-            0.,
-        );
-        if book {
-            self.rect([x + 170, y + 26, 50, 22], 0x57266f, 255);
-            self.text([x + 170, y + 26, 50, 22], PAPER, 19., "Book");
+        if new {
+            self.fusion_new(395, y + 30, 52);
         }
     }
     fn fusion_band(&mut self, title: &str, v: &Page) {
-        let height = if v.tag == "fusion_notice" { 252 } else { 504 };
+        let height = if matches!(v.tag, "fusion_notice" | "fusion_special_notice") {
+            252
+        } else {
+            504
+        };
         self.rect([0, 216, 520, height], 0, 255);
         self.iv_name([9, 220, 214, 22], 0xffad00, title, 0.);
     }
@@ -170,6 +166,55 @@ impl Ui {
             self.sheet_footer(&v.help, &[]);
         }
     }
+    fn special_components(&mut self, v: &Page) {
+        let notice = v.tag == "fusion_special_notice";
+        self.fusion_band("Special", v);
+        // The native heading already contains the result's level and name.
+        self.iv_name(
+            [204, 220, 306, 22],
+            PAPER,
+            &format!("Fusion Possible:  Lv. {}", v.limit),
+            1.,
+        );
+        self.rect([0, 246, 520, 28], 0xff9c00, 255);
+        self.iv_name([0, 249, 382, 22], 0, "Components", 0.5);
+        self.iv_name([382, 249, 138, 22], 0, "Cost", 0.5);
+        let end = if notice { 466 } else { 612 };
+        self.silver_paper([0, 274, 520, end - 274]);
+        let rows = v.components.len().div_ceil(2).max(1) as i32;
+        let stride = if notice { 92 } else { 112 };
+        let area = [0, 280, 520, rows * stride];
+        self.mido_row(area, true);
+        self.rect([191, 280, 191, area[3]], 0xffffff, 28);
+        for (i, d) in v.components.iter().enumerate() {
+            let x = 11 + 191 * (i % 2) as i32;
+            let y = 280 + stride * (i / 2) as i32 + (stride - 88) / 2;
+            self.fusion_eye(d, [x, y + 5, 66, 33]);
+            self.iv_name(
+                [x + 72, y + 11, 93, 22],
+                GOLD,
+                &format!("Lv. {}", d.level),
+                0.,
+            );
+            self.iv_name([x, y + 40, 169, 20], GOLD, &d.race, 0.);
+            self.iv_text([x, y + 62, 169, 24], PAPER, &d.name, 0.);
+        }
+        if let Some(&Some(price)) = v.charges.first() {
+            self.iv_number(
+                [385, 280 + area[3] / 2 - 13, 125, 26],
+                if price > v.money { 0xff382b } else { PAPER },
+                &price.to_string(),
+                1.,
+            );
+        }
+        if !notice {
+            self.sheet_footer(&v.help, &[]);
+            if v.keys.iter().any(|k| k.0 == Pad::A && k.1 == "OK") {
+                self.hits.push((area, Intent::Move(0)));
+            }
+        }
+    }
+
     pub(super) fn inherit_skill(
         &mut self,
         e: &crate::battle::Entry,
@@ -349,7 +394,8 @@ impl Ui {
                     opacity,
                 );
             } else {
-                self.art.fusion_portrait(&mut self.canvas, d.id, area, 1.);
+                self.art
+                    .fusion_portrait(&mut self.canvas, d.id, area, 1., false);
             }
             self.rect([l + 3, y + 33, 148, 26], 0, 217);
             self.iv_name(
@@ -442,22 +488,7 @@ impl Ui {
                     0.,
                 );
                 if j == 2 && v.unregistered.get(i) == Some(&true) {
-                    self.art.sprite(
-                        &mut self.canvas,
-                        "quest",
-                        0,
-                        151,
-                        [x + 94, y + 1, 54, 16],
-                        1.,
-                    );
-                    self.art.sprite(
-                        &mut self.canvas,
-                        "quest",
-                        0,
-                        150,
-                        [x + 95, y + 2, 45, 14],
-                        1.,
-                    );
+                    self.fusion_new(x + 94, y + 1, 54);
                 }
                 if j != 2 {
                     self.rect([x + 172, y + 5, 2, 97], 0x777777, 145);
@@ -468,6 +499,27 @@ impl Ui {
         self.sheet_footer(&v.help, &[]);
     }
 
+    fn fusion_new(&mut self, x: i32, y: i32, w: i32) {
+        let h = w * 5 / 16;
+        self.art
+            .sprite(&mut self.canvas, "quest", 0, 151, [x, y, w, h], 1.);
+        self.art.sprite(
+            &mut self.canvas,
+            "quest",
+            0,
+            150,
+            [x + 1, y + 1, w * 5 / 6, h - 2],
+            1.,
+        );
+    }
+    fn fusion_eye(&mut self, d: &Demon, rect: Box2) {
+        if d.name == "???" {
+            // First cell of faceiconall: the blue unidentified demon.
+            self.art.eye_key(&mut self.canvas, 1, rect, 1.);
+        } else {
+            self.art.eye(&mut self.canvas, d.id, rect, 1.);
+        }
+    }
     fn recommended(&mut self, v: &Page) {
         self.mido_header(
             20,
@@ -489,10 +541,17 @@ impl Ui {
             }
             self.text([89, y, 27, 54], INK, 24., "+");
             self.text([177, y, 29, 54], INK, 24., "=");
-            self.component(215, y, d, false, false);
+            self.recommended_result(y, d, v.unregistered.get(i) == Some(&true));
             if v.tag == "mido" {
                 self.hits.push(([20, y, 430, 54], Intent::Preview(i)));
             }
+        }
+        for i in v.pairs.len()..3 {
+            let y = 56 + 54 * i as i32;
+            self.silver_paper([20, y, 430, 54]);
+            self.rect([20, y, 430, 10], 0, 66);
+            self.rect([20, y + 44, 430, 10], 0, 66);
+            self.iv_text([26, y + 13, 418, 28], 0, "There are no candidates.", 0.5);
         }
         let n = v.rows.len() as i32;
         for (i, label) in v.rows.iter().enumerate() {
@@ -536,16 +595,26 @@ impl Ui {
                 30.,
                 &d.name,
             );
-            self.mido_row([x + 4, y + 38, 191, 228], false);
+            let hidden = d.name == "???";
+            self.silver_paper([x + 4, y + 38, 191, 228]);
             self.art.fusion_portrait(
                 &mut self.canvas,
                 d.id,
                 [x + 4, y + 38, 191, 228],
-                if d.level > v.limit { 0.66 } else { 1. },
+                if hidden {
+                    0.43
+                } else if d.level > v.limit {
+                    0.66
+                } else {
+                    1.
+                },
+                hidden,
             );
+            if hidden {
+                self.iv_text([x + 4, y + 127, 191, 46], 0, "???", 0.5);
+            }
             if v.unregistered[i] {
-                self.rect([x + 4, y + 236, 66, 30], 0xa71305, 255);
-                self.text([x + 4, y + 236, 66, 30], PAPER, 24., "NEW");
+                self.fusion_new(x + 4, y + 240, 78);
             }
             self.text(
                 [x + 3, y + 267, 78, 41],
@@ -566,7 +635,17 @@ impl Ui {
         } else {
             format!("Lv. {}    {}/{}", v.limit, v.start + v.row + 1, total)
         };
-        self.mido_header(x, y, w, &v.heading, &tail);
+        self.mido_header(
+            x,
+            y,
+            w,
+            if v.special && v.tag == "fusion_result" {
+                "Special"
+            } else {
+                &v.heading
+            },
+            &tail,
+        );
         let cards = v.horizontal && v.tag == "fusion_result";
         if cards {
             self.result_cards(v);
@@ -589,19 +668,17 @@ impl Ui {
                 self.hits.push((b, Intent::Move(v.start + i)));
                 if v.tag == "fusion_result" {
                     let d = &v.results[i];
-                    self.art
-                        .eye(&mut self.canvas, d.id, [xx + 6, yy + 5, 60, 30], 1.);
+                    self.fusion_eye(d, [xx + 6, yy + 5, 60, 30]);
                     self.text(
                         [x + 68, yy, 54, 40],
                         if d.level > v.limit { 0xdb4729 } else { fg },
                         27.,
                         &d.level.to_string(),
                     );
-                    self.align([x + 122, yy, 101, 40], fg, 24., &d.race, 0.);
-                    self.align([x + 223, yy, 141, 40], fg, 27., label, 0.);
+                    self.iv_name([x + 122, yy + 9, 98, 22], fg, &d.race, 0.);
+                    self.iv_text([x + 223, yy + 7, 141, 26], fg, &d.name, 0.);
                     if v.unregistered[i] {
-                        self.rect([x + 365, yy + 5, 60, 30], 0xab190b, 255);
-                        self.text([x + 365, yy + 5, 60, 30], PAPER, 23., "NEW");
+                        self.fusion_new(x + 365, yy + 10, 60);
                     }
                 } else if let Some(value) = v.values.get(i).filter(|s| !s.is_empty()) {
                     self.align([xx + 5, yy, x + 226 - xx, 40], fg, 26., label, 0.);
@@ -630,6 +707,7 @@ impl Ui {
         match v.tag {
             "fusion_pledge" => return self.fusion_pledge(v),
             "fusion_recommended" => self.recommended_sheet(v),
+            "fusion_special" | "fusion_special_notice" => self.special_components(v),
             "fusion_pairs" | "fusion_notice" | "fusion_open" => self.combinations(v),
             "fusion_inherit" | "fusion_confirm" => self.inheritance(v),
             "mido" | "fusion_method" | "compendium_method" => self.recommended(v),
@@ -639,7 +717,7 @@ impl Ui {
             self.hits.truncate(start);
             return;
         }
-        if v.tag == "fusion_notice" {
+        if matches!(v.tag, "fusion_notice" | "fusion_special_notice") {
             self.actions_at(&v.keys, 515, 469);
             self.hits.truncate(start);
             return;
@@ -649,8 +727,75 @@ impl Ui {
         } else {
             self.actions_at(&v.keys, 1258, 438);
         }
-        if matches!(v.phase, 9 | 16 | 31 | 33) {
+        if v.transitioning() {
             self.hits.truncate(start);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controls::Controls;
+    use zakuro_core::services::hid::InputState;
+
+    fn sample() -> Demon {
+        Demon {
+            id: 1,
+            level: 11,
+            name: "???".into(),
+            race: "Megami".into(),
+        }
+    }
+
+    #[test]
+    fn only_live_special_fusion_components_can_confirm() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut inputs = Controls::default();
+        let mut page = Page {
+            tag: "fusion_special",
+            phase: 27,
+            special: true,
+            components: vec![sample(); 4],
+            results: vec![sample()],
+            rows: vec!["???".into()],
+            keys: vec![Action(Pad::A, "OK")],
+            charges: vec![Some(0)],
+            ..Page::default()
+        };
+        let pick = |ui: &Ui| ui.hit((128. / 1280., 455. / 720.), false);
+        for (tick, tag, phase, enabled) in [
+            (1, "fusion_special", 27, true),
+            (2, "fusion_special_notice", 27, false),
+            (3, "fusion_special", 33, false),
+        ] {
+            page.tag = tag;
+            page.phase = phase;
+            let v = View::Mido(page.clone());
+            ui.update(&v, tick, None);
+            assert_eq!(pick(&ui), enabled.then_some(Intent::Move(0)));
+            let mut input = InputState::default();
+            inputs.apply(&v, &mut input, Some(Intent::Move(0)));
+            assert_eq!(input.buttons.contains(Pad::A), enabled);
+        }
+    }
+    #[test]
+    fn empty_recommendations_never_create_preview_hits() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut page = Page {
+            tag: "mido",
+            phase: 2,
+            horizontal: true,
+            ..Page::default()
+        };
+        for n in 0..=3 {
+            page.results = vec![sample(); n];
+            page.pairs = vec![[sample(), sample()]; n];
+            ui.update(&View::Mido(page.clone()), n as u64 + 1, None);
+            for i in 0..3 {
+                let point = (128. / 1280., (82. + 54. * i as f32) / 720.);
+                assert_eq!(ui.hit(point, false), (i < n).then_some(Intent::Preview(i)));
+            }
         }
     }
 }
