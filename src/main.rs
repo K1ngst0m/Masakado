@@ -160,8 +160,9 @@ fn run() -> Result<()> {
             if !peek && !o.console {
                 ui.update(
                     &view,
-                    desktop.as_ref().is_some_and(|d| d.gamepad())
-                        || developer_env("TEST_GAMEPAD").is_some(),
+                    desktop.as_ref().and_then(|d| d.gamepad()).or_else(|| {
+                        developer_env("TEST_GAMEPAD").map(|_| desktop::Legends::default())
+                    }),
                 );
                 let out = ui.capture(&picture, o.aspect);
                 let (w, h) = (out.width(), out.height());

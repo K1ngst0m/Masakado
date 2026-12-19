@@ -17,7 +17,7 @@ pub struct Ui {
     hits: Vec<(Box2, Intent)>,
     previous: View,
     pub revision: u64,
-    gamepad: bool,
+    gamepad: Option<crate::desktop::Legends>,
 }
 impl Ui {
     pub fn new() -> Result<Self> {
@@ -27,7 +27,7 @@ impl Ui {
             hits: Vec::new(),
             previous: View::Hidden,
             revision: 1,
-            gamepad: false,
+            gamepad: None,
         })
     }
     pub fn hit(&self, (x, y): (f32, f32)) -> Option<Intent> {
@@ -101,39 +101,7 @@ impl Ui {
         }
     }
     fn key(&self, p: Pad) -> &'static str {
-        match p {
-            Pad::A => {
-                if self.gamepad {
-                    "A"
-                } else {
-                    "Enter"
-                }
-            }
-            Pad::B => {
-                if self.gamepad {
-                    "B"
-                } else {
-                    "Esc"
-                }
-            }
-            Pad::X => "X",
-            Pad::Y => "Y",
-            Pad::L => {
-                if self.gamepad {
-                    "LB"
-                } else {
-                    "Q"
-                }
-            }
-            Pad::R => {
-                if self.gamepad {
-                    "RB"
-                } else {
-                    "E"
-                }
-            }
-            _ => "",
-        }
+        crate::desktop::legend(p, self.gamepad)
     }
     fn party(&mut self, members: &[(usize, crate::pages::Hero)], y: i32, active: usize) {
         for (index, h) in members {
@@ -211,7 +179,7 @@ impl Ui {
             right = x - 5;
         }
     }
-    pub fn update(&mut self, view: &View, pad: bool) {
+    pub fn update(&mut self, view: &View, pad: Option<crate::desktop::Legends>) {
         if self.previous == *view && self.gamepad == pad {
             return;
         }

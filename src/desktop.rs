@@ -82,8 +82,8 @@ impl Desktop {
         host.connect();
         Ok(host)
     }
-    pub fn gamepad(&self) -> bool {
-        self.pad.is_some()
+    pub fn gamepad(&self) -> Option<Legends> {
+        self.pad.as_ref().map(Legends::read)
     }
     fn connect(&mut self) {
         if self.pad.as_ref().is_some_and(Gamepad::connected) {
@@ -128,20 +128,7 @@ impl Desktop {
         let keys = self.events.keyboard_state();
         let held = |key| keys.is_scancode_pressed(key);
         let mut input = InputState::default();
-        for (k, b, pad) in [
-            (Key::Return, Button::South, Pad::A),
-            (Key::Escape, Button::East, Pad::B),
-            (Key::X, Button::North, Pad::X),
-            (Key::Y, Button::West, Pad::Y),
-            (Key::Q, Button::LeftShoulder, Pad::L),
-            (Key::E, Button::RightShoulder, Pad::R),
-            (Key::Space, Button::Start, Pad::START),
-            (Key::Backspace, Button::Back, Pad::SELECT),
-            (Key::Up, Button::DPadUp, Pad::UP),
-            (Key::Down, Button::DPadDown, Pad::DOWN),
-            (Key::Left, Button::DPadLeft, Pad::LEFT),
-            (Key::Right, Button::DPadRight, Pad::RIGHT),
-        ] {
+        for (k, b, pad) in BINDINGS {
             if held(k) || self.pad.as_ref().is_some_and(|p| p.button(b)) {
                 input.buttons |= pad;
             }
@@ -239,4 +226,95 @@ fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
         width,
         height,
     )
+}
+
+// Dagda's positional bindings and physical button legends are independent.
+// Always look up the position used by poll(), including on a hotplug.
+const BINDINGS: [(Key, Button, Pad); 12] = [
+    (Key::Return, Button::South, Pad::A),
+    (Key::Escape, Button::East, Pad::B),
+    (Key::X, Button::North, Pad::X),
+    (Key::Y, Button::West, Pad::Y),
+    (Key::Q, Button::LeftShoulder, Pad::L),
+    (Key::E, Button::RightShoulder, Pad::R),
+    (Key::Space, Button::Start, Pad::START),
+    (Key::Backspace, Button::Back, Pad::SELECT),
+    (Key::Up, Button::DPadUp, Pad::UP),
+    (Key::Down, Button::DPadDown, Pad::DOWN),
+    (Key::Left, Button::DPadLeft, Pad::LEFT),
+    (Key::Right, Button::DPadRight, Pad::RIGHT),
+];
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Legends([&'static str; 4]);
+impl Default for Legends {
+    fn default() -> Self {
+        Self(["A", "B", "X", "Y"])
+    }
+}
+impl Legends {
+    fn read(p: &Gamepad) -> Self {
+        use sdl3::gamepad::ButtonLabel as Label;
+        let mut l = Self::default();
+        for (i, b) in [Button::South, Button::East, Button::West, Button::North]
+            .into_iter()
+            .enumerate()
+        {
+            l.0[i] = match p.button_label_for_gamepad_type(b) {
+                Label::A => "A",
+                Label::B => "B",
+                Label::X => "X",
+                Label::Y => "Y",
+                Label::Cross => "×",
+                Label::Circle => "O",
+                Label::Square => "Sq",
+                Label::Triangle => "Tri",
+                _ => l.0[i],
+            };
+        }
+        l
+    }
+}
+pub fn legend(pad: Pad, gamepad: Option<Legends>) -> &'static str {
+    let Some(&(k, b, _)) = BINDINGS.iter().find(|(_, _, binding)| *binding == pad) else {
+        return "";
+    };
+    if let Some(Legends(face)) = gamepad {
+        match b {
+            Button::South => face[0],
+            Button::East => face[1],
+            Button::West => face[2],
+            Button::North => face[3],
+            Button::LeftShoulder => "LB",
+            Button::RightShoulder => "RB",
+            _ => "",
+        }
+    } else {
+        match k {
+            Key::Return => "Enter",
+            Key::Escape => "Esc",
+            Key::X => "X",
+            Key::Y => "Y",
+            Key::Q => "Q",
+            Key::E => "E",
+            _ => "",
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn physical_labels_follow_the_polled_position() {
+        for (guest, button, keyboard, deck) in [
+            (Pad::X, Button::North, "X", "Y"),
+            (Pad::Y, Button::West, "Y", "X"),
+            (Pad::A, Button::South, "Enter", "A"),
+            (Pad::B, Button::East, "Esc", "B"),
+        ] {
+            assert!(BINDINGS.iter().any(|(_, b, p)| *b == button && *p == guest));
+            assert_eq!(legend(guest, None), keyboard);
+            assert_eq!(legend(guest, Some(Legends::default())), deck);
+        }
+        assert_eq!(legend(Pad::X, Some(Legends(["B", "A", "Y", "X"]))), "X");
+    }
 }
