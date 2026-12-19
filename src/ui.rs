@@ -275,6 +275,12 @@ impl Ui {
                 }
                 (800 + v.menu.len() as u64, v.focus)
             }
+            View::Scan(v) => {
+                for d in &v.parents {
+                    self.art.prepare(title, d.id);
+                }
+                (760, v.current.unwrap_or(v.parents.len()))
+            }
             View::Mido(v) => {
                 for &id in &v.species {
                     self.art.prepare(title, id);
@@ -634,6 +640,7 @@ impl Ui {
             View::Shop(v) => self.shop(v),
             View::Book(v) => self.book(v),
             View::Mido(v) => self.mido(v),
+            View::Scan(v) => self.scan(v),
             View::Skills(v) => self.skills(v),
             View::Apps(v) => self.apps(v),
             View::SkillChange(v) => self.change_skill(v),

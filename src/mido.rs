@@ -69,6 +69,100 @@ impl Demon {
         })
     }
 }
+
+// The scan controller owns its parents after they leave live stock.
+// Never expose its proposed result before the game's reveal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scan {
+    pub parents: Vec<Demon>,
+    pub stamps: [u8; 3],
+    pub current: Option<usize>,
+    pub done: bool,
+    pub keys: Vec<Action>,
+}
+
+impl Scan {
+    pub fn read(m: &Memory) -> Option<Self> {
+        let f = ptr(m, 0x43dd68)?;
+        if m.plain_read32(f + 0x400)? != 23 {
+            return None;
+        }
+        let u = ptr(m, 0x43dd90)?;
+        let phase = m.plain_read32(u + 4)?;
+        if !matches!(phase, 1..=3 | 6) {
+            return None;
+        }
+        let n = half(m, u + 0x1e)?;
+        if !(2..=3).contains(&n) {
+            return None;
+        }
+        let mut parents = Vec::new();
+        for i in 0..u32::from(n) {
+            let mut d = Demon::read(m, half(m, u + 0xe + i * 2)?)?;
+            d.level = u8::try_from(half(m, u + 0x16 + i * 2)?).ok()?;
+            parents.push(d);
+        }
+        let mut stamps = [0; 3];
+        for i in 0..u32::from(n) {
+            let state = m.plain_read32(u + 0x660 + 0x8c * i)?;
+            stamps[i as usize] = stamp_progress(state, phase);
+        }
+        let current = scan_focus(phase, m.plain_read32(u + 8)?, &stamps[..parents.len()]);
+        let keys = match read_actions(m, true) {
+            Some(View::Actions(keys)) => keys,
+            _ => vec![],
+        };
+        Some(Self {
+            parents,
+            stamps,
+            current,
+            done: phase == 6,
+            keys,
+        })
+    }
+}
+
+// A skip switches every stamp to sequence 2, whose counter restarts at 1.
+// Normal scanning runs sequence 1 up to 8. Ignore stale sprites during load.
+fn stamp_progress(state: u32, phase: u32) -> u8 {
+    match (phase, state as u16) {
+        (6, _) | (3, 2) => 8,
+        (3, 1) => (state >> 16).min(8) as u8,
+        _ => 0,
+    }
+}
+
+fn scan_focus(phase: u32, tick: u32, stamps: &[u8]) -> Option<usize> {
+    // Only the two-parent sequence has verified framing for the green cursor.
+    if phase != 3 || stamps.len() != 2 {
+        return None;
+    }
+    let index = match tick {
+        62..167 => 0,
+        202..292 => 1,
+        _ => return None,
+    };
+    (stamps[index] == 0).then_some(index)
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    #[test]
+    fn skip_restarts_the_sprite_timer_without_revealing_either_parent_again() {
+        assert_eq!(stamp_progress(0x80001, 1), 0);
+        assert_eq!(stamp_progress(0x40001, 3), 4);
+        assert_eq!(stamp_progress(2, 3), 8);
+        assert_eq!(stamp_progress(0x10002, 3), 8);
+        assert_eq!(stamp_progress(0, 6), 8);
+        assert_eq!(scan_focus(3, 62, &[0, 0]), Some(0));
+        assert_eq!(scan_focus(3, 167, &[1, 0]), None);
+        assert_eq!(scan_focus(3, 202, &[8, 0]), Some(1));
+        assert_eq!(scan_focus(3, 202, &[8, 8]), None);
+        assert_eq!(scan_focus(3, 655, &[8, 8]), None);
+    }
+}
+
 const FIELDS: [&str; 14] = [
     "Demon to Include",
     "Demon to Exclude",

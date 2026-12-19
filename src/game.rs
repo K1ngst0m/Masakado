@@ -21,6 +21,7 @@ pub enum View {
     Status(crate::status::Status),
     Book(crate::book::Book),
     Mido(crate::mido::Page),
+    Scan(crate::mido::Scan),
     Camp(crate::camp::Camp),
     PlayLog(crate::play_log::PlayLog),
     Inventory(crate::camp::Inventory),
@@ -399,6 +400,7 @@ impl View {
             .or_else(|| pages::files(m))
             .or_else(|| pages::level(m))
             .or_else(|| choices(m))
+            .or_else(|| crate::mido::Scan::read(m).map(Self::Scan))
             .or_else(|| crate::status::Status::recommended_tab(m).map(Self::Status))
             .or_else(|| crate::mido::Page::read(m, returning).map(Self::Mido))
             .or_else(|| crate::status::Status::read(m).map(Self::Status))
@@ -441,6 +443,10 @@ impl View {
                 },
             ),
             Self::Mido(v) => (v.tag, v.row),
+            Self::Scan(v) => (
+                if v.done { "fusion_complete" } else { "fusing" },
+                v.stamps.iter().filter(|&&n| n > 0).count(),
+            ),
             Self::Camp(c) => c.tag(),
             Self::PlayLog(v) => ("play_log", v.first),
             Self::Skills(v) => match v.sort {

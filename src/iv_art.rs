@@ -469,6 +469,7 @@ impl Atlas {
             ("NUMBERFONT", &[2]),
             ("saveload", &[0]),
             ("quest", &[0]),
+            ("fusion", &[0]),
         ] {
             let Some(raw) = read(t, &format!("tex/{bank}.ttd")) else {
                 continue;
@@ -492,6 +493,10 @@ impl Atlas {
                     }
                     if bank == "status"
                         && !matches!(index, 32 | 80 | 154..=161 | 184 | 234 | 235 | 238 | 239)
+                    {
+                        continue;
+                    }
+                    if bank == "fusion" && !matches!(index, 518 | 521 | 524 | 528..=530 | 541 | 542)
                     {
                         continue;
                     }
@@ -611,6 +616,13 @@ impl Atlas {
                                     _ => [255; 3],
                                 },
                             );
+                        }
+                        if bank == "fusion" {
+                            pic = match index {
+                                518 | 524 | 541 | 542 => tint(pic, [255, 171, 0]),
+                                528..=530 => tint(pic, [35, 35, 35]),
+                                _ => pic,
+                            };
                         }
                         sprites.insert((g, index as u16), pic);
                     }

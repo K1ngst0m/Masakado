@@ -307,6 +307,92 @@ impl Ui {
         }
         self.sheet_footer(&v.help, &[]);
     }
+    pub(super) fn scan(&mut self, v: &crate::mido::Scan) {
+        // Keep the central cylinder, Mido and the lower dialogue unobstructed.
+        self.actions_at(&v.keys, 1252, 660);
+        if v.done {
+            // The new demon fills the screen and speaks while this phase persists.
+            self.rect([1038, 14, 220, 44], 0, 225);
+            self.art
+                .sprite(&mut self.canvas, "fusion", 0, 542, [1048, 20, 200, 32], 1.);
+            return;
+        }
+        let y = 68;
+        let w = v.parents.len() as i32 * 158;
+        let x = 1258 - w;
+        self.rect([x, y, w, 298], 0, 242);
+        self.art.sprite(
+            &mut self.canvas,
+            "fusion",
+            0,
+            518,
+            [x + 8, y + 5, 240, 20],
+            1.,
+        );
+        for (i, d) in v.parents.iter().enumerate() {
+            let l = x + 158 * i as i32 + 2;
+            let on = v.current == Some(i);
+            let frame = if on { LIME } else { 0x626262 };
+            self.rect([l, y + 30, 154, 196], frame, 255);
+            let area = [l + 3, y + 33, 148, 190];
+            self.silver_paper(area);
+            if v.stamps[i] > 0 {
+                let a = v.stamps[i];
+                let opacity = f32::from(a) / 8.;
+                self.rect([l + 5, y + 106, 144, 36], 0, 28 * a);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "fusion",
+                    0,
+                    521,
+                    [l + 8, y + 110, 138, 28],
+                    opacity,
+                );
+            } else {
+                self.art.fusion_portrait(&mut self.canvas, d.id, area, 1.);
+            }
+            self.rect([l + 3, y + 33, 148, 26], 0, 217);
+            self.iv_name(
+                [l + 6, y + 35, 142, 22],
+                if on { LIME } else { PAPER },
+                &d.name,
+                0.5,
+            );
+            self.rect([l + 3, y + 197, 148, 26], 0, 211);
+            self.iv_name([l + 6, y + 199, 29, 20], 0xffaa00, "Lv.", 0.);
+            self.iv_number([l + 36, y + 198, 30, 22], PAPER, &d.level.to_string(), 0.);
+            self.iv_name([l + 66, y + 199, 81, 20], PAPER, &d.race, 1.);
+            self.rect(
+                [l + 2, y + 228, 150, 28],
+                if on { LIME } else { 0xcecece },
+                255,
+            );
+            self.art.sprite(
+                &mut self.canvas,
+                "fusion",
+                0,
+                528 + i as u16,
+                [l + 40, y + 231, 74, 22],
+                1.,
+            );
+        }
+        self.art.sprite(
+            &mut self.canvas,
+            "fusion",
+            0,
+            541,
+            [x + (w - 200) / 2, y + 261, 200, 32],
+            1.,
+        );
+        self.art.sprite(
+            &mut self.canvas,
+            "fusion",
+            0,
+            524,
+            [x + w - 50, y + 268, 18, 18],
+            1.,
+        );
+    }
     fn fusion_pledge(&mut self, v: &Page) {
         self.rect([0, 216, 520, 246], 0, 255);
         self.iv_name([9, 220, 220, 22], 0xffad00, "Skills", 0.);
