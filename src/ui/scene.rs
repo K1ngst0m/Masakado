@@ -31,6 +31,7 @@ impl Ui {
             self.previous.tag().0,
             "book_prompt" | "book_confirm" | "book_notice" | "fusion_notice"
         );
+        let mut dialogue_edge = None;
         match &self.previous {
             View::Files { .. } => {
                 // Retain the complete preview above two selectable files.
@@ -53,9 +54,10 @@ impl Ui {
                 let right = 1280 - left;
                 let width = (209 * h + 120) / 240;
                 let seam = right - width;
-                let cutoff = if talking { 163 } else { 240 };
-                let edge = (cutoff * h + 120) / 240;
-                add([191, 0, 209, cutoff], [seam, top, width, edge]);
+                add([191, 0, 209, 240], [seam, top, width, h]);
+                if talking {
+                    dialogue_edge = Some((191, seam));
+                }
                 let wing = (17 * h + 120) / 240;
                 add(
                     [174, 0, 17, 36],
@@ -70,10 +72,12 @@ impl Ui {
                 // During fitting, the ledger is on the left of the native
                 // sheet and each stat has a second, prospective value.
                 let speech = self.shop_speech_tail != 0;
-                let sy = if speech { 163 } else { 240 };
-                let height = (sy * h + 120) / 240;
                 let width = (180 * h + 120) / 240;
-                add([220, 0, 180, sy], [1280 - left - width, top, width, height]);
+                let seam = 1280 - left - width;
+                add([220, 0, 180, 240], [seam, top, width, h]);
+                if speech {
+                    dialogue_edge = Some((220, seam));
+                }
                 if v.fitting {
                     add([0, 0, 140, 36], [0, 0, 280, 72]);
                 } else {
@@ -88,16 +92,20 @@ impl Ui {
             }
             _ => (),
         }
-        // The name tab starts above the white box. Copy it without
-        // reintroducing the old Ag/Lu labels to the left of the speaker.
-        if talking || self.shop_speech_tail != 0 {
-            let dw = (h * 400 / 240).min(w);
-            let x = (1280 - dw) / 2;
-            let tab = (dw * 44 + 200) / 400;
+        // Keep the portrait column intact. Extend the live dialogue from
+        // its exact left edge, so the lower body keeps the same scale and
+        // horizontal position through the entire transaction.
+        if let Some((split, seam)) = dialogue_edge {
+            let span = (seam - left).min((split * h + 120) / 240);
+            let x = seam - span;
+            let tab = (span * 44 + split / 2) / split;
             let y = (163 * h + 120) / 240;
             let body = (181 * h + 120) / 240;
-            add([44, 163, 356, 18], [x + tab, top + y, dw - tab, body - y]);
-            add([0, 181, 400, 59], [x, top + body, dw, h - body]);
+            add(
+                [44, 163, split - 44, 18],
+                [x + tab, top + y, span - tab, body - y],
+            );
+            add([0, 181, split, 59], [x, top + body, span, h - body]);
         }
         out
     }

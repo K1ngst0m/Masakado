@@ -114,3 +114,34 @@ fn keep_portrait_and_other_screens_in_the_same_band() {
     assert!(!footer_sprite([191., 222., 200., 231.], z, [2., 10.]));
     assert!(footer_sprite([191., 222., 200., 231.], z, [8., 0.]));
 }
+
+// The smith leaves the Ag/Lu bars and equipment comparison behind the
+// translucent dialogue. Only remove those sprites while fitting a purchase.
+// The text, its frame and the underlying model use different depths.
+pub fn shop_message(
+    _: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+    if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
+        return;
+    }
+    let [x, y, z, _] = vertices[0][0];
+    let [r, b, ..] = vertices[3][0];
+    if y >= 163.
+        && b <= 218.
+        && x >= -22.
+        && r <= 219.
+        && (z == 35. / 256. || z == 40. / 256.)
+        && matches!(
+            regs[REG_TEXTURE0_DIMENSIONS],
+            0x00400020 | 0x00400040 | 0x01000100
+        )
+    {
+        for vertex in vertices {
+            vertex[0][0] = x;
+        }
+    }
+}

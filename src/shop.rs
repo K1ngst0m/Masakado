@@ -151,6 +151,13 @@ pub struct Shop {
 }
 
 impl Shop {
+    pub fn message(&self) -> bool {
+        matches!(
+            self.tag,
+            "shop_buy" | "shop_sell" | "shop_equip" | "shop_message"
+        )
+    }
+
     pub fn cursor(&self) -> usize {
         self.menu.as_ref().map_or(self.start + self.row, |a| a.row)
     }
@@ -421,7 +428,7 @@ impl Shop {
         }
         // The shop can stay in the same phase across several lines and pauses.
         // Only the message controller knows when the nameplate is on screen.
-        if page.fitting && matches!(page.tag, "shop_message" | "shop_buy" | "shop_equip") {
+        if page.fitting && page.message() {
             page.speaking = ptr(m, 0x43e18c).and_then(|p| byte(m, p + 0x1d5)) == Some(1);
         }
         page.item_help(m)?;

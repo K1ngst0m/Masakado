@@ -157,10 +157,7 @@ impl Ui {
             self.actions_at(&v.keys, 1250, 451);
             return;
         }
-        let message = matches!(
-            v.tag,
-            "shop_buy" | "shop_sell" | "shop_equip" | "shop_message"
-        );
+        let message = v.message();
         let edit = v.qty.is_some() || message;
         let sort = matches!(v.tag, "shop_sort" | "equipment_sort");
         let appraisal = v.tag == "shop_appraise";

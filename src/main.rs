@@ -147,12 +147,17 @@ fn run() -> Result<()> {
             controls.apply(&view, &mut input, click);
         }
         if !o.console {
-            s.gpu.immediate_transform = (ui::sheet(&view)
-                || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open"))
-            .then_some((
-                1.,
-                projection::sheet_footer as zakuro_gpu::ImmediateTransform,
-            ));
+            s.gpu.immediate_transform = match &view {
+                game::View::Shop(v) if v.fitting && v.message() => {
+                    Some((1., projection::shop_message))
+                }
+                _ if ui::sheet(&view)
+                    || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open") =>
+                {
+                    Some((1., projection::sheet_footer))
+                }
+                _ => None,
+            };
             let aspect = if matches!(view, game::View::Title { .. }) {
                 projection::BASE
             } else {
