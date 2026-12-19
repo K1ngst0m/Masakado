@@ -15,6 +15,7 @@ pub enum View {
     Town(crate::town::Town),
     Challenges(crate::quest::Challenges),
     Shop(crate::shop::Shop),
+    Book(crate::book::Book),
     Mido(crate::mido::Page),
     Camp(crate::camp::Camp),
     Inventory(crate::camp::Inventory),
@@ -171,6 +172,7 @@ impl View {
     pub fn read(m: &Memory) -> Self {
         engage(m)
             .or_else(|| crate::shop::Shop::read(m).map(Self::Shop))
+            .or_else(|| crate::book::Book::read(m).map(Self::Book))
             .or_else(|| choices(m))
             .or_else(|| pages::files(m))
             .or_else(|| pages::lesson(m))
@@ -195,6 +197,14 @@ impl View {
                 None => ("challenges", q.start + q.row),
             },
             Self::Shop(v) => (v.tag, v.cursor()),
+            Self::Book(v) => (
+                v.tag,
+                if v.menu.is_empty() {
+                    v.start + v.row
+                } else {
+                    v.focus
+                },
+            ),
             Self::Mido(v) => (v.tag, v.row),
             Self::Camp(c) => c.tag(),
             Self::Skills(v) => match v.sort {
@@ -257,6 +267,10 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
         let action = match slot {
             [18, 0, 0x51 | 0, 0] => continue,
             [0, 0, 0, 0] if b[..4] == [8, 0, 0x2d, 0] => continue,
+            [1, 0, 0x14, 0] => Action(Pad::A, "Summon"),
+            [4, 0, 0x40, 0] => Action(Pad::Y, "Old"),
+            [4, 0, 0x41, 0] => Action(Pad::Y, "New"),
+            [3, 0, 0x23, 0] => Action(Pad::X, "Reg. All"),
             [8, 0, 0x2d, 0] => Action(Pad::Y, "Run Search"),
             [3, 0, 0x27, 0] => Action(Pad::X, "Reset"),
             [4, 0, 0x28, 0] => Action(Pad::Y, "Switch"),

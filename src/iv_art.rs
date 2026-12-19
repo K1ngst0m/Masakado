@@ -492,6 +492,8 @@ impl Atlas {
             ("Quest", 59),
             ("Mido", 65),
             ("Book", 68),
+            ("View", 68),
+            ("Register", 69),
             ("Search", 66),
             ("Special", 67),
             ("Fusion", 37),

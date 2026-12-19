@@ -1,3 +1,4 @@
+mod book;
 mod camp;
 mod destinations;
 mod fill;
@@ -146,6 +147,12 @@ impl Ui {
             View::Title {
                 row, audio: false, ..
             } => (600, *row),
+            View::Book(v) => {
+                for entry in &v.rows {
+                    self.art.prepare(title, entry.demon.id);
+                }
+                (800 + v.menu.len() as u64, v.focus)
+            }
             View::Mido(v) => {
                 for &id in &v.species {
                     self.art.prepare(title, id);
@@ -854,6 +861,7 @@ impl Ui {
             View::Camp(c) => self.camp(c),
             View::Inventory(v) => self.inventory(v),
             View::Shop(v) => self.shop(v),
+            View::Book(v) => self.book(v),
             View::Mido(v) => self.mido(v),
             View::Skills(v) => self.skills(v),
             View::Apps(v) => {

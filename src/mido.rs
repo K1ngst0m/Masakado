@@ -30,6 +30,32 @@ pub struct Demon {
     pub id: u16,
     pub level: u8,
 }
+impl Demon {
+    pub fn read(m: &Memory, id: u16) -> Option<Self> {
+        let (a, n) = table(m, 0, 0, 148)?;
+        let (b, count) = table(m, 1, 1, 32)?;
+        let (r, nrace) = table(m, 1, 0, 40)?;
+        let i = u32::from(id);
+        if i == 0 || i >= count.min(n) {
+            return None;
+        }
+        let base = a + 148 * i;
+        if half(m, base)? != id {
+            return None;
+        }
+        let race = byte(m, base + 2)? as u32;
+        if race >= nrace {
+            return None;
+        }
+        let level = byte(m, base + 3)?;
+        Some(Demon {
+            id,
+            name: string(m, b + 32 * i, 32)?,
+            race: string(m, r + 40 * race, 16)?,
+            level,
+        })
+    }
+}
 impl Page {
     pub fn read(m: &Memory) -> Option<Self> {
         let f = ptr(m, 0x43dd68)?;
@@ -61,37 +87,17 @@ impl Page {
             keys,
         };
         let demon = |id: u16, owned: bool| -> Option<Demon> {
-            let (a, n) = table(m, 0, 0, 148)?;
-            let (b, count) = table(m, 1, 1, 32)?;
-            let (r, nrace) = table(m, 1, 0, 40)?;
-            let i = u32::from(id);
-            if i == 0 || i >= count.min(n) {
-                return None;
-            }
-            let base = a + 148 * i;
-            if half(m, base)? != id {
-                return None;
-            }
-            let race = byte(m, base + 2)? as u32;
-            if race >= nrace {
-                return None;
-            }
-            let mut level = byte(m, base + 3)?;
+            let mut result = Demon::read(m, id)?;
             if owned {
                 for slot in 0..24 {
                     let at = s + 0x604 * slot;
                     if half(m, at + 0x162) == Some(id) {
-                        level = byte(m, at + 0x164)?;
+                        result.level = byte(m, at + 0x164)?;
                         break;
                     }
                 }
             }
-            Some(Demon {
-                id,
-                name: string(m, b + 32 * i, 32)?,
-                race: string(m, r + 40 * race, 16)?,
-                level,
-            })
+            Some(result)
         };
         let parents = |r: &Recipe| Some([demon(r.parents[0], true)?, demon(r.parents[1], true)?]);
         let entry = |id: u16| -> Option<Entry> {
@@ -117,12 +123,12 @@ impl Page {
                 let n = m.plain_read32(c + 0x6c)?;
                 v.row = m.plain_read32(c + 0x7c)? as usize;
                 let labels: &[&str] = match (m.plain_read32(c + 0x24)?, n) {
-                    (28, 4) => &["Fusion", "Book", "Status", "Talk"],
-                    (3, 2) if v.help[0].contains("Fusion") => {
+                    (_, 4) => &["Fusion", "Book", "Status", "Talk"],
+                    (_, 2) if v.help[0].contains("Fusion") => {
                         v.tag = "fusion_method";
                         &["Search", "Special"]
                     }
-                    (3, 2)
+                    (_, 2)
                         if v.help[0].contains("Compendium") || v.help[0].contains("Overwrite") =>
                     {
                         v.tag = "compendium_method";

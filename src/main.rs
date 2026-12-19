@@ -1,4 +1,5 @@
 mod battle;
+mod book;
 mod camp;
 mod chart;
 mod controls;
