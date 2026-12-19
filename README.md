@@ -28,6 +28,8 @@ Click the minimap, press M or click the right stick to open Mapper. The minimap 
 | Return to your position | X | Y |
 | Close | Esc or M | B or right stick |
 
+On the Tokyo overworld, the sidebar shows the roads you have explored. The cyan arrow marks your position and the amber outline shows the area in view. Press Center to find yourself after panning. Floor and zoom controls are available in dungeons.
+
 Mapper sends touch input to the game. When you browse another floor, the heading names the explored areas on that floor and the footer shows where you are. Closing Mapper preserves the viewed floor, zoom and pan. An amber minimap title means you are viewing another floor. Use Center to return to your floor without changing the zoom.
 
 For deterministic diagnostics use an isolated directory and a recording with its original clock.

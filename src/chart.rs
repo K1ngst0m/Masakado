@@ -150,6 +150,54 @@ fn city_tiles(visible: u64, [ox, oy]: [i32; 2]) -> Vec<Tile> {
         .collect()
 }
 
+// One overview pixel represents two pixels on the Tokyo sheet.
+pub struct Overview {
+    pub player: [i32; 2],
+    pub window: Option<[i32; 4]>,
+}
+impl Overview {
+    fn locate(tile: &Tile, [x, y]: [i32; 2]) -> Self {
+        let left = i32::from(tile.uv[0]) - tile.display[0];
+        let top = i32::from(tile.uv[1]) - tile.display[1];
+        let [rx, ry] = Pane::FULL.half;
+        let x0 = (left + 160 - rx).max(0) / 2;
+        let y0 = (top + 120 - ry).max(0) / 2;
+        let x1 = (left + 160 + rx + 1).min(317) / 2;
+        let y1 = (top + 120 + ry + 1).min(400) / 2;
+        Self {
+            player: [(x + left).div_euclid(2), (y + top).div_euclid(2)],
+            window: (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0]),
+        }
+    }
+}
+fn overview_pixels(tex: &Pixmap, out: &mut Pixmap, tiles: &[Tile], [x, y]: [i32; 2]) -> Option<()> {
+    if tex.width() < 316
+        || tex.height() < 399
+        || x < 0
+        || y < 0
+        || x + 158 > out.width() as i32
+        || y + 200 > out.height() as i32
+    {
+        return None;
+    }
+    let stride = out.width() as usize;
+    let pitch = tex.width() as usize;
+    let data = out.pixels_mut();
+    for t in tiles {
+        let [u, v, w, h] = t.uv.map(usize::from);
+        for j in (v..v + h).step_by(2) {
+            let row = (y as usize + j / 2) * stride + x as usize;
+            for i in (u..u + w).step_by(2) {
+                let pixel = tex.pixels()[j * pitch + i];
+                if pixel.alpha() != 0 {
+                    data[row + i / 2] = pixel;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 // USA 0x399f5c. Keep subpixel precision until after the pan.
 // A projected marker may disappear while the explored road remains.
 fn tokyo_origin(x: f32, z: f32, pan: [f32; 2]) -> Option<[i32; 2]> {
@@ -340,6 +388,17 @@ impl Terrain {
     pub fn ready(&self, c: &Chart) -> bool {
         c.atlas == self.id && self.texture.is_some()
     }
+    // The overview stays fixed while the guest pans. Use the exact revealed
+    // tiles of the large pane, including partial tiles along the two edges.
+    pub fn city_overview(&self, c: &Chart, out: &mut Pixmap, xy: [i32; 2]) -> Option<Overview> {
+        if c.atlas != 101 || !self.ready(c) {
+            return None;
+        }
+        let tex = self.texture.as_ref()?;
+        let area = Overview::locate(c.tiles.first()?, c.player?);
+        overview_pixels(tex, out, &c.tiles, xy)?;
+        Some(area)
+    }
     pub fn draw(&self, c: &Chart, out: &mut Pixmap, pane: Pane) {
         let Some(tex) = self.texture.as_ref() else {
             return;
@@ -498,6 +557,24 @@ mod tests {
         assert_eq!(tiles[0].display, [104, 102]);
         assert_eq!(tiles[1].uv, [256, 128, 60, 64]);
         assert_eq!(city_tiles(1 << 34, [0, 0])[0].uv, [256, 384, 60, 15]);
+    }
+    #[test]
+    fn city_overview_shows_only_discovered_tiles_and_preserves_position_when_panned() {
+        let mut tex = Pixmap::new(316, 399).unwrap();
+        tex.fill(tiny_skia::Color::WHITE);
+        let mut out = Pixmap::new(158, 200).unwrap();
+        let tiles = city_tiles(0x6000 | (1 << 34), [-88, -26]);
+        overview_pixels(&tex, &mut out, &tiles, [0, 0]).unwrap();
+        assert_eq!(out.pixel(95, 64).unwrap().alpha(), 0);
+        assert_eq!(out.pixel(96, 64).unwrap().alpha(), 255);
+        assert_eq!(out.pixel(157, 199).unwrap().alpha(), 255);
+        let here = Overview::locate(&tiles[0], [160, 120]);
+        assert_eq!(here.player, [124, 73]);
+        assert_eq!(here.window, Some([44, 22, 114, 102]));
+        let moved = city_tiles(1 << 14, [312, -26]);
+        let away = Overview::locate(&moved[0], [560, 120]);
+        assert_eq!(away.player, here.player);
+        assert_eq!(away.window, Some([0, 22, 4, 102]));
     }
     #[test]
     fn browsing_names_only_explored_sections_on_the_viewed_floor() {

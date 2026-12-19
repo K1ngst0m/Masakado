@@ -67,6 +67,17 @@ pub(crate) fn observe_field(
     }
 }
 
+const ARROW: [Box2; 8] = [
+    [-6, -12, 12, 16],
+    [-4, -9, 13, 13],
+    [-4, -6, 16, 12],
+    [-4, -4, 13, 13],
+    [-6, -4, 12, 16],
+    [-9, -4, 13, 13],
+    [-12, -6, 16, 12],
+    [-9, -9, 13, 13],
+];
+
 const MINI_FRAME: Box2 = [
     Pane::MINI.center[0] - 150,
     Pane::MINI.center[1] - 147,
@@ -202,12 +213,19 @@ impl Ui {
         self.rect([1022, 54, 208, 36], 0xffa000, 255);
         self.iv_text([1022, 58, 208, 27], 0, "Mapper", 0.5);
         self.silver_paper([1022, 94, 208, 572]);
+        let city = c.atlas == 101;
+        if city {
+            self.city_locator(c);
+        }
         let zoom = if c.zoomed_out { "Zoom in" } else { "Zoom out" };
         for (i, key) in crate::mapper::BUTTONS
             .into_iter()
             .chain([Pad::B])
             .enumerate()
         {
+            if city && !matches!(i, 2 | 4) {
+                continue;
+            }
             let y = 126 + 109 * i as i32;
             let enabled = c.buttons.get(i).copied().unwrap_or(true);
             let area = [1022, y - 9, 208, 90];
@@ -276,6 +294,53 @@ impl Ui {
             );
         }
     }
+    fn city_locator(&mut self, c: &crate::chart::Chart) {
+        const X: i32 = 1047;
+        const Y: i32 = 110;
+        self.rect([X - 2, Y - 2, 162, 204], 0, 255);
+        self.rect([X, Y, 158, 200], 0x292929, 255);
+        let Some(loc) = self.terrain.city_overview(c, &mut self.canvas, [X, Y]) else {
+            return;
+        };
+        if let Some([x, y, w, h]) = loc.window {
+            let line = 2.min(w).min(h);
+            for [u, v, a, b] in [
+                [x, y, w, line],
+                [x, y + h - line, w, line],
+                [x, y, line, h],
+                [x + w - line, y, line, h],
+            ] {
+                self.rect([X + u, Y + v, a, b], 0xffbd33, 255);
+            }
+        }
+        let [x, y] = loc.player;
+        let dir = crate::chart::facing(c.heading);
+        let index = 1 + dir as u16;
+        let [dx, dy, w, h] = ARROW[dir];
+        if (0..158).contains(&x) && (0..200).contains(&y) {
+            self.art.sprite(
+                &mut self.canvas,
+                "mapnavi",
+                3,
+                index,
+                [X + x + dx, Y + y + dy, w, h],
+                1.,
+            );
+        }
+        self.art.sprite(
+            &mut self.canvas,
+            "mapnavi",
+            3,
+            index,
+            [1056 - w, 465 - h, w * 2, h * 2],
+            1.,
+        );
+        self.iv_name([1086, 454, 135, 22], 0, "You", 0.);
+        self.rect([1043, 496, 25, 17], 0x292929, 255);
+        self.rect([1045, 498, 21, 13], 0xffbd33, 255);
+        self.rect([1047, 500, 17, 9], 0x292929, 255);
+        self.iv_name([1086, 493, 135, 22], 0, "View", 0.);
+    }
     fn plot(&mut self, c: &crate::chart::Chart, pane: Pane) {
         self.terrain.draw(c, &mut self.canvas, pane);
         for &(id, bounds, tint) in &c.markers {
@@ -289,16 +354,6 @@ impl Ui {
         // IV provides eight distinct facing sprites. Anchor the cyan
         // dot to the player's tile, not to the varying sprite center.
         let dir = crate::chart::facing(c.heading);
-        let arrow = [
-            [-6, -12, 12, 16],
-            [-4, -9, 13, 13],
-            [-4, -6, 16, 12],
-            [-4, -4, 13, 13],
-            [-6, -4, 12, 16],
-            [-9, -4, 13, 13],
-            [-12, -6, 16, 12],
-            [-9, -9, 13, 13],
-        ];
         let cone = [
             [-14, -18, 28, 19],
             [0, -18, 18, 18],
@@ -333,7 +388,7 @@ impl Ui {
         let (offset, cone, arrow) = if c.zoomed_out {
             (20, small_cone, small_arrow)
         } else {
-            (0, cone, arrow)
+            (0, cone, ARROW)
         };
         for (base, [x, y, w, h], alpha) in [(3009, cone[dir], 138), (3001, arrow[dir], 255)] {
             if let Some(image) = self.art.map_glyph(offset + base + dir as u16) {
