@@ -24,6 +24,21 @@ impl Formation {
         }
     }
 
+    fn partner_bounds(self, left: u16, width: u32, height: u32) -> Box2 {
+        let [x, y, _, h] = self.bounds(0, 0);
+        let portrait_h = h - 55;
+        let portrait_w = (portrait_h * width as i32 + height as i32 / 2) / height as i32;
+        // The native entrance starts partly off-screen at x296. Remap
+        // that point to the last position that fits inside our party.
+        let travel = 3 * STEP + W - portrait_w;
+        [
+            x + i32::from(left) * travel / 296,
+            y + 55,
+            portrait_w,
+            portrait_h,
+        ]
+    }
+
     pub(super) fn bounds(self, slot: usize, lift: i32) -> Box2 {
         [38 + STEP * slot as i32, self.base - H - lift, W, H]
     }
@@ -279,7 +294,8 @@ impl Ui {
             if actor {
                 frame = Some(area);
             }
-            let subdued = focus.is_some() && !actor && b.target.is_none();
+            let subdued = (focus.is_some() && !actor && b.target.is_none())
+                || (b.mode == 31 && b.actor == 4 && b.partner.is_some());
             self.card_panel(i, area, h, b.order[i], target, subdued);
             match b.target {
                 Some(crate::battle::AllyTarget::Single(_)) => {
@@ -329,6 +345,22 @@ impl Ui {
                         &format!("{:+}", damage.amount),
                     );
                 }
+            }
+        }
+        // Keep the cut-in inside the existing portrait band. Leave all
+        // four vitals, the battlefield and the partner's own HP visible.
+        if let (Some(partner), Some(left)) = (&b.partner, b.partner_x) {
+            let key = partner.portrait();
+            if let Some(pic) = self.art.layer("stbustup", key, 1) {
+                let area = formation.partner_bounds(left, pic.width(), pic.height());
+                self.rect(area, 0xffffff, 255);
+                self.art
+                    .sprite(&mut self.canvas, "stbustup", key, 1, area, 1.);
+                // The sliding face can sit under a different member's name.
+                let [x, y, w, h] = area;
+                self.rect([x, y + h - 22, w, 22], 0, 216);
+                self.iv_name([x + 2, y + h - 21, w - 4, 19], LIME, &partner.name, 0.5);
+                frame = Some(area);
             }
         }
         // Draw after the neighbouring cards so their edges never clip the glow.
@@ -437,6 +469,20 @@ mod tests {
             [64, 32, 0, 64]
         );
     }
+    #[test]
+    fn partner_crosses_only_the_portrait_band() {
+        for bottom in [560, 708] {
+            let group = Formation::new(bottom, true);
+            for left in [296, 266, 241, 201, 120, 40] {
+                let [x, y, w, h] = group.partner_bounds(left, 91, 145);
+                assert!(x >= group.bounds(0, 0)[0] && x + w <= group.bounds(3, 0)[0] + W);
+                assert_eq!(y, group.bounds(0, 0)[1] + 55);
+                assert_eq!(y + h, group.base);
+                assert!((145 * w - 91 * h).abs() <= 72);
+            }
+        }
+    }
+
     #[test]
     fn handoff_and_selection_keep_distinct_slots() {
         for partner in [false, true] {

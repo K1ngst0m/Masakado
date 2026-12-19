@@ -1,15 +1,6 @@
 //! Anchor party, turn badges and effects to slots throughout a turn.
 use super::*;
 use crate::{battle::Battle, targets::Targets};
-fn partner_eye(id: u16) -> u16 {
-    match id {
-        3 => 457,
-        4 => 456,
-        5 => 458,
-        _ => 0,
-    }
-}
-
 const EDGE: i32 = 1230;
 const FOOT: i32 = 708;
 
@@ -233,8 +224,7 @@ impl Ui {
             if let Some(h) = member {
                 self.unit_eye(h, eye);
             } else if let Some(p) = &battle.partner {
-                self.art
-                    .eye_key(&mut self.canvas, partner_eye(p.id), eye, 1.);
+                self.art.eye_key(&mut self.canvas, p.portrait(), eye, 1.);
             }
             self.iv_name(
                 [x + 72, y + 2, 165, 21],
@@ -288,7 +278,7 @@ impl Ui {
         self.battle_cards(b, formation);
         if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
             let acting = b.actor == 4 && (b.mode == 31 || b.auto && b.mode == 32);
-            let eye = partner_eye(p.id);
+            let eye = p.portrait();
             self.rect([38, y, 270, 30], 0, 235);
             let left = if eye != 0
                 && self

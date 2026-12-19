@@ -452,6 +452,16 @@ impl Atlas {
             bust: read(t, "tex/stbustup.ttd").unwrap_or_default(),
             ..Self::default()
         };
+        // The three Samurai use fixed bust groups, independent of the
+        // single shared guest species in the save. Load their card crops once.
+        for group in 456..=458 {
+            if let Some(face) = a.bust_crop(t, group) {
+                a.sprites
+                    .entry("stbustup")
+                    .or_default()
+                    .insert((group, 1), face);
+            }
+        }
         for (bank, groups) in [
             ("commandmenu", &[0, 1, 2][..]),
             ("battlelow", &[0, 1, 2, 3]),
@@ -782,16 +792,19 @@ impl Atlas {
             );
         }
     }
+    fn bust_crop(&self, t: &Title, group: u16) -> Option<Pixmap> {
+        let s = sheet(&self.bust, group)?;
+        let image = image(t, "stbustup", s.name)?;
+        tile(&image, s.entries.get(20..)?)
+    }
     pub fn prepare(&mut self, t: &Title, species: u16) {
         if self.portraits.contains_key(&species) {
             return;
         }
-        let pic = (|| {
-            let group = *self.models.get(&species)?;
-            let s = sheet(&self.bust, group)?;
-            let image = image(t, "stbustup", s.name)?;
-            tile(&image, s.entries.get(20..)?)
-        })();
+        let pic = self
+            .models
+            .get(&species)
+            .and_then(|&group| self.bust_crop(t, group));
         self.portraits.insert(species, pic);
     }
     /// Save previews and party rows use species IDs. Slot 0 is Flynn.

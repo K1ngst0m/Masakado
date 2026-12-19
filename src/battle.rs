@@ -26,6 +26,7 @@ impl AllyTarget {
 pub struct Battle {
     pub members: Vec<(usize, Hero)>,
     pub partner: Option<Partner>,
+    pub partner_x: Option<u16>,
     pub auto: bool,
     pub actor: usize,
     pub mode: u32,
@@ -264,7 +265,32 @@ pub struct Partner {
     pub hp: u16,
     pub max_hp: u16,
 }
+// The partner slides over the lower screen for a manual assist only.
+// Use the battle task's own tick so resuming in the middle of an assist
+// never replays its entrance. Auto skips the cut-in and goes to mode 32.
+fn partner_x(mode: u32, actor: u32, tick: u32) -> Option<u16> {
+    if mode != 31 || actor != 4 {
+        return None;
+    }
+    match tick {
+        7..=11 => Some([296, 266, 241, 221, 206][tick as usize - 7]),
+        12..=41 => Some(201),
+        42 => Some(120),
+        43 => Some(40),
+        _ => None,
+    }
+}
+
 impl Partner {
+    pub fn portrait(&self) -> u16 {
+        match self.id {
+            3 => 457,
+            4 => 456,
+            5 => 458,
+            _ => 0,
+        }
+    }
+
     fn read(m: &Memory) -> Option<Self> {
         let s = ptr(m, 0x43e2ac)?;
         let guest = s + 0x9198;
@@ -547,6 +573,7 @@ impl Battle {
             order,
             members,
             partner: Partner::read(m),
+            partner_x: partner_x(mode, actor, m.plain_read32(q + 4).unwrap_or(0)),
             help: String::new(),
             mode,
             actor: actor as usize,
@@ -684,6 +711,23 @@ impl FeedbackQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partner_slide_uses_the_live_assist_clock_only() {
+        for (tick, expected) in [
+            (6, None),
+            (7, Some(296)),
+            (13, Some(201)),
+            (41, Some(201)),
+            (42, Some(120)),
+            (43, Some(40)),
+            (44, None),
+        ] {
+            assert_eq!(partner_x(31, 4, tick), expected);
+            assert_eq!(partner_x(32, 4, tick), None);
+            assert_eq!(partner_x(31, 0, tick), None);
+        }
+    }
+
     #[test]
     fn healing_items_use_live_vitals_and_curable_conditions() {
         let mut unit = Recipient {
