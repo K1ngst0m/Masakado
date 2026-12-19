@@ -444,14 +444,6 @@ impl Lesson {
         self.stage == 13 && self.phase == 4 && self.answers.is_none()
     }
 }
-fn lesson_icon(m: &Memory, id: u32) -> Option<u16> {
-    if (401..=500).contains(&id) {
-        Some(49)
-    } else {
-        Some(u16::from(crate::battle::skill_flags(m, id)? & 31))
-    }
-}
-
 fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::battle::Entry>> {
     use crate::battle::{skill, Entry};
     if !(1..=8).contains(&count) {
@@ -473,7 +465,7 @@ fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::battle::Entry>>
             Some(Entry {
                 rank: 0,
                 name,
-                icon: lesson_icon(m, id),
+                icon: crate::battle::skill_icon(m, id),
                 detail: format!("{cost} MP"),
                 id: Some(id),
             })
@@ -571,7 +563,7 @@ pub fn lesson(m: &Memory) -> Option<View> {
                 break;
             }
             if !offered.iter().any(|e| e.id == Some(next)) {
-                future.push(lesson_icon(m, next));
+                future.push(crate::battle::skill_icon(m, next));
             }
         }
         (offered, Vec::new(), m.plain_read32(h + 0x4f4)? as usize, 0)

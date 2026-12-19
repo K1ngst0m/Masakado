@@ -1,7 +1,7 @@
 //! IV character sheets. The main grid can stay allocated while another
 //! controller owns the right hand pane and its own selection.
 use crate::{
-    battle::{skill, skill_flags, skill_help, Entry},
+    battle::{skill, skill_help, skill_icon, Entry},
     game::{ptr, read_actions, string, Action, View},
     pages::{byte, half, party, unit, Hero},
     shop::Item,
@@ -45,13 +45,6 @@ pub enum Content {
         lines: Vec<String>,
         total: usize,
     },
-}
-
-fn skill_icon(m: &Memory, id: u32) -> Option<u16> {
-    if (401..=500).contains(&id) {
-        return Some(49);
-    }
-    Some(u16::from(skill_flags(m, id)? & 31))
 }
 
 fn profile(m: &Memory, id: u16, first: usize) -> Option<(Vec<String>, usize)> {

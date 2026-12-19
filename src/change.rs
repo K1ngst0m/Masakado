@@ -1,7 +1,7 @@
 //! A demon can propose changing one of its current skills at level up.
 //! The cursor can inspect any old skill. It never changes the proposed slot.
 use crate::{
-    battle::{skill, skill_flags, skill_help, Entry},
+    battle::{skill, skill_help, skill_icon, Entry},
     game::{choices, ptr, read_actions, Action, View},
     pages::{byte, half},
 };
@@ -75,11 +75,7 @@ impl SkillChange {
                 name,
                 detail: format!("{mp} MP"),
                 id: Some(id),
-                icon: if id > 400 {
-                    Some(13)
-                } else {
-                    skill_flags(m, id).map(|x| u16::from(x & 31))
-                },
+                icon: skill_icon(m, id),
             })
         };
         let old = (0..n)

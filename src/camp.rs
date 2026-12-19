@@ -233,6 +233,28 @@ impl Camp {
 mod tests {
     use super::*;
     #[test]
+    fn field_cures_follow_stock_and_current_conditions() {
+        let mut group = Patients::default();
+        assert!(!group.accepts(true, false, 0));
+        assert!(!group.accepts(true, false, 1));
+        assert!(group.accepts(false, false, 0)); // Estoma Sword
+        group.conditions = 0x200;
+        assert!(group.accepts(false, false, 21)); // Sick alone, Posumudi
+        assert!(group.accepts(false, false, 9));
+        assert!(group.accepts(true, false, 12)); // Salvation with full HP
+        group.conditions = 0x20;
+        assert!(!group.accepts(false, false, 9));
+        assert!(group.accepts(false, false, 21));
+        group.conditions = 0;
+        group.spent = true;
+        assert!(!group.accepts(false, false, 21));
+        assert!(group.accepts(true, true, 0));
+        group.fallen = true;
+        assert!(group.accepts(true, false, 1));
+        assert!(!group.accepts(true, false, 0));
+    }
+
+    #[test]
     fn equip_slots_and_return_to_camp() {
         assert_eq!(commands(3, 3, 5).unwrap().1[1], "Head");
         assert_eq!(commands(5, 3, 5).unwrap().0, "Equip");
@@ -406,6 +428,7 @@ pub(crate) fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inventory {
+    pub dimmed: u16,
     pub list: Vec<crate::battle::Entry>,
     pub row: usize,
     pub start: usize,
@@ -441,6 +464,8 @@ impl Inventory {
         let (base, count) = crate::pages::table(m, 8, section, stride)?;
         let mut list = Vec::new();
         let mut help = String::new();
+        let mut dimmed = 0;
+        let patients = (kind == 10).then(|| Patients::read(m, s)).flatten();
         for i in 0..visible {
             let id = u32::from(half(m, c + order + 2 * (start + i))?);
             let j = id.checked_sub(first)?;
@@ -455,6 +480,21 @@ impl Inventory {
             };
             if u32::from(half(m, at + check)?) != id {
                 return None;
+            }
+            if let Some(patients) = &patients {
+                // ItemTable +109 bit 0 allows field use. Grimoire, AP
+                // and incense effects are independent of missing HP/MP.
+                let flags = byte(m, at + 109)?;
+                if flags & 1 == 0
+                    || flags & 2 != 0
+                        && !patients.accepts(
+                            half(m, at + 100)? != 0 || byte(m, at + 104)? != 0,
+                            half(m, at + 102)? != 0 || byte(m, at + 105)? != 0,
+                            byte(m, at + 106)? & 0x7f,
+                        )
+                {
+                    dimmed |= 1 << i;
+                }
             }
             let name = string(m, at, 32)?;
             let owned = half(m, s + qty + 2 * j)?;
@@ -494,6 +534,7 @@ impl Inventory {
             _ => vec![],
         };
         Some(Self {
+            dimmed,
             list,
             row: row as usize,
             start: start as usize,
@@ -526,19 +567,27 @@ pub struct FieldSkill {
     pub caster: Hero,
     pub entry: crate::battle::Entry,
     pub cost: u32,
+    field: Option<(bool, u8)>,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Patients {
     injured: bool,
     fallen: bool,
-    poisoned: bool,
+    spent: bool,
+    conditions: u16,
 }
 impl Patients {
     fn read(m: &Memory, s: u32) -> Option<Self> {
         let mut v = Self::default();
         for i in 0..=24 {
-            let (hp, max, state) = if i == 0 {
-                (half(m, s + 0xba)?, half(m, s + 0xac)?, half(m, s + 0x102)?)
+            let (hp, max, mp, limit, state) = if i == 0 {
+                (
+                    half(m, s + 0xba)?,
+                    half(m, s + 0xac)?,
+                    half(m, s + 0xbc)?,
+                    half(m, s + 0xae)?,
+                    half(m, s + 0x102)?,
+                )
             } else {
                 let id = byte(m, s + 0x917b + i)?;
                 if id >= 24 {
@@ -548,30 +597,45 @@ impl Patients {
                 (
                     half(m, d + 0x146)?,
                     half(m, d + 0x12a)?,
+                    half(m, d + 0x148)?,
+                    half(m, d + 0x12c)?,
                     half(m, d + 0x160)?,
                 )
             };
             if max == 0 || hp > max {
                 continue;
             }
-            v.injured |= hp > 0 && hp < max;
-            v.fallen |= hp == 0;
-            v.poisoned |= state & 0x20 != 0;
+            if hp == 0 || state & 2 != 0 {
+                v.fallen = true;
+            } else {
+                v.injured |= hp < max;
+                v.spent |= mp < limit;
+                v.conditions |= state;
+            }
         }
         Some(v)
     }
-    // Styling only. Confirm always goes to the guest, including on grey rows.
-    pub fn dim(&self, skill: &FieldSkill) -> bool {
-        if skill.caster.hp == 0 || u32::from(skill.caster.mp) < skill.cost {
+
+    fn accepts(&self, hp: bool, mp: bool, effect: u8) -> bool {
+        if effect == 1 {
+            return self.fallen;
+        }
+        if hp && self.injured || mp && self.spent {
             return true;
         }
-        match skill.entry.id.unwrap_or_default() {
-            81..=86 => !self.injured,
-            90 => !self.poisoned,
-            93 | 94 => !self.fallen,
-            1..=80 | 170 | 181 | 401..=500 => true,
-            _ => false,
+        if effect == 0 {
+            return !hp && !mp;
         }
+        crate::battle::cure_mask(effect).is_none_or(|mask| self.conditions & mask != 0)
+    }
+
+    // Styling only. The guest can inspect grey rows and owns confirmation.
+    pub fn dim(&self, skill: &FieldSkill) -> bool {
+        skill.caster.hp == 0
+            || u32::from(skill.caster.mp) < skill.cost
+            || skill
+                .field
+                .is_none_or(|(hp, effect)| !self.accepts(hp, false, effect))
     }
 }
 fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
@@ -586,7 +650,14 @@ fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
         i @ 0..24 => unit(m, s, i as u8)?,
         _ => return None,
     };
+    // SkillData bit 9 distinguishes field skills from combat-only
+    // moves, including those with identical icons and target types.
+    let field = crate::battle::active_skill_record(m, id).and_then(|at| {
+        (m.plain_read32(at + 40)? & 0x200 != 0)
+            .then_some((half(m, at + 54)? != 0, byte(m, at + 56)?))
+    });
     Some(FieldSkill {
+        field,
         cost,
         entry: crate::battle::Entry {
             rank: if owner.species == 0 {
@@ -595,11 +666,7 @@ fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
                 0
             },
             name,
-            icon: if id >= 401 {
-                Some(49)
-            } else {
-                crate::battle::skill_flags(m, id).map(|f| (f & 31) as u16)
-            },
+            icon: crate::battle::skill_icon(m, id),
             detail: format!("{cost} MP"),
             id: Some(id),
         },

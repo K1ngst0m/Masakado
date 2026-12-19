@@ -237,18 +237,7 @@ impl Ui {
                 } else {
                     [158, y, 964, step - 1]
                 };
-                self.destination(b, "", i, active, false);
-                let color = if active { LIME } else { INK };
-                if active {
-                    self.rect([144, y + step + 1, 978, 3], 0xd63512, 255);
-                }
-                if let Some(icon) = e.icon {
-                    self.art
-                        .sprite(&mut self.canvas, "icon", 1, icon, [192, y + 6, 32, 32], 1.);
-                }
-                self.align([231, y, 689, step], color, 32., &e.name, 0.);
-                self.rect([944, y + 3, 151, step - 6], 0x121115, 221);
-                self.align([947, y, 140, step], PAPER, 30., &e.detail, 1.);
+                self.move_ink(e, b, active, v.dimmed & (1 << i) != 0);
                 if v.sort.is_none() && !v.keys.is_empty() {
                     self.hits.push((b, Intent::Move(v.start + i)));
                 }

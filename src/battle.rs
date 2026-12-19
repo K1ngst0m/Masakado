@@ -294,6 +294,19 @@ fn can_restore(unit: Recipient, hp: bool, mp: bool, mask: u16) -> bool {
     status && ((!hp && !mp) || (hp && unit.hurt && unit.condition & 2 == 0) || (mp && unit.spent))
 }
 
+// USA 0x23dd94. Cures in ItemTable and SkillData encode the same
+// condition, including composite cures. Revival has separate eligibility.
+pub(crate) fn cure_mask(effect: u8) -> Option<u16> {
+    Some(match effect {
+        0 => 0,
+        9 => 0x200,
+        12 => 0x3e0,
+        18 => 0x1c0,
+        21 => 0x220,
+        _ => return None,
+    })
+}
+
 fn usable(m: &Memory, record: u32, party: &[Option<Recipient>; 4]) -> Option<bool> {
     // Skills, revivals and other special effects have separate predicates.
     if half(m, record + 0x62)? != 0 {
@@ -301,13 +314,7 @@ fn usable(m: &Memory, record: u32, party: &[Option<Recipient>; 4]) -> Option<boo
     }
     let hp = half(m, record + 0x64)? != 0 || byte(m, record + 0x68)? != 0;
     let mp = half(m, record + 0x66)? != 0 || byte(m, record + 0x69)? != 0;
-    let mask = match byte(m, record + 0x6a)? & 0x7f {
-        0 => 0,
-        12 => 0x3e0,
-        18 => 0x1c0,
-        21 => 0x220,
-        _ => return None,
-    };
+    let mask = cure_mask(byte(m, record + 0x6a)? & 0x7f)?;
     Some(
         party
             .iter()
@@ -735,12 +742,25 @@ fn attack_message(hits: &str, element: &str, target: &str, add: &str) -> Option<
     ))
 }
 
-fn skill_info(m: &Memory, id: u32) -> Option<u32> {
+pub(crate) fn active_skill_record(m: &Memory, id: u32) -> Option<u32> {
     let (base, count) = table(m, 4, 0, 104)?;
     if !(1..=count).contains(&id) {
         return None;
     }
-    m.plain_read32(base + (id - 1) * 104 + 40)
+    Some(base + (id - 1) * 104)
+}
+
+fn skill_info(m: &Memory, id: u32) -> Option<u32> {
+    m.plain_read32(active_skill_record(m, id)? + 40)
+}
+
+// The second SkillData section holds passive traits, all shown with
+// the same ring in status, skill changes, fusion and lessons.
+pub(crate) fn skill_icon(m: &Memory, id: u32) -> Option<u16> {
+    match id {
+        401..=500 => Some(49),
+        _ => Some(u16::from(skill_flags(m, id)? & 31)),
+    }
 }
 
 pub(crate) fn skill_flags(m: &Memory, id: u32) -> Option<u8> {

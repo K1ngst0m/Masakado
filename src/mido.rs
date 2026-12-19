@@ -1,6 +1,6 @@
 //! Cathedral of Shadows menu, fusion search and inheritance.
 use crate::{
-    battle::{skill, skill_flags, skill_help, Entry},
+    battle::{skill, skill_help, skill_icon, Entry},
     game::{ptr, read_actions, string, Action, View},
     pages::{byte, half, table, unit},
     unite::{Fusion, Recipe},
@@ -241,13 +241,6 @@ fn pair_help(m: &Memory) -> [String; 2] {
     [affinity, attack]
 }
 
-fn fusion_icon(m: &Memory, id: u32) -> Option<u16> {
-    match id {
-        401..=500 => Some(49),
-        _ => Some(u16::from(skill_flags(m, id)? & 31)),
-    }
-}
-
 // 0x29d100 computes quotes while drawing unselected rows, without publishing
 // them in the recipe array. Read only the registered parents visible here.
 // The active row always uses the controller's quote instead.
@@ -475,7 +468,7 @@ impl Page {
             Some(Entry {
                 rank: 0,
                 name,
-                icon: fusion_icon(m, id),
+                icon: skill_icon(m, id),
                 detail: format!("{cost} MP"),
                 id: Some(id),
             })
@@ -680,7 +673,7 @@ impl Page {
                     if level == 0 || id == 0 {
                         break;
                     }
-                    if let Some(icon) = fusion_icon(m, id.into()) {
+                    if let Some(icon) = skill_icon(m, id.into()) {
                         v.upcoming.push(icon);
                     }
                 }
