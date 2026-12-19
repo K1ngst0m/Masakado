@@ -252,8 +252,6 @@ impl Controls {
         };
         let key = if let Intent::Key(key) = intent {
             key
-        } else if intent == Intent::Name(93) {
-            Pad::Y
         } else if from == to {
             Pad::A
         } else {

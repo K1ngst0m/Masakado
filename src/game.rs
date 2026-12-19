@@ -153,7 +153,7 @@ fn name(m: &Memory) -> Option<View> {
     }
     let col = m.plain_read32(p + 0x20)? as usize;
     let y = m.plain_read32(p + 0x24)? as usize;
-    if col >= 15 || y > 6 {
+    if (y < 6 && col >= 15) || y > 6 {
         return None;
     }
     let mut keys = Vec::new();
@@ -178,7 +178,7 @@ fn name(m: &Memory) -> Option<View> {
         };
         keys.push(key);
     }
-    keys.extend(["Space", "Back", "Next", "End"].map(str::to_owned));
+    keys.extend(["Space", "Back", "Next"].map(str::to_owned));
     let row = if y == 6 {
         90 + m.plain_read32(p + 0x63c)?.min(2) as usize
     } else {

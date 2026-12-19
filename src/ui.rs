@@ -6,6 +6,7 @@ mod change;
 mod combat;
 mod destinations;
 mod entrance;
+mod entry;
 mod fill;
 mod hints;
 mod ink;
@@ -762,25 +763,7 @@ impl Ui {
             View::Hidden => (),
             View::Field(c, a) => self.chart(c, a),
             View::Actions(a) => self.actions(a),
-            View::Engage(phase) => {
-                let active = *phase == 1;
-                let b = [452, 389, 376, 94];
-                let label = match phase {
-                    1 => "Engage",
-                    2 | 3 | 4 => "Engaging...",
-                    _ => "Engaged",
-                };
-                self.rect([448, 385, 384, 102], INK, 245);
-                self.rect([448, 383, 384, 2], GOLD, 255);
-                if active {
-                    self.rect([470, 414, 86, 44], LIME, 255);
-                    self.text([470, 414, 86, 44], INK, 31., self.key(Pad::A));
-                    self.text([556, 389, 250, 94], PAPER, 48., label);
-                    self.hits.push((b, Intent::Engage));
-                } else {
-                    self.text(b, LIME, 44., label);
-                }
-            }
+            View::Engage(phase) => self.engage(*phase),
             View::Choice {
                 battle,
                 held,
@@ -805,61 +788,7 @@ impl Ui {
             View::Name { phase: 4, .. } => {
                 self.actions(&[Action(Pad::B, "Cancel"), Action(Pad::A, "OK")])
             }
-            View::Name { keys, row, phase } => {
-                self.rect([0, 346, 1280, 374], INK, 255);
-                self.rect([0, 346, 1280, 2], GOLD, 255);
-                self.align([119, 352, 350, 48], GOLD, 32., "Enter a name.", 0.);
-                if *phase == 2 {
-                    self.actions_at(
-                        &[
-                            Action(Pad::R, "Hide text"),
-                            Action(Pad::B, "Delete"),
-                            Action(Pad::Y, "End"),
-                            Action(Pad::A, "OK"),
-                        ],
-                        1162,
-                        352,
-                    );
-                }
-                for (i, label) in keys.iter().enumerate() {
-                    let j = i as i32;
-                    let b = if i < 90 {
-                        [
-                            119 + j % 15 * 68 + (j % 15) / 5 * 13,
-                            403 + j / 15 * 41,
-                            65,
-                            38,
-                        ]
-                    } else {
-                        [234 + (j - 90) * 204, 657, 198, 51]
-                    };
-                    let can = *phase == 2 && !label.is_empty();
-                    let active = *row == i && can;
-                    if i >= 90 {
-                        self.plate(b, active);
-                        self.text(b, if active { LIME } else { PAPER }, 31., label);
-                    } else {
-                        self.rect(
-                            b,
-                            if active {
-                                LIME
-                            } else if can {
-                                0xe2e6df
-                            } else {
-                                0x344148
-                            },
-                            255,
-                        );
-                        if active {
-                            self.rect([b[0] + 2, b[1] + 2, b[2] - 4, b[3] - 4], INK, 255);
-                        }
-                        self.text(b, if active { LIME } else { INK }, 31., label);
-                    }
-                    if can {
-                        self.hits.push((b, Intent::Name(i)));
-                    }
-                }
-            }
+            View::Name { keys, row, .. } => self.name_entry(keys, *row),
         }
     }
     pub fn capture(
