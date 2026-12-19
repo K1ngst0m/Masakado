@@ -148,11 +148,46 @@ pub struct Shop {
     pub start: usize,
     pub count: usize,
     pub row: usize,
-    pub qty: Option<u32>,
+    pub quote: Option<Quote>,
     pub menu: Option<Menu>,
     pub keys: Vec<Action>,
     pub help: [String; 2],
     pub tag: &'static str,
+}
+
+/// The live limit includes both free inventory space and affordability.
+/// The guest retains these words after posting the debit and during Equip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quote {
+    pub amount: u32,
+    pub limit: u32,
+    pub projected: u32,
+}
+
+impl Quote {
+    fn read(
+        phase: u32,
+        amount: u32,
+        limit: u32,
+        price: u32,
+        money: u32,
+        sale: bool,
+    ) -> Option<Self> {
+        if !matches!(phase, 1 | 2 | 4..=6) || amount > limit {
+            return None;
+        }
+        let total = amount.checked_mul(price)?;
+        let projected = if sale {
+            money.checked_add(total)?
+        } else {
+            money.checked_sub(total)?
+        };
+        Some(Self {
+            amount,
+            limit,
+            projected,
+        })
+    }
 }
 
 impl Shop {
@@ -392,6 +427,14 @@ impl Shop {
                     return Some(page);
                 }
                 if matches!(mode, 9..=11) {
+                    page.quote = Quote::read(
+                        phase,
+                        m.plain_read32(q + 0x868)?,
+                        m.plain_read32(q + 0x86c)?,
+                        page.items.get(page.row)?.price,
+                        page.money,
+                        page.sale,
+                    );
                     match phase {
                         1 | 2 => {
                             page.tag = if phase == 2 {
@@ -399,7 +442,9 @@ impl Shop {
                             } else {
                                 "shop_open"
                             };
-                            page.qty = Some(m.plain_read32(q + 0x868)?);
+                            if phase == 1 {
+                                page.keys.clear();
+                            }
                         }
                         6 | 10 => {
                             let caption = if phase == 10 {
@@ -442,6 +487,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quote_expires_before_debit_or_equip_can_apply_the_price_twice() {
+        for phase in 0..=10 {
+            let q = Quote::read(phase, 2, 8, 300, 2601, false);
+            assert_eq!(
+                q.map(|v| v.projected),
+                matches!(phase, 1 | 2 | 4..=6).then_some(2001)
+            );
+        }
+        assert_eq!(
+            Quote::read(2, 0, 2, 800, 2001, false).unwrap().projected,
+            2001
+        );
+        assert_eq!(
+            Quote::read(6, 1, 15, 5, 2601, true).unwrap().projected,
+            2606
+        );
+        assert!(Quote::read(2, 3, 2, 800, 2001, false).is_none());
+        assert!(Quote::read(2, 2, 2, u32::MAX, 1, false).is_none());
+        assert!(Quote::read(2, 1, 1, 300, 299, false).is_none());
+    }
+
+    #[test]
     fn ledger_hits_follow_the_raised_row_and_stepper() {
         use crate::{controls::Intent, ui::Ui};
         use zakuro_core::services::hid::PadState as Pad;
@@ -476,22 +543,27 @@ mod tests {
         assert_eq!(at(&ui, 722., 370.), None);
         assert_eq!(at(&ui, 1222., 400.), Some(Intent::Move(10)));
         assert_eq!(at(&ui, 1236., 400.), None);
-        page.tag = "shop_quantity";
-        page.qty = Some(0);
+        page.tag = "shop_open";
+        page.quote = Quote::read(1, 1, 15, 5, 2601, true);
         ui.update(&View::Shop(page.clone()), 2, None);
+        assert_eq!(at(&ui, 968., 244.), None);
+        assert_eq!(at(&ui, 1200., 244.), None);
+        page.tag = "shop_quantity";
+        page.quote = Quote::read(2, 0, 15, 5, 2601, true);
+        ui.update(&View::Shop(page.clone()), 3, None);
         assert_eq!(at(&ui, 722., 400.), None);
         assert_eq!(at(&ui, 968., 244.), Some(Intent::Key(Pad::DOWN)));
         assert_eq!(at(&ui, 1200., 244.), Some(Intent::Key(Pad::UP)));
         page.tag = "shop_message";
-        page.qty = None;
-        ui.update(&View::Shop(page.clone()), 3, None);
+        page.quote = None;
+        ui.update(&View::Shop(page.clone()), 4, None);
         assert_eq!(at(&ui, 968., 244.), None);
         assert_eq!(at(&ui, 1200., 244.), None);
 
         page.tag = "equipment";
         page.equipment = true;
         page.equipped = page.items.first().cloned();
-        ui.update(&View::Shop(page.clone()), 4, None);
+        ui.update(&View::Shop(page.clone()), 5, None);
         assert_eq!(at(&ui, 21., 318.), None);
         assert_eq!(at(&ui, 21., 336.), Some(Intent::Move(1)));
         assert_eq!(at(&ui, 11., 575.), None);
@@ -501,19 +573,19 @@ mod tests {
         page.equipment = false;
         page.fitting = true;
         page.tag = "shop_quantity";
-        page.qty = Some(1);
-        ui.update(&View::Shop(page.clone()), 5, None);
+        page.quote = Quote::read(2, 1, 2, 800, 2001, false);
+        ui.update(&View::Shop(page.clone()), 6, None);
         assert_eq!(at(&ui, 230., 311.), None);
         assert_eq!(at(&ui, 230., 350.), Some(Intent::Key(Pad::DOWN)));
         assert_eq!(at(&ui, 490., 350.), Some(Intent::Key(Pad::UP)));
         page.tag = "shop_buy";
-        page.qty = None;
+        // The quote survives, but the old stepper is no longer interactive.
         page.menu = Some(Menu {
             caption: "Purchase",
             rows: vec!["Yes".into(), "No".into()],
             row: 0,
         });
-        ui.update(&View::Shop(page), 6, None);
+        ui.update(&View::Shop(page), 7, None);
         assert_eq!(at(&ui, 230., 350.), None);
         assert_eq!(at(&ui, 230., 400.), Some(Intent::Move(0)));
         assert_eq!(at(&ui, 230., 450.), Some(Intent::Move(1)));
@@ -533,10 +605,10 @@ mod tests {
         assert_eq!(page.movement(1), Some((10, 1)));
         assert_eq!(page.movement(11), None);
         page.tag = "shop_quantity";
-        page.qty = Some(0);
+        page.quote = Quote::read(2, 0, 15, 5, 2601, true);
         assert_eq!(page.movement(2), None);
         page.tag = "shop_sell";
-        page.qty = None;
+        page.quote = None;
         page.menu = Some(Menu {
             caption: "Sell",
             rows: vec!["Yes".into(), "No".into()],

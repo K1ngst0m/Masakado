@@ -1,10 +1,15 @@
 use super::*;
 
 impl Ui {
-    fn shop_quantity(&mut self, x: i32, y: i32, qty: u32, editable: bool) {
+    fn shop_quantity(&mut self, x: i32, y: i32, quote: crate::shop::Quote, editable: bool) {
         self.rect([x, y, 520, 59], INK, 249);
-        self.align([x + 6, y, 187, 59], PAPER, 29., "Quantity", 0.);
-        self.iv_number([x + 305, y + 11, 107, 36], PAPER, &qty.to_string(), 0.5);
+        self.iv_text([x + 12, y + 15, 176, 30], PAPER, "Quantity", 0.);
+        self.iv_number(
+            [x + 305, y + 11, 107, 36],
+            PAPER,
+            &format!("{}/{}", quote.amount, quote.limit),
+            0.5,
+        );
         if editable {
             for (dx, icon, key) in [(202, "−", Pad::DOWN), (425, "+", Pad::UP)] {
                 let b = [x + dx, y + 4, 85, 51];
@@ -208,7 +213,7 @@ impl Ui {
             return;
         }
         let message = v.message();
-        let edit = v.qty.is_some() || message;
+        let edit = v.quote.is_some() || message || v.tag == "shop_quantity";
         let sort = matches!(v.tag, "shop_sort" | "equipment_sort");
         let appraisal = v.tag == "shop_appraise";
         let armor = v.equipment && v.items.first().is_some_and(|i| i.armor.is_some());
@@ -236,14 +241,40 @@ impl Ui {
         let right = x + width;
         let summary = v.equipped.as_ref().filter(|_| !edit);
         self.rect([x, y, 520, 28], 0, 255);
-        self.iv_name([x + 3, y + 3, 490, 22], 0xffa400, v.title, 0.5);
-        if v.count > v.items.len() {
+        if let Some(q) = v.quote {
+            if message {
+                self.iv_name([x + 6, y + 3, 118, 22], 0xffa400, "Quantity", 0.);
+                self.iv_number(
+                    [x + 126, y + 2, 92, 24],
+                    PAPER,
+                    &format!("{}/{}", q.amount, q.limit),
+                    0.5,
+                );
+            } else {
+                self.iv_name([x + 6, y + 3, 210, 22], 0xffa400, v.title, 0.);
+            }
+            let label = if v.sale {
+                "After sale"
+            } else {
+                "After purchase"
+            };
+            self.iv_name([x + 218, y + 3, 170, 22], 0xffa400, label, 1.);
             self.iv_number(
-                [x + 385, y + 2, 130, 24],
-                0xffffff,
-                &format!("{}/{}", v.start + v.row + 1, v.count),
+                [x + 394, y + 2, 118, 24],
+                PAPER,
+                &q.projected.to_string(),
                 1.,
             );
+        } else {
+            self.iv_name([x + 3, y + 3, 490, 22], 0xffa400, v.title, 0.5);
+            if v.count > v.items.len() {
+                self.iv_number(
+                    [x + 385, y + 2, 130, 24],
+                    0xffffff,
+                    &format!("{}/{}", v.start + v.row + 1, v.count),
+                    1.,
+                );
+            }
         }
         y += 28;
         if let Some(item) = summary {
@@ -310,8 +341,8 @@ impl Ui {
             y += h;
         }
         y = base + height;
-        if let Some(qty) = v.qty {
-            self.shop_quantity(x, y + 4, qty, v.tag == "shop_quantity");
+        if let Some(quote) = v.quote.filter(|_| !message) {
+            self.shop_quantity(x, y + 4, quote, v.tag == "shop_quantity");
             y += 68;
         }
         if let Some(menu) = &v.menu {
@@ -335,7 +366,7 @@ impl Ui {
             } else {
                 (help + 64).min(491)
             };
-            if v.tag == "shop_quantity" && v.qty.is_some_and(|n| n > 0) {
+            if v.tag == "shop_quantity" && v.quote.is_some_and(|q| q.amount > 0) {
                 let mut keys = v.keys.clone();
                 if let Some(action) = keys.iter_mut().find(|a| a.0 == Pad::A && a.1 == "OK") {
                     action.1 = if v.sale { "Sell" } else { "Buy" };
