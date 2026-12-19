@@ -6,6 +6,7 @@ use tiny_skia::{Color, Pixmap};
 pub struct Feedback {
     pub amount: i32,
     pub alpha: u8,
+    mp: bool,
 }
 
 fn byte_alpha(bits: u32) -> Option<u8> {
@@ -123,9 +124,10 @@ impl Feedback {
             let Some(slot) = card_slot(x, y) else {
                 continue;
             };
-            let sign = match (read(e + 4), read(e + 0x90)) {
-                (Some(1000), Some(1002)) => -1,
-                (Some(1001), Some(1004)) => 1,
+            let (sign, mp) = match (read(e + 4), read(e + 0x90)) {
+                (Some(1000), Some(1002)) => (-1, false),
+                (Some(1001), Some(1004)) => (1, false),
+                (Some(1057), Some(1005)) => (1, true),
                 _ => continue,
             };
             let Some(n @ 1..=99999) = read(e + 0x13c) else {
@@ -134,6 +136,7 @@ impl Feedback {
             let f = &mut party[slot];
             if alpha >= f.alpha {
                 f.amount = sign * n as i32;
+                f.mp = mp;
                 f.alpha = alpha;
             }
         }
@@ -157,7 +160,8 @@ impl Feedback {
             if digits.len() > 5 {
                 return false;
             }
-            let start = (96 - 12 * digits.len() as i32 - 22) / 2;
+            let suffix = if self.mp { 23 } else { 22 };
+            let start = (96 - 12 * digits.len() as i32 - suffix) / 2;
             for (i, d) in digits.bytes().enumerate() {
                 if !art.sprite(
                     buf,
@@ -174,21 +178,33 @@ impl Feedback {
                 buf,
                 "battlelow",
                 1,
-                if gain { 4 } else { 2 },
-                [start + digits.len() as i32 * 12, 11, 22, 13],
+                if self.mp {
+                    5
+                } else if gain {
+                    4
+                } else {
+                    2
+                },
+                [start + digits.len() as i32 * 12, 11, suffix, 13],
                 1.,
             ) || !art.sprite(
                 buf,
                 "battlelow",
                 1,
-                u16::from(gain),
+                if self.mp { 57 } else { u16::from(gain) },
                 [22, 24, if gain { 53 } else { 51 }, 13],
                 1.,
             ) {
                 return false;
             }
             (
-                if gain { [255, 244, 90] } else { [255, 48, 48] },
+                if self.mp {
+                    [115, 223, 33]
+                } else if gain {
+                    [255, 244, 90]
+                } else {
+                    [255, 48, 48]
+                },
                 self.alpha,
             )
         } else {
@@ -257,6 +273,32 @@ mod tests {
         }
     }
     #[test]
+    fn chakra_drop_retains_guest_amount_and_mp_suffix() {
+        let pool = Feedback::read(4, |p| {
+            Some(match p.checked_sub(4 + 0x8208)? {
+                0 => 21,
+                4 => 1057,
+                0x90 => 1005,
+                0x124 => 1,
+                0x20 => 1f32.to_bits(),
+                0x118 => 119f32.to_bits(),
+                0x11c => 111f32.to_bits(),
+                0x13c => 16,
+                _ => return None,
+            })
+        });
+        assert_eq!(
+            pool[1],
+            Feedback {
+                amount: 16,
+                alpha: 255,
+                mp: true
+            }
+        );
+        assert_eq!(pool[0], Feedback::default());
+    }
+
+    #[test]
     fn displayed_amount_does_not_clamp_to_remaining_health() {
         let pool = |screen, alpha: f32, gain| {
             Feedback::read(4, |p| {
@@ -289,7 +331,8 @@ mod tests {
             pool(1, 0.5, true)[1],
             Feedback {
                 amount: 50,
-                alpha: 128
+                alpha: 128,
+                mp: false,
             }
         );
         assert_eq!(pool(1, 1., false)[1].amount, -50);
