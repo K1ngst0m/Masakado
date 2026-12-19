@@ -132,7 +132,17 @@ impl Terminal {
             return None;
         }
         const BASE: u32 = 0x432cf8;
-        let origin = string(m, BASE + 36 * index + 6, 26)?;
+        // The first terminal (key 61) uses the saved name on both
+        // ends of the trip. The independent help line still says Mikado.
+        let station = |record: u32, custom: bool| {
+            let name = if custom {
+                string(m, ptr(m, 0x43e2ac)? + 0x1f8e8, 24)?
+            } else {
+                string(m, record + 6, 26)?
+            };
+            (!name.is_empty()).then_some(name)
+        };
+        let origin = station(BASE + 36 * index, index == 0)?;
         let mut rows = Vec::with_capacity(window.len());
         for i in window {
             let key = byte(m, g + 0x758 + i as u32)?;
@@ -141,17 +151,7 @@ impl Terminal {
             if offset >= 20 * 36 || offset % 36 != 0 {
                 return None;
             }
-            // Key 61 has a player-supplied label. The help text still
-            // refers to Mikado, even after the terminal is renamed.
-            let label = if key == 61 {
-                string(m, ptr(m, 0x43e2ac)? + 0x1f8e8, 24)?
-            } else {
-                string(m, record + 6, 26)?
-            };
-            if label.is_empty() {
-                return None;
-            }
-            rows.push(label);
+            rows.push(station(record, key == 61)?);
         }
         let root = ptr(m, 0x43da2c)?;
         let View::Actions(keys) = crate::game::read_actions(m, true)? else {
