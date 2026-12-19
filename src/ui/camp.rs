@@ -4,6 +4,7 @@ use crate::{camp::Camp, stock::Cell};
 pub(super) struct Panel {
     pub(super) backdrop: Pixmap,
     full: Option<Pixmap>,
+    keyboard: Option<Pixmap>,
 }
 
 impl Panel {
@@ -28,6 +29,7 @@ impl Panel {
             .unwrap();
         Self {
             backdrop,
+            keyboard: None,
             full: ((x | y) != 0).then_some(bg),
         }
     }
@@ -39,12 +41,17 @@ impl Ui {
                 return bg;
             }
         }
+        if matches!(self.previous, View::Name { phase: 2, .. }) {
+            if let Some(layer) = &self.panel.keyboard {
+                return layer;
+            }
+        }
         &self.canvas
     }
     pub fn update(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
         let revision = self.revision;
         self.paint(view, frame, pad);
-        if revision == self.revision || !matches!(view, View::Camp(_) | View::Inventory(_)) {
+        if revision == self.revision {
             return;
         }
         let Some(full) = &mut self.panel.full else {
@@ -52,6 +59,24 @@ impl Ui {
         };
         let (w, h) = (full.width(), full.height());
         let (x, y) = ((w - 1280) / 2, (h - 720) / 2);
+        let full = match view {
+            View::Camp(_) | View::Inventory(_) => full,
+            // Hide the original white prompt beneath the keyboard, including
+            // the margin outside the common 16:9 control area.
+            View::Name { phase: 2, .. } => self.panel.keyboard.get_or_insert_with(|| {
+                let mut layer = Pixmap::new(w, h).unwrap();
+                let mut paint = Paint::default();
+                paint.set_color_rgba8(10, 16, 20, 255);
+                layer.fill_rect(
+                    Rect::from_xywh(0., (y + 346) as f32, w as f32, h as f32).unwrap(),
+                    &paint,
+                    Transform::identity(),
+                    None,
+                );
+                layer
+            }),
+            _ => return,
+        };
         let [[l, t, r, b]] = self.damage.unwrap_or([[0, 0, 1280, 720]]);
         if self.damage.is_some() {
             self.damage = Some([[l + x, t + y, r + x, b + y]]);

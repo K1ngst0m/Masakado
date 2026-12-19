@@ -99,13 +99,23 @@ fn run() -> Result<()> {
     } else {
         None
     };
+    // The title artwork is framed for the original camera. Use the same
+    // fitted rectangle for projection, input and both presenters.
+    let layout_for = |view: &game::View| {
+        if !o.console && matches!(view, game::View::Title { .. }) {
+            projection::BASE
+        } else {
+            o.aspect
+        }
+    };
+    let mut layout = layout_for(&view);
     let mut completed = scene.start;
     let mut faults = Vec::new();
     for frame in scene.start + 1..=o.frames {
         let started = std::time::Instant::now();
         let live = if let Some(d) = &mut desktop {
             d.request_sample(&mut s.gpu);
-            let Some(i) = d.poll(o.aspect)? else { break };
+            let Some(i) = d.poll(layout)? else { break };
             i
         } else {
             Default::default()
@@ -118,11 +128,15 @@ fn run() -> Result<()> {
                 .and_then(|d| d.pointer)
                 .and_then(|(x, y)| {
                     ui.hit((
-                        0.5 + (x - 0.5) * (o.aspect / projection::WIDE).max(1.),
-                        0.5 + (y - 0.5) * (projection::WIDE / o.aspect).max(1.),
+                        0.5 + (x - 0.5) * (layout / projection::WIDE).max(1.),
+                        0.5 + (y - 0.5) * (projection::WIDE / layout).max(1.),
                     ))
                 });
             controls.apply(&view, &mut input, click);
+        }
+        if !o.console {
+            s.recompiled.as_mut().unwrap().plugin_state().unwrap().0[0] =
+                u64::from(layout.to_bits());
         }
         s.set_input(input);
         let outcome = s.run_frame();
@@ -136,6 +150,7 @@ fn run() -> Result<()> {
         completed = frame;
         if !o.console || o.trace {
             view = game::View::read(&s.memory);
+            layout = layout_for(&view);
             if !o.console {
                 if let Some(title) = s.title.as_ref() {
                     ui.prepare(title, &view, &s.memory, frame)
@@ -203,6 +218,7 @@ fn run() -> Result<()> {
                 );
             }
             ui_us = audio_end.elapsed().as_micros();
+            let aspect = layout;
             let native = (!peek && !o.console && view != game::View::Hidden).then_some(&ui);
             if dump && !o.console {
                 if let Some(d) = desktop.as_mut() {
@@ -214,9 +230,9 @@ fn run() -> Result<()> {
                     Some(d) => {
                         let creator = creator.as_ref().unwrap();
                         let shown =
-                            d.compose(&mut s, creator, &mut pictures, native, o.aspect, false)?;
+                            d.compose(&mut s, creator, &mut pictures, native, aspect, false)?;
                         if shown && d.sample_due() && s.gpu.next_sample() {
-                            d.compose(&mut s, creator, &mut pictures, native, o.aspect, true)?;
+                            d.compose(&mut s, creator, &mut pictures, native, aspect, true)?;
                         }
                         shown
                     }
@@ -238,7 +254,7 @@ fn run() -> Result<()> {
                     if peek {
                         save(&path, &picture)?
                     } else {
-                        let out = ui.capture(&picture, o.aspect);
+                        let out = ui.capture(&picture, o.aspect, layout);
                         let (w, h) = (out.width(), out.height());
                         save(&path, &(std::sync::Arc::new(out.take()), w, h))?;
                     }
@@ -252,7 +268,7 @@ fn run() -> Result<()> {
                         &picture.0,
                         picture.1,
                         picture.2,
-                        if peek { 4. / 3. } else { o.aspect },
+                        if peek { 4. / 3. } else { aspect },
                     )?;
                 }
             }

@@ -148,6 +148,9 @@ impl Ui {
             self.target_since = None;
         }
         let (context, row) = match view {
+            View::Title {
+                row, audio: false, ..
+            } => (600, *row),
             View::Town(t) => {
                 if let Some(id) = t.image {
                     self.previews
@@ -1031,18 +1034,18 @@ impl Ui {
                 audio,
             } => {
                 if !*audio {
-                    self.rect([0, 566, 1280, 154], INK, 232);
+                    self.rect([0, 566, 1280, 154], INK, 255);
                     self.rect([0, 566, 1280, 2], GOLD, 255);
                     for (i, label) in rows.iter().enumerate() {
-                        self.row(
-                            [46 + i as i32 * 298, 587, 292, 68],
-                            label,
-                            *row == i,
-                            34.,
-                            Some(Intent::Title(i)),
-                        );
+                        let lift = (10. * self.motion.lift(i)).round() as i32;
+                        let bounds = [42 + i as i32 * 301, 590 - lift, 293, 62 + lift];
+                        let active = *row == i;
+                        self.plate(bounds, active);
+                        self.text(bounds, if active { LIME } else { PAPER }, 34., label);
+                        self.hits.push((bounds, Intent::Title(i)));
                     }
-                    self.text([22, 658, 1236, 57], PAPER, 29., help);
+                    self.align([44, 661, 978, 50], PAPER, 29., help, 0.);
+                    self.actions_at(&[Action(Pad::A, "OK")], 1238, 664);
                     return;
                 }
                 let y = 641 - rows.len() as i32 * 51;
@@ -1066,38 +1069,68 @@ impl Ui {
             }
             View::Name { keys, row, phase } => {
                 self.rect([0, 346, 1280, 374], INK, 255);
-                self.rect([100, 344, 1080, 2], GOLD, 255);
+                self.rect([0, 346, 1280, 2], GOLD, 255);
+                self.align([119, 352, 350, 48], GOLD, 32., "Enter a name.", 0.);
+                if *phase == 2 {
+                    self.actions_at(
+                        &[
+                            Action(Pad::B, "Delete"),
+                            Action(Pad::Y, "End"),
+                            Action(Pad::A, "OK"),
+                        ],
+                        1162,
+                        352,
+                    );
+                }
                 for (i, label) in keys.iter().enumerate() {
                     let j = i as i32;
                     let b = if i < 90 {
                         [
                             119 + j % 15 * 68 + (j % 15) / 5 * 13,
-                            358 + j / 15 * 46,
-                            64,
-                            42,
+                            403 + j / 15 * 41,
+                            65,
+                            38,
                         ]
                     } else {
-                        [234 + (j - 90) * 204, 643, 198, 54]
+                        [234 + (j - 90) * 204, 657, 198, 51]
                     };
                     let can = *phase == 2 && !label.is_empty();
-                    self.row(
-                        b,
-                        label,
-                        *row == i && can,
-                        32.,
-                        can.then_some(Intent::Name(i)),
-                    );
-                }
-                if *phase == 2 {
-                    self.actions(&[Action(Pad::B, "Delete"), Action(Pad::Y, "End")])
-                } else {
-                    self.actions(&[Action(Pad::B, "Cancel"), Action(Pad::A, "OK")])
+                    let active = *row == i && can;
+                    if i >= 90 {
+                        self.plate(b, active);
+                        self.text(b, if active { LIME } else { PAPER }, 31., label);
+                    } else {
+                        self.rect(
+                            b,
+                            if active {
+                                LIME
+                            } else if can {
+                                0xe2e6df
+                            } else {
+                                0x344148
+                            },
+                            255,
+                        );
+                        if active {
+                            self.rect([b[0] + 2, b[1] + 2, b[2] - 4, b[3] - 4], INK, 255);
+                        }
+                        self.text(b, if active { LIME } else { INK }, 31., label);
+                    }
+                    if can {
+                        self.hits.push((b, Intent::Name(i)));
+                    }
                 }
             }
         }
     }
-    pub fn capture(&self, (pixels, w, h): &zakuro_core::Screen, aspect: f32) -> Pixmap {
-        let (width, height) = extent(aspect);
+    pub fn capture(
+        &self,
+        (pixels, w, h): &zakuro_core::Screen,
+        aspect: f32,
+        layout: f32,
+    ) -> Pixmap {
+        let (width, height) = extent(layout);
+        let (ow, oh) = extent(aspect);
         let mut out = Pixmap::new(width, height).unwrap();
         let src = PixmapRef::from_bytes(pixels, *w, *h).unwrap();
         let paint = PixmapPaint {
@@ -1129,7 +1162,18 @@ impl Ui {
                 None,
             );
         }
-        out
+        if (ow, oh) == (width, height) {
+            return out;
+        }
+        let mut fitted = Pixmap::new(ow, oh).unwrap();
+        fitted.fill(tiny_skia::Color::BLACK);
+        let k = (ow as f32 / width as f32).min(oh as f32 / height as f32);
+        let t = Transform::from_scale(k, k).post_translate(
+            (ow as f32 - width as f32 * k) * 0.5,
+            (oh as f32 - height as f32 * k) * 0.5,
+        );
+        fitted.draw_pixmap(0, 0, out.as_ref(), &paint, t, None);
+        fitted
     }
 }
 
