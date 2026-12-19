@@ -198,14 +198,15 @@ impl Camp {
         if help.is_empty() && mode == 6 && section != 42 {
             return None;
         }
-        let keys = if matches!(stock.phase, 0 | 19) || matches!(mode, 11 | 15 | 42) && strip != 2 {
-            Vec::new()
-        } else {
-            match crate::game::read_actions(m, mode == 6) {
-                Some(View::Actions(a)) => a,
-                _ => Vec::new(),
-            }
-        };
+        let keys =
+            if matches!(stock.phase, 0 | 19 | 20) || matches!(mode, 11 | 15 | 42) && strip != 2 {
+                Vec::new()
+            } else {
+                match crate::game::read_actions(m, mode == 6) {
+                    Some(View::Actions(a)) => a,
+                    _ => Vec::new(),
+                }
+            };
         let mut reserves = Vec::with_capacity(stock.capacity);
         for id in &stock.order {
             reserves.push(id.and_then(|i| unit(m, s, i)));

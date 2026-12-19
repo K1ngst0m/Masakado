@@ -454,6 +454,46 @@ mod tests {
         }
     }
     #[test]
+    fn media_confirms_once_on_each_eligible_card_and_retires_during_the_effect() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut menu = menu_fixture();
+        menu.parent = "Use skill";
+        menu.labels.clear();
+        menu.keys = vec![Action(Pad::A, "OK")];
+        let unit = crate::pages::Hero {
+            species: 1,
+            smirk: false,
+            ailments: 0,
+            unit: 1,
+            name: "Test".into(),
+            hp: 40,
+            max_hp: 100,
+            mp: 12,
+            max_mp: 24,
+            level: 12,
+        };
+        menu.members = vec![(0, unit.clone()), (2, unit.clone())];
+        menu.reserves = vec![None; 8];
+        menu.reserves[1] = Some(unit);
+        menu.stock.order[1] = Some(0);
+        for compact in [false, true] {
+            menu.stock.compact = compact;
+            for (phase, mask) in [(10, 0x24), (20, 0x24), (10, 0)] {
+                menu.stock.phase = phase;
+                menu.stock.recipients = Some(mask);
+                menu.stock.dimmed = !mask;
+                let view = View::Camp(menu.clone());
+                ui.update(&view, 1, None);
+                let hit = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+                let cast = (phase == 10 && mask != 0).then_some(Intent::Key(Pad::A));
+                assert_eq!(hit(310., 270.), cast);
+                assert_eq!(hit(198., if compact { 340. } else { 381. }), cast);
+                assert_eq!(hit(70., 270.), None);
+                assert_eq!(hit(198., 270.), None);
+            }
+        }
+    }
+    #[test]
     fn burroughs_releases_both_commands_during_file_transitions() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut menu = menu_fixture();

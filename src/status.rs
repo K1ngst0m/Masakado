@@ -246,6 +246,17 @@ impl Status {
         if mode == 24 {
             return Self::exchange_grid(m, g, s, grid, Exchange::Summon);
         }
+        if matches!(mode, 11 | 15) && grid.phase == 10 {
+            // Group casts have no recipient cursor. L/R inspects the caster
+            // shown in the upper sheet, which need not be Flynn.
+            let species = half(m, h + 0x47e)?;
+            let name = if species == 0xffff {
+                Hero::read(m)?.name
+            } else {
+                crate::mido::Demon::read(m, species)?.name
+            };
+            return Self::detail(m, s, h, name, keys);
+        }
         let slots = Self::roster(m, s, &grid)?;
         let row = grid.selected.map_or(0, Cell::index);
         let name = slots

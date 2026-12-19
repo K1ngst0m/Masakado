@@ -37,6 +37,15 @@ enum Owner {
 }
 
 impl Stock {
+    /// A group cast has no movable cursor. Its mask stays on the affected
+    /// cards during recovery, then refreshes even if the page stays open.
+    pub fn group_target(&self, cell: Cell) -> bool {
+        matches!(self.phase, 10 | 20)
+            && self
+                .recipients
+                .is_some_and(|mask| mask & (1 << cell.index()) != 0)
+    }
+
     /// g is [43dcf0], s is [43e2ac], sort is [43dd24] if present.
     /// Camp modes 6, 24, 42 decimal respectively own the preview, summon and sort.
     pub fn read(
@@ -86,7 +95,7 @@ impl Stock {
             (_, 0 | 4 | 6 | 8 | 15 | 21) if swap => (),
             (_, 0 | 8 | 15 | 21) if owner == Owner::Revive => (),
             (6, 0 | 1)
-            | (11 | 15, 8 | 19)
+            | (11 | 15, 8 | 10 | 19 | 20)
             | (15, 15) // Sort opened while selecting a field skill recipient
             | (20, 0 | 8 | 15 | 21)
             | (24, 0 | 8 | 4 | 6 | 15 | 21)
@@ -513,6 +522,19 @@ mod tests {
             }),
         })
         .unwrap()
+    }
+    #[test]
+    fn group_recovery_keeps_the_party_and_sorted_reserves_without_a_cursor() {
+        for phase in [10, 20] {
+            let grid = roster(15, phase, 0x0001_0001, 3);
+            assert_eq!(grid.selected, None);
+            assert!(grid.group_target(Cell::Party(0)));
+            assert!(grid.group_target(Cell::Party(2)));
+            assert!(!grid.group_target(Cell::Party(3)));
+            assert!(!grid.group_target(Cell::Stock(0)));
+            assert!(grid.group_target(Cell::Stock(1)));
+        }
+        assert!(!roster(15, 8, 1, 0).group_target(Cell::Party(0)));
     }
     #[test]
     fn deployed_copies_are_bright_in_status_and_dim_in_preview() {

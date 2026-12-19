@@ -244,6 +244,16 @@ impl Ui {
             let x = 3 + 129 * (i as i32 % 4);
             let area = [x, y, 127, h];
             self.roster_card(grid, cell, area, slot);
+            if slot.is_some() && grid.group_target(cell) {
+                if grid.phase == 20 {
+                    self.rect(area, 0x36e7ff, 108);
+                } else {
+                    // One confirm heals the whole group. Never navigate to
+                    // the clicked card or reuse a stale single-target cursor.
+                    self.hits.push((area, Intent::Key(Pad::A)));
+                }
+                self.roster_cursor(area);
+            }
             if crate::controls::focusable(grid, cell) {
                 self.hits.push((area, Intent::Roster(cell)));
             }
