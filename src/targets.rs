@@ -105,7 +105,7 @@ fn light(ticks: u64) -> [u8; 3] {
 }
 
 impl Targets {
-    // read takes aligned addresses only. During player input only mode 19 owns these slots.
+    // read takes aligned addresses only. Analyze and normal targeting share the same enemy grid.
     pub fn read(
         mode: u32,
         q: u32,
@@ -113,7 +113,10 @@ impl Targets {
         is_horde: impl Fn(u16) -> bool,
         read: impl Fn(u32) -> Option<u32>,
     ) -> Option<Self> {
-        if mode != 19 || q.checked_add(0x2940).is_none() || j.checked_add(0x1e98).is_none() {
+        if !matches!(mode, 6 | 19)
+            || q.checked_add(0x2940).is_none()
+            || j.checked_add(0x1e98).is_none()
+        {
             return None;
         }
         let n = read(q + 0x2718)?;

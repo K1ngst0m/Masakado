@@ -295,6 +295,20 @@ impl Controls {
                 };
                 (from, to)
             }
+            (View::Battle(b), Intent::Choice(to))
+                if b.mode == 4 && !b.keys.is_empty() && to < b.commands.len() =>
+            {
+                (b.row, to)
+            }
+            (View::Status(v), Intent::Enemy(to)) if v.tag == "enemy_status" => {
+                let crate::status::Content::Enemies(grid) = &v.content else {
+                    return;
+                };
+                if v.row == to || !grid.selectable(to) {
+                    return;
+                }
+                (v.row, to)
+            }
             (View::Status(v), Intent::History(to)) => {
                 let crate::status::Content::History {
                     entries,
@@ -327,6 +341,7 @@ impl Controls {
                         6
                     }
                     crate::status::Content::History { sort: Some(_), .. } => 4,
+                    crate::status::Content::Skills { .. } if v.row == to => return,
                     crate::status::Content::Skills { entries, .. }
                     | crate::status::Content::Equipment(entries) => entries.len(),
                     _ => return,
@@ -522,6 +537,36 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn analyze_inspects_duplicate_enemy_slots_without_confirming() {
+        let mut c = Controls::default();
+        let page = |row| {
+            View::Status(crate::status::Status {
+                tag: "enemy_status",
+                row,
+                name: "???".into(),
+                keys: vec![],
+                help: Default::default(),
+                content: crate::status::Content::Enemies(crate::targets::Targets {
+                    species: vec![317, 261, 261],
+                    marks: 1 << row,
+                    horde: None,
+                }),
+            })
+        };
+        let mut input = InputState::default();
+        c.apply(&page(1), &mut input, Some(Intent::Enemy(2)));
+        assert_eq!(input.buttons, Pad::RIGHT);
+        for _ in 0..10 {
+            input = InputState::default();
+            c.apply(&page(2), &mut input, None);
+            assert!(!input.buttons.contains(Pad::A));
+        }
+        assert!(input.buttons.is_empty());
+        c.apply(&page(2), &mut input, Some(Intent::Enemy(2)));
+        assert!(input.buttons.is_empty());
+    }
+
     #[test]
     fn recommended_shortcut_stops_on_the_requested_preview() {
         let mut c = Controls::default();

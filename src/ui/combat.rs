@@ -365,6 +365,27 @@ impl Ui {
         let lift = self.clearance.info_lift();
         if b.auto {
             self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, FOOT - 40 - lift);
+        } else if b.mode == 4 && b.commands.len() == 2 {
+            let x = EDGE - 352;
+            let y = FOOT - 175 - lift;
+            self.mido_header(x, y, 352, "Status", "");
+            for (i, label) in b.commands.iter().enumerate() {
+                let cell = [x, y + 36 + 48 * i as i32, 352, 48];
+                let on = b.row == i;
+                self.mido_row(cell, on);
+                self.iv_text(
+                    [x + 9, cell[1] + 9, 334, 30],
+                    if on { LIME } else { INK },
+                    label,
+                    0.5,
+                );
+                if !b.keys.is_empty() {
+                    self.hits.push((cell, Intent::Choice(i)));
+                }
+            }
+            self.rect([x, y + 132, 352, 43], INK, 240);
+            self.iv_text([x + 8, y + 140, 336, 26], PAPER, &b.help, 0.);
+            self.actions_at(&b.keys, EDGE, y - 43);
         } else if matches!(b.mode, 18 | 19 | 34 | 35) {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);

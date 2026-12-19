@@ -519,6 +519,7 @@ impl Battle {
         match self.mode {
             1 => ("battle", self.row),
             2 => ("battle_effects", 0),
+            4 if !self.commands.is_empty() => ("battle_analyze", self.row),
             8 => ("skills", self.first + self.selected),
             10 => ("items", self.first + self.selected),
             12 => ("talk", self.selected),
@@ -552,13 +553,8 @@ impl Battle {
         Self::panel(m, q, mode).map(View::Battle)
     }
 
-    fn panel(m: &Memory, q: u32, mode: u32) -> Option<Self> {
-        let actor = m.plain_read32(q + 0x1c)?;
-        let members = party(m)?;
-        let order = turn_order(std::array::from_fn(|i| {
-            half(m, q + 0x34 + i as u32 * 2).unwrap_or(u16::MAX)
-        }));
-        let enemies = crate::targets::Targets::read(
+    pub(crate) fn enemy_grid(m: &Memory, q: u32, mode: u32) -> Option<crate::targets::Targets> {
+        crate::targets::Targets::read(
             mode,
             q,
             ptr(m, 0x435d90)?,
@@ -568,7 +564,29 @@ impl Battle {
                 })
             },
             |a| m.plain_read32(a),
-        );
+        )
+    }
+
+    fn analyze_cursor(m: &Memory) -> Option<usize> {
+        let z = ptr(m, 0x43dd24)?;
+        if m.plain_read32(z + 0x744)? != 2 || m.plain_read32(z + 0x798)? != 2 {
+            return None;
+        }
+        let row = m.plain_read32(z + 0x7a8)?;
+        (row < 2).then_some(row as usize)
+    }
+
+    fn panel(m: &Memory, q: u32, mode: u32) -> Option<Self> {
+        let actor = m.plain_read32(q + 0x1c)?;
+        let members = party(m)?;
+        let order = turn_order(std::array::from_fn(|i| {
+            half(m, q + 0x34 + i as u32 * 2).unwrap_or(u16::MAX)
+        }));
+        let enemies = if mode == 19 {
+            Self::enemy_grid(m, q, mode)
+        } else {
+            None
+        };
         let mut b = Self {
             auto: auto_battle(m),
             enemies,
@@ -589,6 +607,21 @@ impl Battle {
             target: None,
             keys: Vec::new(),
         };
+        if mode == 4 {
+            // Analyze has its own two-row task. The command grid behind it
+            // still retains the cursor and shortcuts used before Y.
+            if let Some(row) = Self::analyze_cursor(m) {
+                b.row = row;
+                b.commands = vec!["Enemy".into(), "Demon".into()];
+                if let Some(View::Actions(keys)) = crate::game::read_actions(m, true) {
+                    b.keys = keys;
+                }
+                if let Some(root) = ptr(m, 0x43da2c) {
+                    b.help = string(m, root + 0x4d0, 64).unwrap_or_default();
+                }
+            }
+            return Some(b);
+        }
         if mode == 2 && !b.auto {
             if let Some(View::Actions(keys)) = crate::game::read_actions(m, true) {
                 b.keys = keys;

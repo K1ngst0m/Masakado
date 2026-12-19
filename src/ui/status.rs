@@ -7,6 +7,26 @@ use crate::{
 impl Ui {
     pub(super) fn status(&mut self, v: &Status) {
         match &v.content {
+            Content::Enemies(grid) => {
+                self.rect([0, 216, 520, 504], 0, 255);
+                self.iv_name([0, 220, 520, 22], LIME, "Analyze", 0.5);
+                self.silver_paper([0, 247, 520, 365]);
+                let n = grid.cells() as i32;
+                let step = (500 / n.max(1)).min(100);
+                for i in 0..n {
+                    let Some(slot) = grid.draw(&self.art, &mut self.eye, i as usize, [85, 168, 29])
+                    else {
+                        continue;
+                    };
+                    let x = 260 - step * n / 2 + i * step;
+                    let w = step - 10;
+                    let y = 428 - w / 4;
+                    let b = [x, y - 3, w + 6, w / 2 + 6];
+                    self.rect(b, if v.row == slot { 0x78cb0e } else { 0x363438 }, 255);
+                    crate::iv_art::blit(&mut self.canvas, &self.eye, [x + 3, y, w, w / 2], 1.);
+                    self.hits.push((b, Intent::Enemy(slot)));
+                }
+            }
             Content::Dismiss { unit, answers } => {
                 // End the card at the top edge of the guest dialogue. Keep
                 // its question and the portrait visible through both phases.
@@ -55,7 +75,13 @@ impl Ui {
             Content::Skills { entries, .. } | Content::Equipment(entries) => {
                 let skills = matches!(v.content, Content::Skills { .. });
                 self.sheet_label(if skills { "Skills" } else { "Equipment" });
-                let step = if matches!(v.content, Content::Skills { hero: false, .. }) {
+                let step = if matches!(
+                    v.content,
+                    Content::Skills {
+                        future: Some(_),
+                        ..
+                    }
+                ) {
                     36
                 } else {
                     45
@@ -67,8 +93,7 @@ impl Ui {
                     self.hits.push((b, Intent::Move(i)));
                 }
                 if let Content::Skills {
-                    future,
-                    hero: false,
+                    future: Some(future),
                     ..
                 } = &v.content
                 {

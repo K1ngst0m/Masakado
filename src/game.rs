@@ -768,6 +768,7 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [5, 0, 25, 0] => Action(Pad::L, "Profile"),
             [6, 0, 21, 0] => Action(Pad::R, "Skill"),
             [6, 0, 5, 0] => Action(Pad::R, "Auto"),
+            [4, 0, 4, 0] => Action(Pad::Y, "Analyze"),
             [3, 0, 3, 0] => Action(Pad::X, "Effects"),
             [5, 0, 5, 0] => Action(Pad::L, "Auto"),
             [6, 0, 0x3b, 0] => Action(Pad::R, "Hide text"),

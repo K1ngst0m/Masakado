@@ -20,6 +20,7 @@ pub struct Status {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
+    Enemies(crate::targets::Targets),
     Dismiss {
         unit: Hero,
         answers: Vec<String>,
@@ -30,8 +31,7 @@ pub enum Content {
     },
     Skills {
         entries: Vec<Entry>,
-        future: Vec<Option<u16>>,
-        hero: bool,
+        future: Option<Vec<Option<u16>>>,
     },
     Equipment(Vec<Entry>),
     History {
@@ -187,10 +187,20 @@ impl Status {
     }
 
     pub fn read(m: &Memory) -> Option<Self> {
-        let Some(c) = ptr(m, 0x43da90) else {
-            return Self::swap(m);
+        let mode = if let Some(c) = ptr(m, 0x43da90) {
+            m.plain_read32(c + 0x18)?
+        } else {
+            let q = ptr(m, 0x439ca8)?.checked_add(0x54a0)?;
+            if ptr(m, q)? != ptr(m, 0x435d90)? {
+                return None;
+            }
+            match m.plain_read32(q + 8)? {
+                6 => return Self::enemies(m, q),
+                7 => 20, // Analyze → Demon uses the camp Status grid.
+                26 => return Self::swap(m),
+                _ => return None,
+            }
         };
-        let mode = m.plain_read32(c + 0x18)?;
         if !matches!(mode, 11 | 15 | 20 | 29 | 33 | 24) {
             return None;
         }
@@ -294,14 +304,59 @@ impl Status {
         })
     }
 
+    fn enemies(m: &Memory, q: u32) -> Option<Self> {
+        let s = ptr(m, 0x43e2ac)?;
+        let h = ptr(m, 0x44e190)?;
+        let grid = crate::battle::Battle::enemy_grid(m, q, 6)?;
+        let row = grid.single()?;
+        let id = *grid.species.get(row)?;
+        let known = byte(m, s + 0xc20e + 52 * u32::from(id))? & 1 != 0;
+        let name = if known {
+            crate::mido::Demon::read(m, id)?.name
+        } else {
+            "???".into()
+        };
+        let keys = match read_actions(m, true) {
+            Some(View::Actions(keys)) => keys,
+            _ => vec![],
+        };
+        let tab = byte(m, h + 0x3fc)?;
+        if tab != 0 && half(m, h + 0x47e)? == id {
+            let mut detail = Self::detail(m, s, h, name, keys)?;
+            if let Content::Skills { future, .. } = &mut detail.content {
+                *future = None;
+                if detail.tag != "status_transition" {
+                    detail.tag = "enemy_skills";
+                }
+            }
+            return Some(detail);
+        }
+        let ready = tab == 0 && !matches!(m.plain_read32(h + 0x400)?, 1 | 2);
+        Some(Self {
+            tag: if ready {
+                "enemy_status"
+            } else {
+                "status_transition"
+            },
+            row,
+            name,
+            keys: if ready { keys } else { vec![] },
+            help: if known {
+                normal_attack_help(m)
+            } else {
+                [
+                    "Ailment resistance: ?".into(),
+                    "Normal attack: ? element x ? hits, ?".into(),
+                ]
+            },
+            content: Content::Enemies(grid),
+        })
+    }
+
     // The battle Swap task uses the stock and status controllers without
     // allocating Camp. Its action strip persists after the roster closes.
     fn swap(m: &Memory) -> Option<Self> {
         let g = ptr(m, 0x43dcf0)?;
-        let q = ptr(m, 0x439ca8)?.checked_add(0x54a0)?;
-        if m.plain_read32(q + 8)? != 26 || ptr(m, q)? != ptr(m, 0x435d90)? {
-            return None;
-        }
         let s = ptr(m, 0x43e2ac)?;
         let grid = Stock::swap(g, s, ptr(m, 0x43dd24), |a| m.plain_read32(a))?;
         Self::exchange_grid(m, g, s, grid, Exchange::Battle)
@@ -379,7 +434,7 @@ impl Status {
     fn detail(m: &Memory, s: u32, h: u32, name: String, keys: Vec<Action>) -> Option<Self> {
         let mut help: [String; 2] = Default::default();
         let species = half(m, h + 0x47e)?;
-        // Unknown special fusions show affinity icons only in both lists.
+        // Unknown enemies and locked special fusions show only affinity icons.
         // Do not resolve names, MP, biography or help for the locked entry.
         let hidden = species != 0xffff && name == "???";
         let (tag, row, content) = match byte(m, h + 0x3fc)? {
@@ -436,8 +491,7 @@ impl Status {
                     row,
                     Content::Skills {
                         entries,
-                        hero,
-                        future,
+                        future: (!hero).then_some(future),
                     },
                 )
             }
