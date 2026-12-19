@@ -163,6 +163,16 @@ fn unavailable_skill(mp: Option<u16>, cost: u32, row: usize) -> u16 {
     }
 }
 
+// After Shoot unlocks, even Flynn's first five spells can overflow
+// the six-row grid. The guest retains its scroll position on the way
+// back up and while choosing a target.
+fn skill_window(count: usize, start: usize, row: usize) -> Option<std::ops::Range<usize>> {
+    if count > 10 || start >= count || row >= (count - start).min(6) {
+        return None;
+    }
+    Some(start..(start + 6).min(count))
+}
+
 fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<Entry>, usize)> {
     let actor = battle.actor as u32;
     let hero = (actor == 0).then(|| ptr(m, 0x43e2ac)).flatten();
@@ -174,9 +184,7 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
     let mut dimmed = 0;
     let count = m.plain_read32(q + 0x1f4)? as usize;
     let row = m.plain_read32(q + 0x1f8)? as usize;
-    if row >= count || count > 10 {
-        return None;
-    }
+    let window = skill_window(count, m.plain_read32(q + 0x1fc)? as usize, row)?;
     let mut ids = Vec::new();
     for i in 0..8 {
         let id = half(m, q + 0x3dc + 16 * actor + 2 * i)? as u32;
@@ -194,7 +202,7 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
     for id in ids {
         let (name, mut cost) = skill(m, id)?;
         // Pending MP can still refer to the previous row during navigation.
-        if target && row == labels.len() {
+        if target && window.start + row == labels.len() {
             let delta = m.plain_read32(q + 0x430 + 4 * actor)? as i32;
             if (-9999..0).contains(&delta) {
                 cost = delta.unsigned_abs()
@@ -210,7 +218,11 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
             id: Some(id),
         });
     }
-    battle.dimmed = dimmed;
+    battle.first = window.start;
+    battle.total = count;
+    battle.dimmed = dimmed >> window.start;
+    labels.truncate(window.end);
+    labels.drain(..window.start);
     Some((labels, row))
 }
 // The guest fights independently. Never include this slot in party navigation.
@@ -386,10 +398,10 @@ impl Battle {
         match self.mode {
             1 => ("battle", self.row),
             2 => ("battle_effects", 0),
-            8 => ("skills", self.selected),
+            8 => ("skills", self.first + self.selected),
             10 => ("items", self.first + self.selected),
             12 => ("talk", self.selected),
-            19 => ("target", self.selected),
+            19 => ("target", self.first + self.selected),
             34 => ("ally", self.target.unwrap_or(0)),
             _ => ("combat", 0),
         }
@@ -615,6 +627,22 @@ mod tests {
         assert!(can_restore(unit, true, false, 0));
         unit.condition = 2;
         assert!(!can_restore(unit, true, false, 0));
+    }
+    #[test]
+    fn shoot_pushes_agi_past_the_first_six_rows() {
+        let skills = ["Attack", "Shoot", "Bufu", "Zan", "Zio", "Dia", "Agi"];
+        for (start, row, expected) in [
+            (0, 0, "Attack"),
+            (1, 5, "Agi"),
+            (1, 4, "Dia"),
+            (1, 0, "Shoot"),
+        ] {
+            let window = skill_window(skills.len(), start, row).unwrap();
+            assert_eq!(skills[window][row], expected);
+        }
+        assert_eq!(skill_window(10, 4, 5), Some(4..10));
+        assert_eq!(skill_window(7, 1, 6), None);
+        assert_eq!(skill_window(7, usize::MAX, 1), None);
     }
     #[test]
     fn low_mp_dims_only_unaffordable_rows_after_basic_attacks() {

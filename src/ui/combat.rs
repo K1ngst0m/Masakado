@@ -319,14 +319,12 @@ impl Ui {
         }
     }
     pub(super) fn battle_grid(&mut self, b: &Battle) {
-        // Items already arrive as a window into the guest order. The
-        // skill grid is a full list. Keep six rows visible in both cases.
-        let start = b.selected.saturating_sub(5);
-        let rows = b.list.iter().enumerate().skip(start).take(6);
+        // Both the item and skill lists use the guest's visible window.
+        let rows = b.list.iter().enumerate().take(6);
         let bottom = 638 - self.clearance.info_lift();
         let top = bottom - 43 * rows.len() as i32;
         if b.total > rows.len() {
-            let first = b.first + start;
+            let first = b.first;
             let height = bottom - top;
             let x = EDGE + 3;
             self.rect([x, top, 30, height], INK, 226);
@@ -354,7 +352,7 @@ impl Ui {
                 let lift = self.list_motion.lift(b.first + i);
                 let grow = (13. * lift).round() as i32;
                 let dy = (3. * lift).round() as i32;
-                let y = top + 43 * (i - start) as i32;
+                let y = top + 43 * i as i32;
                 let area = [EDGE - 312 - grow, y - dy, 312 + grow, 42 + 2 * dy];
                 self.move_ink(entry, area, active, b.dimmed & (1 << i) != 0);
                 self.hits.push((area, Intent::Move(b.first + i)));
