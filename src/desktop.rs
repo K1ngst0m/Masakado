@@ -45,6 +45,7 @@ pub struct Desktop {
     pub starved: u64,
     pub presented: u64,
     pub late: u64,
+    overlay_revision: u64,
     _sdl: sdl3::Sdl,
 }
 pub type Layer<'a> = Option<Texture<'a>>;
@@ -77,6 +78,7 @@ impl Desktop {
             starved: 0,
             presented: 0,
             late: 0,
+            overlay_revision: 0,
             _sdl: sdl,
         };
         host.connect();
@@ -188,6 +190,8 @@ impl Desktop {
         &mut self,
         creator: &'a TextureCreator<WindowContext>,
         layer: &mut Layer<'a>,
+        overlay: &mut Layer<'a>,
+        ui: Option<&crate::ui::Ui>,
         pixels: &[u8],
         w: u32,
         h: u32,
@@ -205,6 +209,35 @@ impl Desktop {
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
         self.canvas.copy(t, None, dst)?;
+        if let Some(ui) = ui {
+            if overlay.is_none() {
+                let tex = creator.create_texture_streaming(PixelFormat::RGBA32, 1280, 720)?;
+                // tiny-skia stores premultiplied color. The SDL renderer and
+                // texture are live on this thread for the entire call.
+                if !unsafe {
+                    sdl3::sys::render::SDL_SetTextureBlendMode(
+                        tex.raw(),
+                        sdl3::sys::blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED,
+                    )
+                } {
+                    return Err(sdl3::get_error().into());
+                }
+                *overlay = Some(tex);
+            }
+            let tex = overlay.as_mut().unwrap();
+            if self.overlay_revision != ui.revision {
+                tex.update(None, ui.canvas.data(), 1280 * 4)?;
+                self.overlay_revision = ui.revision;
+            }
+            let k = (dst.w / 1280.).min(dst.h / 720.);
+            let rect = FRect::new(
+                dst.x + dst.w / 2. - 640. * k,
+                dst.y + dst.h / 2. - 360. * k,
+                1280. * k,
+                720. * k,
+            );
+            self.canvas.copy(tex, None, rect)?;
+        }
         self.canvas.present();
         self.presented += 1;
         let now = Instant::now();

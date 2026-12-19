@@ -44,6 +44,7 @@ fn run() -> Result<()> {
     };
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut layer = None;
+    let mut overlay = None;
     let mut replay = o.replay.as_deref().map(Replay::open).transpose()?;
     let clock = replay.as_ref().map(Replay::clock).or(o.clock);
     fs::create_dir_all(&o.data)?;
@@ -150,7 +151,7 @@ fn run() -> Result<()> {
         }
         if desktop.is_some() || (!o.console && o.dump.contains(&frame)) {
             let peek = desktop.as_ref().is_some_and(|d| d.peek);
-            let mut picture = if peek {
+            let picture = if peek {
                 s.read_screen_scaled(Screen::Bottom)
             } else {
                 s.upright_screen(Screen::Top, s.shows_between())
@@ -164,17 +165,23 @@ fn run() -> Result<()> {
                         developer_env("TEST_GAMEPAD").map(|_| desktop::Legends::default())
                     }),
                 );
-                let out = ui.capture(&picture, o.aspect);
-                let (w, h) = (out.width(), out.height());
-                picture = (std::sync::Arc::new(out.take()), w, h);
             }
             if !o.console && o.dump.contains(&frame) {
-                save(&capture.join(format!("screen-{frame}.ppm")), &picture)?;
+                let path = capture.join(format!("screen-{frame}.ppm"));
+                if peek {
+                    save(&path, &picture)?
+                } else {
+                    let out = ui.capture(&picture, o.aspect);
+                    let (w, h) = (out.width(), out.height());
+                    save(&path, &(std::sync::Arc::new(out.take()), w, h))?;
+                }
             }
             if let Some(d) = &mut desktop {
                 d.draw(
                     creator.as_ref().unwrap(),
                     &mut layer,
+                    &mut overlay,
+                    (!peek && !o.console && view != game::View::Hidden).then_some(&ui),
                     &picture.0,
                     picture.1,
                     picture.2,
