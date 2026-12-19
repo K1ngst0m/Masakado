@@ -20,6 +20,16 @@ pub(super) fn skill_window(read: impl Fn(u32) -> Option<u32>) -> Option<(u32, u3
 }
 
 pub(super) fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
+    lookup(m, c, s, index, crate::battle::DemonCost::read(m, s)?)
+}
+
+fn lookup(
+    m: &Memory,
+    c: u32,
+    s: u32,
+    index: u32,
+    demon: crate::battle::DemonCost,
+) -> Option<FieldSkill> {
     if index >= 200 {
         return None;
     }
@@ -30,17 +40,19 @@ pub(super) fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<Fiel
         i @ 0..24 => unit(m, s, i as u8)?,
         _ => return None,
     };
-    make_skill(m, s, owner, id, false)
+    make_skill(m, s, owner, id, false, demon)
 }
 
-fn make_skill(m: &Memory, s: u32, owner: Hero, id: u32, preview: bool) -> Option<FieldSkill> {
+fn make_skill(
+    m: &Memory,
+    s: u32,
+    owner: Hero,
+    id: u32,
+    preview: bool,
+    demon: crate::battle::DemonCost,
+) -> Option<FieldSkill> {
     let (name, base) = crate::battle::skill(m, id)?;
-    let rank = if owner.species == 0 {
-        crate::battle::hero_rank(m, s, id)
-    } else {
-        0
-    };
-    let cost = crate::battle::ranked_mp(m, id, base, rank)?;
+    let (rank, cost) = demon.rank_and_cost(m, (owner.species == 0).then_some(s), id, base)?;
     // SkillData bit 9 distinguishes field skills from combat-only
     // moves, including those with identical icons and target types.
     let field = crate::battle::active_skill_record(m, id).and_then(|at| {
@@ -95,12 +107,13 @@ impl Skills {
         };
         let (start, row, visible, count) = skill_window(|offset| m.plain_read32(c + offset))?;
         let have = mode == 21;
+        let demon = crate::battle::DemonCost::read(m, s)?;
         let mut closing = mode == 4;
         let mut future = Vec::new();
         let (list, start, row, count) = if have {
             // C retains the All cursor (potentially scrolled past row 7).
             // It identifies the owner only. H owns a separate cursor and order.
-            let owner = field_skill(m, c, s, start + row)?.caster;
+            let owner = lookup(m, c, s, start + row, demon)?.caster;
             let h = ptr(m, 0x44e190)?;
             // H clears the tab two ticks before C leaves mode 21.
             match (byte(m, h + 0x3fc)?, m.plain_read32(h + 0x400)?) {
@@ -118,7 +131,7 @@ impl Skills {
             let list = (0..n)
                 .map(|i| {
                     let id = u32::from(half(m, h + 0x482 + i * 2)?);
-                    make_skill(m, s, owner.clone(), id, true)
+                    make_skill(m, s, owner.clone(), id, true, demon)
                 })
                 .collect::<Option<Vec<_>>>()?;
             if owner.species != 0 {
@@ -133,7 +146,7 @@ impl Skills {
             (list, 0, row, n as usize)
         } else {
             let list = (start..start + visible)
-                .map(|i| field_skill(m, c, s, i))
+                .map(|i| lookup(m, c, s, i, demon))
                 .collect::<Option<Vec<_>>>()?;
             (list, start as usize, row as usize, count as usize)
         };

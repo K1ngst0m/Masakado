@@ -627,17 +627,6 @@ impl Page {
             };
             Some([parent(0)?, parent(1)?])
         };
-        let entry = |id: u16| -> Option<Entry> {
-            let id = u32::from(id);
-            let (name, cost) = skill(m, id)?;
-            Some(Entry {
-                rank: 0,
-                name,
-                icon: skill_icon(m, id),
-                detail: format!("{cost} MP"),
-                id: Some(id),
-            })
-        };
         let sort = |count: u32| {
             let z = ptr(m, 0x43dd24)?;
             let i = m.plain_read32(z + 0x7a8)?;
@@ -892,6 +881,19 @@ impl Page {
                     }
                 }
                 v.results.push(result);
+                let demon_cost = crate::battle::DemonCost::read(m, s)?;
+                let entry = |id: u16| -> Option<Entry> {
+                    let id = u32::from(id);
+                    let (name, base) = skill(m, id)?;
+                    let cost = demon_cost.apply(base);
+                    Some(Entry {
+                        rank: 0,
+                        name,
+                        icon: skill_icon(m, id),
+                        detail: format!("{cost} MP"),
+                        id: Some(id),
+                    })
+                };
                 v.candidates = source.into_iter().map(entry).collect::<Option<_>>()?;
                 v.staged = staged.into_iter().map(entry).collect::<Option<_>>()?;
                 v.row = if confirm && !shortcut {

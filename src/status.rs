@@ -322,7 +322,7 @@ impl Status {
         };
         let tab = byte(m, h + 0x3fc)?;
         if tab != 0 && half(m, h + 0x47e)? == id {
-            let mut detail = Self::detail(m, s, h, name, keys)?;
+            let mut detail = Self::detail_with_cost(m, s, h, name, keys, Default::default())?;
             if let Content::Skills { future, .. } = &mut detail.content {
                 *future = None;
                 if detail.tag != "status_transition" {
@@ -432,6 +432,16 @@ impl Status {
     }
 
     fn detail(m: &Memory, s: u32, h: u32, name: String, keys: Vec<Action>) -> Option<Self> {
+        Self::detail_with_cost(m, s, h, name, keys, crate::battle::DemonCost::read(m, s)?)
+    }
+    fn detail_with_cost(
+        m: &Memory,
+        s: u32,
+        h: u32,
+        name: String,
+        keys: Vec<Action>,
+        demon: crate::battle::DemonCost,
+    ) -> Option<Self> {
         let mut help: [String; 2] = Default::default();
         let species = half(m, h + 0x47e)?;
         // Unknown enemies and locked special fusions show only affinity icons.
@@ -460,12 +470,7 @@ impl Status {
                         continue;
                     }
                     let (name, base) = skill(m, id)?;
-                    let rank = if hero {
-                        crate::battle::hero_rank(m, s, id)
-                    } else {
-                        0
-                    };
-                    let cost = crate::battle::ranked_mp(m, id, base, rank)?;
+                    let (rank, cost) = demon.rank_and_cost(m, hero.then_some(s), id, base)?;
                     entries.push(Entry {
                         rank,
                         id: Some(id),

@@ -221,6 +221,63 @@ fn whisper_reductions_follow_the_skill_steps_and_stop_at_the_terminator() {
     assert_eq!(rank_cost(0, 3, 0, |_| None), Some(0));
 }
 
+// Skill Smoother belongs to demons, even when they share a spell with
+// Flynn. Resolve the purchased App records once per list (USA 0x29abc0).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DemonCost(u32);
+impl DemonCost {
+    pub fn read(m: &Memory, state: u32) -> Option<Self> {
+        let mut owned = byte(m, state + 0x981f)? >> 4;
+        if owned == 0 {
+            return Some(Self::default());
+        }
+        let (base, count) = table(m, 11, 0, 64)?;
+        let mut reduction = 0u32;
+        for i in 0..count.min(141) {
+            let at = base + 64 * i;
+            let id = half(m, at + 32)?;
+            if (12..=15).contains(&id) && owned & (1 << (id - 12)) != 0 {
+                reduction = reduction.checked_add(m.plain_read32(at + 56)?)?;
+                owned &= !(1 << (id - 12));
+                if owned == 0 {
+                    return Some(Self(reduction));
+                }
+            }
+        }
+        None
+    }
+    // A mixed grid can have the same move twice at different ranks and costs.
+    pub fn rank_and_cost(
+        self,
+        m: &Memory,
+        hero: Option<u32>,
+        id: u32,
+        base: u32,
+    ) -> Option<(u8, u32)> {
+        if let Some(state) = hero {
+            let rank = hero_rank(m, state, id);
+            Some((rank, ranked_mp(m, id, base, rank)?))
+        } else {
+            Some((0, self.apply(base)))
+        }
+    }
+    pub fn apply(self, base: u32) -> u32 {
+        if base == 0 {
+            0
+        } else {
+            base.saturating_sub(self.0).max(1)
+        }
+    }
+}
+#[test]
+fn smoother_applies_to_active_skills_without_pricing_passives() {
+    for (base, expected) in [(0, 0), (1, 1), (4, 1), (5, 1), (12, 8)] {
+        assert_eq!(DemonCost(4).apply(base), expected);
+    }
+    assert_eq!(DemonCost(1).apply(5), 4);
+    assert_eq!(DemonCost::default().apply(5), 5);
+}
+
 // Slot numbers can have holes after a knockout. MP belongs to the
 // acting slot, not the matching index in the compact member list.
 // SkillData +40 publishes separate field (bit 9) and battle (bit 10)
@@ -245,7 +302,13 @@ fn skill_window(count: usize, start: usize, row: usize) -> Option<std::ops::Rang
 
 fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<Entry>, usize)> {
     let actor = battle.actor as u32;
-    let hero = (actor == 0).then(|| ptr(m, 0x43e2ac)).flatten();
+    let state = ptr(m, 0x43e2ac)?;
+    let hero = (actor == 0).then_some(state);
+    let demon = if actor == 0 {
+        DemonCost::default()
+    } else {
+        DemonCost::read(m, state)?
+    };
     let mp = battle
         .members
         .iter()
@@ -272,8 +335,7 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
     let mut patients = None;
     for id in ids {
         let (name, base) = skill(m, id)?;
-        let rank = hero.map_or(0, |s| hero_rank(m, s, id));
-        let mut cost = ranked_mp(m, id, base, rank)?;
+        let (rank, mut cost) = demon.rank_and_cost(m, hero, id, base)?;
         // Pending MP can still refer to the previous row during navigation.
         if target && window.start + row == labels.len() {
             let delta = m.plain_read32(q + 0x430 + 4 * actor)? as i32;

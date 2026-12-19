@@ -505,6 +505,19 @@ impl Lesson {
     }
 }
 pub(crate) fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::battle::Entry>> {
+    priced_moves(
+        m,
+        addr,
+        count,
+        crate::battle::DemonCost::read(m, ptr(m, 0x43e2ac)?)?,
+    )
+}
+fn priced_moves(
+    m: &Memory,
+    addr: u32,
+    count: u32,
+    demon: crate::battle::DemonCost,
+) -> Option<Vec<crate::battle::Entry>> {
     use crate::battle::{skill, Entry};
     if !(1..=8).contains(&count) {
         return None;
@@ -521,7 +534,8 @@ pub(crate) fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::batt
                     id: None,
                 });
             }
-            let (name, cost) = skill(m, id)?;
+            let (name, base) = skill(m, id)?;
+            let cost = demon.apply(base);
             Some(Entry {
                 rank: 0,
                 name,
@@ -635,13 +649,18 @@ pub fn lesson(m: &Memory) -> Option<View> {
         while count < 8 && matches!(half(m, p + 0x150 + 2 * count)?, 1..=500) {
             count += 1;
         }
-        (moves(m, p + 0x150, count)?, moves(m, s + 0xc4, open)?, 0, 0)
+        (
+            moves(m, p + 0x150, count)?,
+            priced_moves(m, s + 0xc4, open, Default::default())?,
+            0,
+            0,
+        )
     } else {
         // The tentative destination (W+e8) can differ from the staged list.
         // W+d8 has one halfword per slot and reports automatic rank gains.
         let w = l + 0xd04c;
         let offered = moves(m, p + 0x150, m.plain_read32(w + 0x74)?)?;
-        let staged = moves(m, w + 0xc8, m.plain_read32(w + 0x10)?)?;
+        let staged = priced_moves(m, w + 0xc8, m.plain_read32(w + 0x10)?, Default::default())?;
         marks = lesson_marks(
             &offered,
             &staged,
