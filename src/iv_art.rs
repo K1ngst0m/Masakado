@@ -490,6 +490,7 @@ impl Atlas {
             ("Equip", 46),
             ("Status", 54),
             ("Quest", 59),
+            ("Mido", 65),
             ("Burroughs", 72),
             ("Save", 73),
             ("Load", 74),

@@ -25,6 +25,19 @@ fn commands(
     count: u32,
 ) -> Option<(&'static str, &'static [&'static str])> {
     Some(match (section, parent, count) {
+        (0, _, 8) | (3, 6, 8) => (
+            "Camp",
+            &[
+                "Skill",
+                "Item",
+                "Stock",
+                "Equip",
+                "Status",
+                "Quest",
+                "Mido",
+                "Burroughs",
+            ],
+        ),
         (0, _, 7) => (
             "Camp",
             &[
@@ -40,8 +53,8 @@ fn commands(
         (0, _, 5) => ("Camp", &["Skill", "Item", "Equip", "Status", "Burroughs"]),
         (3, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
         (3, 2, 2) => ("Stock", &["Summon", "Delete"]),
-        (3, 6, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
-        (3, 6 | 4, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
+        (3, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
+        (3, 4 | 6 | 7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
         _ => return None,
     })
 }
@@ -278,5 +291,20 @@ impl Inventory {
             help,
             macca: m.plain_read32(s + 0x8c)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commands;
+
+    #[test]
+    fn mido_unlock_moves_burroughs_without_hiding_the_root() {
+        let before = commands(0, 0, 7).unwrap().1;
+        let after = commands(0, 0, 8).unwrap().1;
+        assert_eq!(before[6], "Burroughs");
+        assert_eq!(&after[6..], &["Mido", "Burroughs"]);
+        assert_eq!(commands(3, 6, 8).unwrap().1, after);
+        assert_eq!(commands(3, 7, 4), commands(3, 6, 4));
     }
 }

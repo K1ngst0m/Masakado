@@ -255,7 +255,11 @@ impl Ui {
         }
     }
     fn commands(&mut self, labels: &[String], selected: usize, battle: bool, enabled: bool) {
-        let step = if battle { 103 } else { 161 };
+        let step = if battle {
+            103
+        } else {
+            161.min(1196 / labels.len().max(1) as i32)
+        };
         let left = if battle {
             1260 - step * labels.len() as i32
         } else {
