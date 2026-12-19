@@ -181,6 +181,12 @@ pub fn profile(
     let dim = regs[REG_TEXTURE0_DIMENSIONS];
 
     if z == 125. / 256. && dim == 0x01000100 {
+        // The Result chevrons share the portrait depth and texture size.
+        // Keep both next to their caption while its header slides in.
+        let [u, v, ..] = vertices[0][2];
+        if right - x == 7. && bottom - y == 10. && v * 256. == 90. && matches!(u * 256., 1. | 8.) {
+            return;
+        }
         // Use a single origin even when the art spans several textures.
         for v in vertices {
             v[0][0] = 400. + (v[0][0] - 400.) * BASE / aspect;
@@ -226,5 +232,65 @@ pub fn profile(
         let p = &mut v[0];
         p[0] = (left + p[0] * sx + (w - 1280.) * 0.5) * 400. / w;
         p[1] = (dy + (p[1] - origin) * sy - top) * 240. / h;
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use zakuro_gpu::{
+        registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG},
+        shader::ShaderUnit,
+    };
+
+    fn draw(aspect: f32, bounds: [f32; 4], z: f32, uv: [f32; 2], textured: bool) -> [f32; 4] {
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = u32::from(textured);
+        regs[REG_TEXTURE0_DIMENSIONS] = if textured { 0x01000100 } else { 0x00400020 };
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        let mut quad = [[[0.; 4]; 16]; 4];
+        let [l, t, r, b] = bounds;
+        quad[0][0] = [l, t, z / 256., 1.];
+        quad[0][2] = [uv[0] / 256., uv[1] / 256., 0., 1.];
+        quad[3][0] = [r, b, z / 256., 1.];
+        profile(aspect, &regs, &vs, &mut quad);
+        [quad[0][0][0], quad[0][0][1], quad[3][0][0], quad[3][0][1]]
+    }
+
+    #[test]
+    fn result_arrows_stay_with_caption_and_wing_tiles_stay_together() {
+        for aspect in [TALL, WIDE, ULTRA] {
+            for (x, u) in [(17., 1.), (80., 8.)] {
+                let a = [x, 1., x + 7., 11.];
+                assert_eq!(draw(aspect, a, 125., [u, 90.], true), a);
+            }
+            let wing = draw(aspect, [124., -12., 156., 38.], 125., [0., 206.], true);
+            let arm = draw(aspect, [156., -12., 212., 194.], 125., [0., 0.], true);
+            let body = draw(aspect, [212., -12., 412., 244.], 125., [56., 0.], true);
+            assert_eq!(wing[2], arm[0]);
+            assert_eq!(arm[2], body[0]);
+            assert!(((body[2] - wing[0]) * aspect - 288. * BASE).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn stat_plate_clears_mp_and_contains_untextured_fill() {
+        for aspect in [TALL, WIDE, ULTRA] {
+            let mp = draw(aspect, [98., 64., 190., 82.], 40., [0., 71.], true);
+            let plate = draw(aspect, [-22., 179., 180., 196.], 40., [8., 35.], true);
+            let fill = draw(aspect, [68., 184., 73., 189.], 35., [0., 0.], false);
+            assert!(mp[2] < plate[0]);
+            assert!(
+                plate[0] < fill[0]
+                    && plate[1] < fill[1]
+                    && plate[2] > fill[2]
+                    && plate[3] > fill[3]
+            );
+            let (w, h) = crate::ui::extent(aspect);
+            let right = plate[2] * w as f32 / 400. - (w as f32 - 1280.) * 0.5;
+            let bottom = plate[3] * h as f32 / 240. - (h as f32 - 720.) * 0.5;
+            assert!((right - 520.).abs() < 0.001 && bottom < 216.);
+        }
     }
 }
