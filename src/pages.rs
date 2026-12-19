@@ -196,6 +196,34 @@ fn consecutive_level_ups_use_distinct_rewards() {
     assert_eq!(reward_offset(u32::MAX, u32::MAX - 1), None);
 }
 
+// The stat block contains base attributes, maximum HP/MP, then the five
+// equipped attributes. The two words after those are current HP/MP.
+// Both the prior reward snapshot and live Flynn have this layout.
+fn allot_values(read: impl Fn(u32) -> Option<u16>) -> Option<[u16; 7]> {
+    let mut values = [0; 7];
+    for (value, offset) in values.iter_mut().zip([14, 16, 18, 20, 22, 10, 12]) {
+        *value = read(offset)?;
+    }
+    Some(values)
+}
+
+#[test]
+fn allocation_uses_equipped_attributes_and_maximum_vitals() {
+    let reward = [7, 7, 93, 14, 14, 238, 127, 9, 9, 95, 16, 16, 83, 93];
+    let assigned = [7, 7, 98, 14, 14, 245, 130, 9, 9, 100, 16, 16, 245, 130];
+    let first = [7, 7, 7, 7, 7, 68, 49, 7, 7, 7, 7, 7, 16, 49];
+    for (words, expected) in [
+        (reward, [9, 9, 95, 16, 16, 238, 127]),
+        (assigned, [9, 9, 100, 16, 16, 245, 130]),
+        (first, [7, 7, 7, 7, 7, 68, 49]),
+    ] {
+        assert_eq!(
+            allot_values(|off| words.get(off as usize / 2).copied()),
+            Some(expected)
+        );
+    }
+}
+
 pub fn level(m: &Memory) -> Option<View> {
     let r = ptr(m, 0x44dc20)?;
     let stage = m.plain_read32(r + 0x352c)?;
@@ -243,11 +271,8 @@ pub fn level(m: &Memory) -> Option<View> {
     if row >= 5 || left > total || total > 99 {
         return None;
     }
-    let (mut old, mut new) = ([0; 7], [0; 7]);
-    for i in 0..7 {
-        old[i] = half(m, record + 0x16 + 2 * i as u32)?;
-        new[i] = half(m, p + 0xa2 + 2 * i as u32)?;
-    }
+    let old = allot_values(|offset| half(m, record + 0x16 + offset))?;
+    let new = allot_values(|offset| half(m, p + 0xa2 + offset))?;
     let stats = Level {
         keys,
         help,
