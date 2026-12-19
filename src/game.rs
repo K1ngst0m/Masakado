@@ -521,6 +521,35 @@ fn engage(m: &Memory) -> Option<View> {
 pub(crate) fn actions(m: &Memory) -> Option<View> {
     read_actions(m, false)
 }
+// Looking up or down replaces the field strip with just Back and OK.
+// Those keys alone also occur in menus. Require live, matching player
+// and automap controllers before keeping the map through the transition.
+fn field_camera(m: &Memory, strip: &[u8], changing: bool) -> Option<View> {
+    const EMPTY: u32 = 0x510012;
+    let slots: [u32; 6] =
+        std::array::from_fn(|i| u32::from_le_bytes(strip[4 * i..4 * i + 4].try_into().unwrap()));
+    let inspecting = slots == [EMPTY, EMPTY, EMPTY, EMPTY, 0x20002, 0x10001];
+    if !inspecting && !(changing && slots == [EMPTY, EMPTY, 0x1e0004, 0x490003, 0x510002, 0x10001])
+    {
+        return None;
+    }
+    let player = ptr(m, 0x447600)?;
+    let chart = ptr(m, 0x44cdf0)?;
+    if ptr(m, 0x43da90).is_some()
+        || m.plain_read32(player + 4)? != 8
+        || m.plain_read32(player + 12)? != m.plain_read32(chart + 12)?
+        || m.plain_read32(player + 16)? != m.plain_read32(chart + 16)?
+    {
+        return None;
+    }
+    let keys = if changing {
+        Vec::new()
+    } else {
+        vec![Action(Pad::B, "Back"), Action(Pad::A, "OK")]
+    };
+    Some(View::Field(crate::chart::Chart::read(m)?, keys))
+}
+
 // Changing the quest can reconfigure Brief while the list remains active.
 pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
     let root = ptr(m, 0x43da2c)?;
@@ -529,6 +558,11 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
         return None;
     }
     let b = bytes(m, root + 0x494, 60)?;
+    if b[48] == 1 && !changing && (phase == 1 || b[16..20] == [2, 0, 2, 0]) {
+        if let Some(view) = field_camera(m, &b, phase == 1) {
+            return Some(view);
+        }
+    }
     // The Tavern owns its keys during the first four ticks of entry.
     if b[48] != 1
         || (phase == 1 && !changing && b[8..12] != [4, 0, 0x50, 0] && b[12..16] != [3, 0, 0x24, 0])
