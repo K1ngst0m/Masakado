@@ -18,7 +18,8 @@ pub(crate) fn observe_field(
     if vertices.len() != 4 || regs[REG_TEXTURE_CONFIG] & 1 == 0 || SIGN_OVER_MAP.get() {
         return;
     }
-    let height = match regs[REG_TEXTURE0_DIMENSIONS] {
+    let dimensions = regs[REG_TEXTURE0_DIMENSIONS];
+    let height = match dimensions {
         0x0100_0080 => 120.,
         0x0100_0040 | 0x0040_0040 => 48.,
         _ => return,
@@ -31,8 +32,8 @@ pub(crate) fn observe_field(
     let (width, height) = extent(aspect);
     let m = &vs.float_uniforms;
     let [left, top, width_map, height_map] = MINI_FRAME;
-    // Reject the sign if all four corners are on the same side of the map.
-    let mut outside = 15;
+    let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY);
     for vertex in vertices {
         let [x, y, z, _] = vertex[0];
         let dot = |[a, b, c, d]: [f32; 4]| a * x + b * y + c * z + d;
@@ -46,12 +47,22 @@ pub(crate) fn observe_field(
         if !x.is_finite() || !y.is_finite() {
             return;
         }
-        outside &= u8::from(x < left as f32)
-            | (u8::from(x >= (left + width_map) as f32) << 1)
-            | (u8::from(y < top as f32) << 2)
-            | (u8::from(y >= (top + height_map) as f32) << 3);
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
     }
-    if outside == 0 {
+    // A turn in Naraku also sweeps distant, edge-on 64x64 markers
+    // across the map. Only let an isolated icon dim the map when it
+    // can display a key glyph. Text strips and Enter always count.
+    if dimensions == 0x0040_0040 && (x1 - x0).min(y1 - y0) < 16. {
+        return;
+    }
+    if x1 >= left as f32
+        && x0 < (left + width_map) as f32
+        && y1 >= top as f32
+        && y0 < (top + height_map) as f32
+    {
         SIGN_OVER_MAP.set(true);
     }
 }
@@ -353,6 +364,30 @@ mod tests {
                 assert_eq!(SIGN_OVER_MAP.replace(false), covered);
             }
         }
+    }
+
+    #[test]
+    fn distant_edge_on_icon_does_not_dim_map_during_a_turn() {
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x0040_0040;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[0] = [0., 1., 0., 0.];
+        vs.float_uniforms[1] = [1., 0., 0., 0.];
+        vs.float_uniforms[3] = [0., 0., 1., 0.];
+        // Project to an 11 x 21 box in the minimap, like the remote
+        // marker at f10770 of 58-breakfast.
+        let mut quad =
+            [(-540., 260.), (-540., 212.), (-555., 260.), (-555., 212.)].map(|(x, y)| {
+                let mut v = [[0.; 4]; 16];
+                v[0] = [x, y, 900., 1.];
+                v
+            });
+        observe_field(1.6, &regs, &vs, &mut quad);
+        assert!(!SIGN_OVER_MAP.replace(false));
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x0100_0040;
+        observe_field(1.6, &regs, &vs, &mut quad);
+        assert!(SIGN_OVER_MAP.replace(false));
     }
 
     #[test]
