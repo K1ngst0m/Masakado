@@ -1,0 +1,101 @@
+//! Live guest regions in 400×240 source pixels, placed on the same logical
+//! canvas for SDL, shared Vulkan presentation and offline captures.
+use super::*;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Region {
+    pub source: Box2,
+    pub dest: Box2,
+}
+
+impl Ui {
+    pub(crate) fn regions(&self) -> Vec<Region> {
+        let [w, h] = self.viewport;
+        let (top, left) = ((720 - h) / 2, (1280 - w) / 2);
+        let mut out = Vec::new();
+        let mut add = |source, dest| out.push(Region { source, dest });
+        match &self.previous {
+            View::Files { .. } => {
+                // Retain the complete preview above two selectable files.
+                // Extend only the outermost background column in the margins.
+                let height = 598 - top;
+                let width = (height * 400 + 112) / 224;
+                let x = (1280 - width) / 2;
+                add([399, 0, 1, 224], [left, top, x - left, height]);
+                add([0, 0, 400, 224], [x, top, width, height]);
+                add([399, 0, 1, 224], [x + width, top, 1280 - left - (x + width), height]);
+            }
+            View::Status(_) | View::Skills(_) => {
+                // Keep the portrait at native height including the original
+                // overlapping wings and header. Reflow vitals beside attributes.
+                let right = 1280 - left;
+                let width = (226 * h + 120) / 240;
+                let x = right - width;
+                if x > 520 {
+                    add([174, 0, 1, 240], [520, top, x - 520, h]);
+                }
+                add([174, 0, 226, 240], [x, top, width, h]);
+                add([0, 11, 174, 23], [0, 0, 520, 69]);
+                add([0, 35, 190, 80], [0, 76, 266, 112]);
+                add([0, 115, 180, 104], [268, 70, 252, 146]);
+            }
+            View::Challenges(_) | View::Book(_) | View::Mido(_) | View::Shop(_) => {
+                add([0, 0, 400, 240], [20, 110, 720, 432])
+            }
+            _ => (),
+        }
+        out
+    }
+    pub(super) fn files(
+        &mut self,
+        slots: &[Option<crate::pages::Slot>],
+        row: usize,
+        saving: bool,
+        empty: &str,
+    ) {
+        let label = if saving { "Save" } else { "Load" };
+        for (i, slot) in slots.iter().enumerate() {
+            let x = 15 + 633 * i as i32;
+            let on = i == row;
+            let y = 615 - (9. * self.motion.lift(i)).round() as i32;
+            let area = [x, y, 617, 100];
+            let fg = if on { PAPER } else { INK };
+            self.rect([x - 3, y - 3, 623, 106], if on { LIME } else { INK }, 255);
+            self.rect(area, if on { 0x08090a } else { 0xf1f0f2 }, 255);
+            self.art
+                .sprite(&mut self.canvas, "partypanel", 2, 0, area, 0.12);
+            self.rect([x, y, 111, 38], if on { LIME } else { 0xffab00 }, 255);
+            self.text([x, y, 111, 38], INK, 26., &format!("{label} 0{}", i + 1));
+            if let Some(s) = slot {
+                self.align([x + 118, y, 191, 38], fg, 30., &s.name, 0.);
+                self.text([x + 298, y, 97, 38], fg, 24., &format!("Lv. {}", s.level));
+                let t = s.seconds;
+                self.align(
+                    [x + 395, y, 209, 38],
+                    fg,
+                    28.,
+                    &format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
+                    1.,
+                );
+                self.align(
+                    [x + 6, y + 41, 321, 52],
+                    if on { LIME } else { INK },
+                    27.,
+                    &s.place,
+                    0.,
+                );
+                for (j, &id) in s.party.iter().enumerate() {
+                    let cell = [x + 330 + 70 * j as i32, y + 49, 66, 33];
+                    self.rect(cell, INK, 180);
+                    if j == 0 || id != 0 {
+                        self.art.eye(&mut self.canvas, id, cell, 1.);
+                    }
+                }
+            } else {
+                self.text([x + 113, y, 481, 100], fg, 30., empty);
+            }
+            self.hits.push((area, Intent::Files(i)));
+        }
+        self.actions_at(&[Action(Pad::B, "Back"), Action(Pad::A, "OK")], 1230, 8);
+    }
+}

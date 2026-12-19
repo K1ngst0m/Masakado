@@ -5,6 +5,8 @@ mod destinations;
 mod fill;
 mod hints;
 mod mido;
+mod scene;
+pub(crate) use scene::Region;
 mod shop;
 mod skills;
 mod status;
@@ -22,6 +24,7 @@ const GOLD: u32 = 0xffda83;
 const PAPER: u32 = 0xf8f7ee;
 type Box2 = [i32; 4];
 pub struct Ui {
+    viewport: [i32; 2],
     canvas: Pixmap,
     panel: camp::Panel,
     previews: std::collections::HashMap<u16, Option<Pixmap>>,
@@ -50,6 +53,7 @@ impl Ui {
     pub fn new(title: Option<&zakuro_fs::Title>, aspect: f32) -> Result<Self> {
         let art = title.map(crate::iv_art::Atlas::load).unwrap_or_default();
         Ok(Self {
+            viewport: [extent(aspect).0 as i32, extent(aspect).1 as i32],
             previews: Default::default(),
             motion: Default::default(),
             actor_motion: Default::default(),
@@ -156,6 +160,7 @@ impl Ui {
             self.target_since = None;
         }
         let (context, row) = match view {
+            View::Files { row, .. } => (601, *row),
             View::Title {
                 row, audio: false, ..
             } => (600, *row),
@@ -647,48 +652,7 @@ impl Ui {
                 saving,
                 empty,
             } => {
-                // Keep the status preview on the left and put the two files over the model.
-                self.rect([688, 162, 554, 392], INK, 241);
-                self.text(
-                    [704, 163, 522, 54],
-                    GOLD,
-                    36.,
-                    if *saving { "Save" } else { "Load" },
-                );
-                for (i, slot) in slots.iter().enumerate() {
-                    let y = 222 + 154 * i as i32;
-                    let active = i == *row;
-                    let b = [702, y, 526, 146];
-                    self.rect(b, if active { 0x294032 } else { 0x1b2329 }, 255);
-                    self.rect([702, y, 5, 146], if active { LIME } else { 0x47575e }, 255);
-                    self.text(
-                        [708, y, 72, 52],
-                        if active { LIME } else { PAPER },
-                        30.,
-                        &format!("{:02}", i + 1),
-                    );
-                    if let Some(slot) = slot {
-                        self.text([778, y, 282, 52], PAPER, 36., &slot.name);
-                        self.text(
-                            [1060, y, 156, 52],
-                            GOLD,
-                            29.,
-                            &format!("Lv. {}", slot.level),
-                        );
-                        self.text([720, y + 50, 496, 43], PAPER, 28., &slot.place);
-                        let t = slot.seconds;
-                        self.text(
-                            [720, y + 93, 496, 43],
-                            0xacc9ca,
-                            27.,
-                            &format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
-                        );
-                    } else {
-                        self.text([778, y, 376, 146], PAPER, 32., empty)
-                    }
-                    self.hits.push((b, Intent::Files(i)));
-                }
-                self.actions_at(&[Action(Pad::B, "Back"), Action(Pad::A, "OK")], 1220, 574);
+                self.files(slots, *row, *saving, empty);
             }
             View::Town(v) => self.town(v),
             View::Challenges(v) => self.challenges(v),
@@ -1009,16 +973,37 @@ impl Ui {
             quality: FilterQuality::Bilinear,
             ..Default::default()
         };
-        let transform = if let Some([x, y, rw, rh]) = self.detail_rect() {
-            out.fill(tiny_skia::Color::from_rgba8(9, 13, 15, 255));
-            Transform::from_scale(rw / *w as f32, rh / *h as f32).post_translate(
-                x + (width - 1280) as f32 * 0.5,
-                y + (height - 720) as f32 * 0.5,
-            )
+        let regions = self.regions();
+        if regions.is_empty() {
+            out.draw_pixmap(
+                0,
+                0,
+                src,
+                &paint,
+                Transform::from_scale(width as f32 / *w as f32, height as f32 / *h as f32),
+                None,
+            );
         } else {
-            Transform::from_scale(width as f32 / *w as f32, height as f32 / *h as f32)
-        };
-        out.draw_pixmap(0, 0, src, &paint, transform, None);
+            out.fill(tiny_skia::Color::BLACK);
+            for scene::Region {
+                source: [sx, sy, sw, sh],
+                dest: [x, y, rw, rh],
+            } in regions
+            {
+                let edge = |x: i32, n: u32, k: u32| (x as u32 * n + k / 2) / k;
+                let (l, t) = (edge(sx, *w, 400), edge(sy, *h, 240));
+                let (r, b) = (edge(sx + sw, *w, 400), edge(sy + sh, *h, 240));
+                let area = tiny_skia::IntRect::from_xywh(l as i32, t as i32, r - l, b - t).unwrap();
+                let tile = src.clone_rect(area).unwrap();
+                let transform =
+                    Transform::from_scale(rw as f32 / (r - l) as f32, rh as f32 / (b - t) as f32)
+                        .post_translate(
+                            x as f32 + (width - 1280) as f32 * 0.5,
+                            y as f32 + (height - 720) as f32 * 0.5,
+                        );
+                out.draw_pixmap(0, 0, tile.as_ref(), &paint, transform, None);
+            }
+        }
         if self.previous != View::Hidden {
             let layer = self.layer();
             let (x, y) = (

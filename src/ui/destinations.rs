@@ -2,20 +2,6 @@ use super::*;
 use crate::{quest::Challenges, town::Town};
 
 impl Ui {
-    // The live quest sheet fills the guest top screen. Fit the entire image
-    // beside the list at the same scale in the capture and both SDL paths.
-    pub fn detail_rect(&self) -> Option<[f32; 4]> {
-        matches!(
-            self.previous,
-            View::Status(_)
-                | View::Challenges(_)
-                | View::Book(_)
-                | View::Skills(_)
-                | View::Mido(_)
-                | View::Shop(_)
-        )
-        .then_some([20., 110., 720., 432.])
-    }
     pub(super) fn travel_help(&mut self, [x, y, w, h]: Box2, lines: &[String; 2]) {
         self.plate([x, y, w, h], false);
         for (i, line) in lines.iter().enumerate() {

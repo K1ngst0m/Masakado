@@ -44,6 +44,7 @@ impl Hero {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Slot {
+    pub party: [u16; 4],
     pub name: String,
     pub level: u16,
     pub seconds: u32,
@@ -80,6 +81,12 @@ pub fn files(m: &Memory) -> Option<View> {
             None
         } else {
             Some(Slot {
+                party: [
+                    0,
+                    half(m, at + 0x5c)?,
+                    half(m, at + 0x5e)?,
+                    half(m, at + 0x60)?,
+                ],
                 name,
                 level,
                 seconds,

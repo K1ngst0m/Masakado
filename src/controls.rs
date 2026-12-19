@@ -30,7 +30,7 @@ pub enum Intent {
 }
 impl Controls {
     pub fn apply(&mut self, view: &View, i: &mut InputState, click: Option<Intent>) {
-        if matches!(view, View::Title { audio: false, .. }) {
+        if matches!(view, View::Title { audio: false, .. } | View::Files { .. }) {
             for (a, b) in [(Pad::LEFT, Pad::UP), (Pad::RIGHT, Pad::DOWN)] {
                 if i.buttons.contains(a) {
                     i.buttons.remove(a);

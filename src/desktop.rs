@@ -282,10 +282,10 @@ impl Desktop {
             return Ok(false);
         }
         let (w, h) = crate::ui::extent(aspect);
-        let detail = ui.and_then(crate::ui::Ui::detail_rect);
+        let regions = ui.map(crate::ui::Ui::regions).unwrap_or_default();
         let begin = self.stages.map(|_| Instant::now());
         let pixels = {
-            let ui = if detail.is_some() { None } else { ui };
+            let ui = if !regions.is_empty() { None } else { ui };
             let target = self.target(creator, pictures, (w, h))?;
             let [cw, ch] = ui.map_or([0, 0], |v| [v.layer().width(), v.layer().height()]);
             let params = zakuro_gpu::DisplayParams {
@@ -319,9 +319,8 @@ impl Desktop {
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
         let dst = viewport(self.canvas.output_size()?, aspect);
-        self.canvas
-            .copy(&frame.texture, None, detail_view(dst, detail))?;
-        if let (Some(ui), Some(_)) = (ui, detail) {
+        self.draw_scene(&frame.texture, dst, &regions)?;
+        if let Some(ui) = ui.filter(|_| !regions.is_empty()) {
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
             let res = self.draw_layer(creator, &mut pictures.details, ui, dst);
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
@@ -362,16 +361,39 @@ impl Desktop {
         let dst = viewport(self.canvas.output_size()?, aspect);
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
-        self.canvas.copy(
-            t,
-            None,
-            detail_view(dst, ui.and_then(crate::ui::Ui::detail_rect)),
-        )?;
+        self.draw_scene(t, dst, &ui.map(crate::ui::Ui::regions).unwrap_or_default())?;
         if let Some(ui) = ui {
             self.draw_layer(creator, overlay, ui, dst)?;
         }
         self.read_capture()?;
         self.present();
+        Ok(())
+    }
+    fn draw_scene(
+        &mut self,
+        tex: &Texture<'_>,
+        dst: FRect,
+        regions: &[crate::ui::Region],
+    ) -> Result<()> {
+        if regions.is_empty() {
+            self.canvas.copy(tex, None, dst)?;
+            return Ok(());
+        }
+        let size = tex.query();
+        let k = (dst.w / 1280.).min(dst.h / 720.);
+        for region in regions {
+            let [sx, sy, sw, sh] = region.source.map(|i| i as f32);
+            let [x, y, w, h] = region.dest.map(|i| i as f32);
+            let (u, v) = (size.width as f32 / 400., size.height as f32 / 240.);
+            let src = FRect::new(sx * u, sy * v, sw * u, sh * v);
+            let rect = FRect::new(
+                dst.x + dst.w * 0.5 + (x - 640.) * k,
+                dst.y + dst.h * 0.5 + (y - 360.) * k,
+                w * k,
+                h * k,
+            );
+            self.canvas.copy(tex, src, rect)?;
+        }
         Ok(())
     }
     fn draw_layer<'a>(
@@ -428,18 +450,6 @@ impl Desktop {
         self.canvas.copy(tex, None, rect)?;
         Ok(())
     }
-}
-fn detail_view(dst: FRect, detail: Option<[f32; 4]>) -> FRect {
-    let Some([x, y, w, h]) = detail else {
-        return dst;
-    };
-    let k = (dst.w / 1280.).min(dst.h / 720.);
-    FRect::new(
-        dst.x + dst.w * 0.5 + (x - 640.) * k,
-        dst.y + dst.h * 0.5 + (y - 360.) * k,
-        w * k,
-        h * k,
-    )
 }
 fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
     let height = (h as f32).min(w as f32 / aspect);
