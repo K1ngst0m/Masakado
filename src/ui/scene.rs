@@ -37,6 +37,22 @@ impl Ui {
         let talking = sheet_dialogue(&self.previous);
         let mut dialogue_edge = None;
         match &self.previous {
+            View::Level(_) => {
+                // The level sheet extends 25 pixels beyond the usual stat
+                // bars. Retain the +N cells and the full-height portrait.
+                let width = (184 * h + 120) / 240;
+                let seam = 1280 - width;
+                let y = top + (34 * h + 120) / 240;
+                add([216, 0, 184, 240], [seam, top, width, h]);
+                add([0, 0, 216, 34], [0, top, seam, y - top]);
+                let height = 216 - y;
+                let side = seam * 42 / 100;
+                add([0, 34, 190, 81], [0, y, side, height]);
+                add([0, 115, 216, 83], [side + 2, y, side, height]);
+                let x = side * 2 + 4;
+                add([6, 198, 105, 20], [x, y + height / 2 - 30, seam - x, 22]);
+                add([18, 218, 173, 22], [x, y + height / 2 + 4, seam - x, 16]);
+            }
             View::Apps(v) if matches!(v.mode, 4 | 7) => {
                 add([0, 163, 400, 77], [0, 474, 1280, 246]);
             }

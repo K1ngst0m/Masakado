@@ -128,7 +128,8 @@ pub fn files(m: &Memory) -> Option<View> {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
-    pub phase: u32,
+    pub help: [String; 2],
+    pub keys: Vec<crate::game::Action>,
     pub row: usize,
     pub left: u32,
     pub total: u32,
@@ -142,10 +143,23 @@ pub fn level(m: &Memory) -> Option<View> {
     }
     let p = ptr(m, 0x43e2ac)?;
     let phase = m.plain_read32(r + 0x3534)?;
+    // The tutorial and the final question are normal message windows.
+    // Directional input edits a stat only while the editor owns the strip.
+    if phase != 3 {
+        return (matches!(phase, 2 | 4))
+            .then(|| crate::game::read_actions(m, true))
+            .flatten();
+    }
+    let root = ptr(m, 0x43da2c)?;
+    let help = [0x4d0, 0x510].map(|off| string(m, root + off, 64).unwrap_or_default());
+    let keys = match crate::game::read_actions(m, true) {
+        Some(View::Actions(keys)) => keys,
+        _ => vec![],
+    };
     let left = m.plain_read32(r + 0xcfcc)?;
     let total = m.plain_read32(r + 0xcfd0)?;
     let row = m.plain_read32(r + 0xcff4)? as usize;
-    if !(2..=4).contains(&phase) || row >= 5 || left > total || total > 99 {
+    if row >= 5 || left > total || total > 99 {
         return None;
     }
     let (mut old, mut new) = ([0; 7], [0; 7]);
@@ -154,7 +168,8 @@ pub fn level(m: &Memory) -> Option<View> {
         new[i] = half(m, p + 0xa2 + 2 * i as u32)?;
     }
     Some(View::Level(Level {
-        phase,
+        keys,
+        help,
         row,
         left,
         total,

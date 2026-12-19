@@ -23,6 +23,7 @@ pub enum Intent {
     Ally(usize),
     Enemy(usize),
     Move(usize),
+    Stat(usize, Pad),
     Engage,
     Key(Pad),
     Title(usize),
@@ -110,6 +111,15 @@ impl Controls {
         }
         self.attempts += 1;
         let (from, to) = match (view, intent) {
+            (View::Level(v), Intent::Stat(to, dir)) if to < 5 => {
+                if v.row == to
+                    && !(dir == Pad::LEFT && v.new[to] > v.old[to]
+                        || dir == Pad::RIGHT && v.left > 0)
+                {
+                    return;
+                }
+                (v.row, to)
+            }
             (View::Files { row, .. }, Intent::Files(to)) => (*row, to),
             (View::Apps(v), Intent::Move(to))
                 if v.mode == 3
@@ -278,7 +288,11 @@ impl Controls {
         let key = if let Intent::Key(key) = intent {
             key
         } else if from == to {
-            Pad::A
+            if let Intent::Stat(_, dir) = intent {
+                dir
+            } else {
+                Pad::A
+            }
         } else {
             self.goal = Some(intent);
             match intent {

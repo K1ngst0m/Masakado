@@ -511,6 +511,21 @@ impl Atlas {
                         if bank == "status" && matches!(index, 32 | 80 | 154 | 184) {
                             pic = tint(pic, [255, 174, 0]);
                         }
+                        if bank == "levelupresult" {
+                            // The guest reuses the same chevron mask for unfocused rows.
+                            if matches!(index, 278 | 279) {
+                                sprites.insert(
+                                    (g, index as u16 | 0x8000),
+                                    tint(pic.clone(), [117; 3]),
+                                );
+                            }
+                            match index {
+                                133 | 143 | 144 | 158..=162 => pic = tint(pic, [0; 3]),
+                                163 | 170..=174 | 278 | 279 => pic = tint(pic, [165, 255, 53]),
+                                164 => pic = tint(pic, [95; 3]),
+                                _ => (),
+                            }
+                        }
                         if bank == "saveload" {
                             match index {
                                 34 | 41 => pic = tint(pic, [27, 26, 25]),

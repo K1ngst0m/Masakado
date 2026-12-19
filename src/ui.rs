@@ -8,6 +8,7 @@ mod destinations;
 mod entrance;
 mod entry;
 mod fill;
+mod growth;
 mod hints;
 mod ink;
 mod mido;
@@ -228,6 +229,7 @@ impl Ui {
                 (_, Some(row)) => (604, row),
                 _ => (603, v.row),
             },
+            View::Level(v) => (606, v.row),
             View::Skills(v) => (602, v.row),
             View::Files { row, .. } => (601, *row),
             View::Title {
@@ -704,62 +706,7 @@ impl Ui {
             }
             View::Battle(b) => self.battle(b),
             View::ResultNext => self.actions_at(&[Action(Pad::A, "Next")], 795, 14),
-            View::Level(v) => {
-                self.rect([770, 76, 484, 539], INK, 243);
-                self.text(
-                    [779, 82, 460, 60],
-                    GOLD,
-                    37.,
-                    &format!("Remaining     {} / {}", v.left, v.total),
-                );
-                for (idx, stat) in [
-                    "Strength",
-                    "Dexterity",
-                    "Magic",
-                    "Agility",
-                    "Luck",
-                    "HP",
-                    "MP",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let y = 151 + idx as i32 * 63;
-                    let on = idx == v.row && v.phase == 3;
-                    if on {
-                        self.rect([784, y, 456, 56], 0x385537, 255);
-                    }
-                    self.text([788, y, 201, 56], PAPER, 31., stat);
-                    self.text([990, y, 78, 56], PAPER, 29., &v.old[idx].to_string());
-                    self.text(
-                        [1080, y, 126, 56],
-                        if v.old[idx] != v.new[idx] {
-                            LIME
-                        } else {
-                            PAPER
-                        },
-                        32.,
-                        &format!("< {} >", v.new[idx]),
-                    );
-                    if on {
-                        self.hits.push(([1078, y, 58, 56], Intent::Key(Pad::LEFT)));
-                        self.hits.push(([1142, y, 78, 56], Intent::Key(Pad::RIGHT)));
-                    }
-                }
-                if v.phase == 3 {
-                    self.actions_at(
-                        &[
-                            Action(Pad::X, "Equal"),
-                            Action(Pad::B, "Reset"),
-                            Action(Pad::A, if v.left == 0 { "OK" } else { "Allot" }),
-                        ],
-                        1250,
-                        642,
-                    )
-                } else {
-                    self.actions_at(&[Action(Pad::A, "Next")], 1250, 642)
-                }
-            }
+            View::Level(v) => self.level(v),
             View::Hidden => (),
             View::Field(c, a) => self.chart(c, a),
             View::Actions(a) => self.actions(a),
