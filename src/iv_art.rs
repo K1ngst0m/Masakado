@@ -202,6 +202,174 @@ fn tint(mut img: Pixmap, tone: [u8; 3]) -> Pixmap {
     }
     img
 }
+// Masakado UI blits adapted from Dagda ui/scaled.rs.
+const UNIT: f32 = 1. / 255.;
+type Axis = [(usize, f32); 2];
+
+fn taps(at: usize, len: u32, scale: f32, offset: f32) -> Axis {
+    let p = (at as f32 + 0.5) * scale + offset;
+    let frac = (p + 0.5).fract();
+    let index = |v: f32| (v as usize).min(len as usize - 1);
+    [(index(p - 0.5), 1. - frac), (index(p - 0.5 + 1.), frac)]
+}
+
+#[inline]
+fn over(out: &mut [u8; 4], s: [f32; 4], alpha: f32) {
+    if s[3] == 0. {
+        return;
+    }
+    let inv = 1. - s[3] * alpha;
+    for k in 0..4 {
+        let v = (out[k] as f32 * UNIT) * inv + s[k] * alpha;
+        // At 1.5 * 2^23 the f32 spacing is one. Adding a byte
+        // rounds to nearest-even and leaves it in the low eight bits.
+        out[k] = (v * 255. + 12_582_912.).to_bits() as u8;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn blend_two(pixels: &mut [[u8; 4]; 2], value: std::arch::x86_64::__m256, alpha: f32) {
+    use std::arch::x86_64::*;
+    // SAFETY: two RGBA pixels occupy exactly eight bytes. Transparent
+    // pixels are premultiplied, so the same math is identity.
+    unsafe {
+        let s = _mm256_mul_ps(value, _mm256_set1_ps(alpha));
+        let inv = _mm256_sub_ps(_mm256_set1_ps(1.), _mm256_permute_ps::<255>(s));
+        let dst = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64(
+            pixels.as_ptr().cast(),
+        )));
+        let v = _mm256_add_ps(
+            _mm256_mul_ps(_mm256_mul_ps(dst, _mm256_set1_ps(UNIT)), inv),
+            s,
+        );
+        let words = _mm256_castps_si256(_mm256_add_ps(
+            _mm256_mul_ps(v, _mm256_set1_ps(255.)),
+            _mm256_set1_ps(12_582_912.),
+        ));
+        let bytes = _mm256_shuffle_epi8(words, _mm256_set1_epi64x(0xffff_ffff_0c08_0400u64 as i64));
+        let pair = _mm_unpacklo_epi32(
+            _mm256_castsi256_si128(bytes),
+            _mm256_extracti128_si256::<1>(bytes),
+        );
+        _mm_storel_epi64(pixels.as_mut_ptr().cast(), pair);
+    }
+}
+
+// Process a pair of adjacent pixels per vector. Do not interpolate the
+// horizontal pair separately: the reference multiplies the two weights
+// before touching the source colour, then accumulates in raster order.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sample_pairs(
+    src: &[[u8; 4]],
+    stride: usize,
+    xs: &[Axis],
+    ys: Axis,
+    pixels: &mut [[u8; 4]],
+    alpha: f32,
+) {
+    use std::arch::x86_64::*;
+    let row = |y: usize| &src[y * stride..][..stride];
+    let sample = |row: &[[u8; 4]], (i, u): (usize, f32), (j, v): (usize, f32), wy: f32| {
+        let px = _mm_set_epi32(0, 0, i32::from_ne_bytes(row[j]), i32::from_ne_bytes(row[i]));
+        let rgba = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(px));
+        let wx = _mm256_set_m128(_mm_set1_ps(v), _mm_set1_ps(u));
+        let weight = _mm256_mul_ps(wx, _mm256_set1_ps(wy));
+        _mm256_mul_ps(weight, _mm256_mul_ps(rgba, _mm256_set1_ps(UNIT)))
+    };
+    let [(top, a), (bottom, b)] = ys;
+    let (top, bottom) = (row(top), row(bottom));
+    let pair = |&[x, y]: &[Axis; 2]| {
+        let mut s = sample(top, x[0], y[0], a);
+        s = _mm256_add_ps(s, sample(top, x[1], y[1], a));
+        s = _mm256_add_ps(s, sample(bottom, x[0], y[0], b));
+        _mm256_add_ps(s, sample(bottom, x[1], y[1], b))
+    };
+    let (pairs, tail) = xs.as_chunks::<2>();
+    for (xy, d) in pairs.iter().zip(pixels.as_chunks_mut::<2>().0) {
+        // SAFETY: same AVX2 requirement and exactly two output pixels.
+        unsafe {
+            blend_two(d, pair(xy), alpha);
+        }
+    }
+    if let [x] = tail {
+        let mut s = [0.; 4];
+        // SAFETY: a clipped last column has just one complete RGBA pixel.
+        unsafe {
+            _mm_storeu_ps(s.as_mut_ptr(), _mm256_castps256_ps128(pair(&[*x, *x])));
+        }
+        over(&mut pixels[xs.len() - 1], s, alpha);
+    }
+}
+// The same clamped bilinear taps and nearest-even rounding as Dagda scaled.rs.
+// Small command tiles do not need a raster pipeline or a transformed path.
+fn scaled(
+    dst: &mut Pixmap,
+    src: &Pixmap,
+    transform: Transform,
+    alpha: f32,
+    [x, y, w, h]: Box2,
+) -> bool {
+    if transform.is_translate() || transform.is_identity() {
+        return false;
+    }
+    let Some(inv) = transform.invert() else {
+        return false;
+    };
+    let left = x.max(0) as usize;
+    let top = y.max(0) as usize;
+    let right = x.saturating_add(w).clamp(0, dst.width() as i32) as usize;
+    let bottom = y.saturating_add(h).clamp(0, dst.height() as i32) as usize;
+    if right <= left || bottom <= top {
+        return true;
+    }
+    let pitch = src.width() as usize;
+    let stride = dst.width() as usize;
+    let input = src.data().as_chunks::<4>().0;
+    let output = dst.data_mut().as_chunks_mut::<4>().0;
+
+    let cols: Vec<_> = (left..right)
+        .map(|i| taps(i, src.width(), inv.sx, inv.tx))
+        .collect();
+    let vector = {
+        #[cfg(target_arch = "x86_64")]
+        {
+            std::is_x86_feature_detected!("avx2")
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            false
+        }
+    };
+    for j in top..bottom {
+        let ys = taps(j, src.height(), inv.sy, inv.ty);
+        let row = &mut output[j * stride + left..j * stride + right];
+        if vector {
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: AVX2 was detected. All taps are clamped before sampling.
+            unsafe {
+                sample_pairs(input, pitch, &cols, ys, row, alpha)
+            };
+            continue;
+        }
+        for (pixel, xs) in row.iter_mut().zip(&cols) {
+            let mut color = [0.; 4];
+            for (r, wy) in ys {
+                for &(i, wx) in xs {
+                    let c = input[r * pitch + i];
+                    for k in 0..4 {
+                        color[k] += (wx * wy) * (c[k] as f32 * UNIT);
+                    }
+                }
+            }
+            over(pixel, color, alpha);
+        }
+    }
+    true
+}
+
 fn blit(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, opacity: f32) -> bool {
     if w <= 0 || h <= 0 || !opacity.is_finite() {
         return false;
@@ -214,6 +382,9 @@ fn blit(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, opacity: f32) -> boo
         x as f32,
         y as f32,
     );
+    if scaled(dst, src, transform, opacity.clamp(0., 1.), [x, y, w, h]) {
+        return true;
+    }
     dst.draw_pixmap(
         0,
         0,
@@ -374,5 +545,90 @@ impl Atlas {
             .get(bank)
             .and_then(|b| b.get(&(group, index)))
             .is_some_and(|p| blit(dst, p, rect, opacity))
+    }
+}
+#[cfg(test)]
+mod scaled_tests {
+    use super::*;
+    #[test]
+    fn matches_skia_on_position_alpha_and_clipped_edges() {
+        let mut random = 83u32;
+        let mut next = || {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            (random >> 24) as u8
+        };
+        let mut image = |w, h| {
+            let mut p = Pixmap::new(w, h).unwrap();
+            for v in p.data_mut() {
+                *v = next();
+            }
+            premultiply(p.data_mut().as_chunks_mut::<4>().0);
+            p
+        };
+        for (sw, sh, w, h) in [
+            (91, 145, 59, 94),
+            (91, 145, 41, 64),
+            (24, 24, 42, 42),
+            (52, 18, 56, 36),
+            (34, 34, 66, 66),
+            (46, 46, 82, 82),
+            (24, 24, 62, 62),
+            (64, 64, 112, 112),
+            (2, 2, 183, 9),
+            (89, 51, 293, 118),
+            (12, 12, 29, 29),
+            (3, 5, 4, 1),
+            (400, 3, 100, 3),
+        ] {
+            let src = image(sw, sh);
+            for (x, y) in [
+                (0, 0),
+                (17, 31),
+                (-9, 7),
+                (299, 132),
+                (12, -10),
+                (183, 61),
+                (1247, 679),
+                (408, 209),
+            ] {
+                for alpha in [1., 0.57, 0.42, 0.8, 0.001, 0., 0.93] {
+                    let mut dst = image(
+                        if x > 300 { 1280 } else { 320 },
+                        if y > 140 { 720 } else { 160 },
+                    );
+                    let mut base = dst.clone();
+                    let tr = Transform::from_row(
+                        w as f32 / sw as f32,
+                        0.,
+                        0.,
+                        h as f32 / sh as f32,
+                        x as f32,
+                        y as f32,
+                    );
+                    base.draw_pixmap(
+                        0,
+                        0,
+                        src.as_ref(),
+                        &PixmapPaint {
+                            opacity: alpha,
+                            quality: FilterQuality::Bilinear,
+                            ..Default::default()
+                        },
+                        tr,
+                        None,
+                    );
+                    blit(&mut dst, &src, [x, y, w, h], alpha);
+                    assert!(
+                        base.data() == dst.data(),
+                        "src={sw}x{sh} dst={x},{y} {w}x{h} alpha={alpha} n={}",
+                        base.data()
+                            .iter()
+                            .zip(dst.data())
+                            .filter(|(a, b)| a != b)
+                            .count()
+                    );
+                }
+            }
+        }
     }
 }
