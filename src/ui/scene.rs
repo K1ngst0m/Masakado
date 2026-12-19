@@ -39,7 +39,7 @@ impl Ui {
                 add([0, 35, 190, 80], [0, 76, 266, 112]);
                 add([0, 115, 180, 104], [268, 70, 252, 146]);
             }
-            View::Challenges(_) | View::Book(_) | View::Mido(_) | View::Shop(_) => {
+            View::Book(_) | View::Mido(_) | View::Shop(_) => {
                 add([0, 0, 400, 240], [20, 110, 720, 432])
             }
             _ => (),

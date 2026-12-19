@@ -217,7 +217,10 @@ impl View {
             Self::Town(t) => ("town", t.row),
             Self::Challenges(q) => match q.sort {
                 Some(i) => ("quest_sort", i),
-                None => ("challenges", q.start + q.row),
+                None => (
+                    if q.main { "main_quests" } else { "challenges" },
+                    q.start + q.row,
+                ),
             },
             Self::Status(v) => (v.tag, v.row),
             Self::Shop(v) => (v.tag, v.cursor()),

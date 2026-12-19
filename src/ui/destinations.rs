@@ -91,60 +91,204 @@ impl Ui {
             row[20 * 4..740 * 4].fill(0);
         }
     }
+    fn quest_body(&mut self, body: &[Vec<(String, bool)>]) {
+        let mut px = (290. / body.len().max(1) as f32).clamp(20., 34.);
+        let width = |s: &str| {
+            let font = self.font.as_scaled(32.);
+            s.chars()
+                .map(|ch| font.h_advance(font.glyph_id(ch)))
+                .sum::<f32>()
+        };
+        for line in body {
+            let w = line.iter().map(|(s, _)| width(s)).sum::<f32>();
+            px = px.min(734. * 32. / w.max(1.));
+        }
+        let line_height = (px * 1.17).min(326. / body.len().max(1) as f32).round() as i32;
+        for (i, line) in body.iter().enumerate() {
+            let mut x = 47.;
+            let y = 213 + i as i32 * line_height;
+            for (text, red) in line {
+                let font = self.font.as_scaled(px);
+                let w = text
+                    .chars()
+                    .map(|ch| font.h_advance(font.glyph_id(ch)))
+                    .sum::<f32>();
+                self.align(
+                    [x as i32, y, w.ceil() as i32 + 13, line_height],
+                    if *red { 0xb11d08 } else { INK },
+                    px,
+                    text,
+                    0.,
+                );
+                x += w;
+            }
+        }
+    }
     pub(super) fn challenges(&mut self, v: &Challenges) {
         self.canvas
             .data_mut()
             .copy_from_slice(self.panel.backdrop.data());
-        self.detail_window();
-        self.rect([20, 56, 1238, 42], 0x090a0b, 242);
-        self.rect([20, 96, 1238, 2], 0xffa800, 255);
-        self.align([36, 54, 635, 42], GOLD, 33., "Challenge Quest", 0.);
-        self.rect([766, 110, 492, 34], 0xffa800, 255);
-        self.text([766, 110, 393, 34], INK, 27., "Quest");
-        self.text([1159, 110, 99, 34], INK, 27., "Status");
-        for (i, r) in v.rows.iter().enumerate() {
-            let y = 146 + 40 * i as i32;
-            let selected = i == v.row;
-            self.destination([766, y, 492, 40], "", i, selected, v.sort.is_none());
-            if r.new {
-                self.rect([788, y + 8, 52, 24], 0xb40b08, 255);
-                self.text([785, y + 7, 58, 26], 0xffef4a, 23., "NEW");
-            }
-            let left = if r.new { 842 } else { 793 };
-            let right = if r.taken || v.delivery { 1159 } else { 1256 };
+        let selected = &v.rows[v.row];
+        let sheet = &v.sheet;
+        self.rect([28, 36, 778, 587], 0xf4f1eb, 255);
+        self.art.sprite(
+            &mut self.canvas,
+            "partypanel",
+            2,
+            0,
+            [28, 36, 778, 587],
+            0.15,
+        );
+        self.rect([28, 36, 778, 53], 0x08090b, 255);
+        self.align([42, 36, 537, 53], PAPER, 36., &selected.name, 0.);
+        for i in 0..8 {
+            self.art.sprite(
+                &mut self.canvas,
+                "quest",
+                0,
+                if i < sheet.stars { 5 } else { 6 },
+                [580 + i as i32 * 27, 50, 25, 25],
+                1.,
+            );
+        }
+        self.rect([28, 89, 778, 43], 0x28282b, 255);
+        self.rect([28, 89, 382, 43], 0xffa000, 255);
+        for i in 0..21 {
+            self.rect([410, 89 + i, 21 - i, 43 - i * 2], 0xffa000, 255);
+        }
+        self.text([35, 89, 98, 43], INK, 25., "Client");
+        self.align([132, 89, 271, 43], INK, 29., &sheet.client, 0.);
+        self.text([433, 89, 109, 43], GOLD, 25., "Reward");
+        self.align([542, 89, 252, 43], PAPER, 28., &sheet.reward, 0.);
+        self.rect([28, 132, 778, 72], PAPER, 244);
+        self.rect([28, 132, 111, 72], 0x343031, 255);
+        self.text([28, 132, 111, 72], PAPER, 28., "Task");
+        for (i, line) in sheet.task.lines().take(2).enumerate() {
             self.align(
-                [left, y, right - left, 40],
-                if selected { LIME } else { INK },
-                28.,
-                &r.name,
+                [
+                    145,
+                    132 + 35 * i as i32,
+                    657,
+                    if sheet.task.contains('\n') { 36 } else { 72 },
+                ],
+                INK,
+                30.,
+                line,
                 0.,
             );
-            if v.delivery {
-                self.rect([1159, y + 5, 96, 30], 0x67288c, 255);
-                self.text([1159, y + 5, 96, 30], PAPER, 23., "Delivery");
-            } else if r.taken {
-                self.rect([1160, y + 6, 92, 28], 0x80ed84, 255);
-                self.text([1160, y + 6, 92, 28], INK, 24., "Taken");
+        }
+        self.rect([28, 201, 778, 4], INK, 255);
+        self.quest_body(&sheet.body);
+        if selected.done || selected.status == "Taken" {
+            self.art.sprite(
+                &mut self.canvas,
+                "quest",
+                0,
+                if selected.done { 43 } else { 42 },
+                [563, 535, 222, 81],
+                0.83,
+            );
+        }
+        self.align([42, 551, 500, 50], INK, 29., &sheet.tally, 0.);
+        self.rect([28, 621, 778, 3], 0xffa000, 255);
+        self.rect([825, 36, 428, 53], INK, 255);
+        self.align(
+            [832, 36, 304, 53],
+            GOLD,
+            31.,
+            if v.main {
+                "Main Quest"
+            } else {
+                "Challenge Quest"
+            },
+            0.,
+        );
+        self.align(
+            [1126, 36, 121, 53],
+            PAPER,
+            25.,
+            &format!("{} / {}", v.start + v.row + 1, v.total),
+            1.,
+        );
+        self.rect([825, 89, 428, 34], 0xffa000, 255);
+        self.text([825, 89, 303, 34], INK, 26., "Quest");
+        self.text(
+            [1128, 89, 125, 34],
+            INK,
+            25.,
+            if v.main { "Progress" } else { "Status" },
+        );
+        let step = if v.rows.len() > 9 { 49 } else { 54 };
+        for (i, r) in v.rows.iter().enumerate() {
+            let y = 123 + i as i32 * step;
+            let on = i == v.row && v.sort.is_none();
+            self.destination(
+                [825, y, 428, step],
+                "",
+                i,
+                on,
+                v.sort.is_none() && !v.switching,
+            );
+            let mut left = 850;
+            if r.new {
+                self.rect([842, y + step / 2 - 12, 53, 24], 0xb40b08, 255);
+                self.text([840, y + step / 2 - 13, 57, 26], 0xffef4a, 21., "NEW");
+                left = 897;
+            }
+            let right = if r.status.is_empty() { 1249 } else { 1152 };
+            let fg = if on { LIME } else { INK };
+            if r.name.len() > ((right - left) / 13) as usize {
+                let split = r
+                    .name
+                    .match_indices(' ')
+                    .min_by_key(|(k, _)| k.abs_diff(r.name.len() / 2))
+                    .map(|(k, _)| k)
+                    .unwrap_or(r.name.len());
+                let (a, b) = r.name.split_at(split);
+                for (k, part) in [a, b.trim()].iter().enumerate() {
+                    self.align(
+                        [left, y + (step / 2) * k as i32, right - left, step / 2],
+                        fg,
+                        24.,
+                        part,
+                        0.,
+                    )
+                }
+            } else {
+                self.align([left, y, right - left, step], fg, 27., &r.name, 0.);
+            }
+            if !r.status.is_empty() {
+                let (bg, text) = match r.status {
+                    "Delivery" => (0x712e8e, PAPER),
+                    "Done" => (0x19191c, 0xffb639),
+                    _ => (0x9cfa65, INK),
+                };
+                self.rect([1153, y + step / 2 - 15, 94, 30], bg, 255);
+                self.text([1153, y + step / 2 - 15, 94, 30], text, 23., r.status);
             }
         }
         if let Some(row) = v.sort {
-            self.rect([753, 107, 515, 442], 0x030507, 161);
-            self.plate([851, 164, 320, 291], false);
-            self.text([851, 164, 320, 40], GOLD, 29., "Sort");
+            self.rect([815, 29, 447, 596], INK, 163);
+            self.rect([864, 155, 347, 42], 0xffa000, 255);
+            self.text([864, 155, 347, 42], INK, 29., "Sort");
             for (i, label) in ["Time", "Type", "Difficulty", "Incomplete", "Repeatable"]
                 .iter()
                 .enumerate()
             {
                 self.destination(
-                    [859, 206 + i as i32 * 48, 304, 48],
+                    [864, 197 + i as i32 * 49, 347, 49],
                     label,
                     i,
                     i == row,
                     true,
-                )
+                );
             }
+            self.travel_help([28, 629, 778, 82], &v.help);
+        } else {
+            let tab = if sheet.brief { "Brief" } else { "Info" };
+            self.rect([28, 624, 125, 38], 0x91ef40, 255);
+            self.text([28, 624, 125, 38], INK, 26., tab);
         }
-        self.travel_help([20, 564, 1238, 76], &v.help);
-        self.actions_at(&v.keys, 1258, 654);
+        self.actions_at(&v.keys, 1253, 652);
     }
 }

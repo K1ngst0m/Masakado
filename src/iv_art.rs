@@ -446,6 +446,7 @@ impl Atlas {
             ("levelupresult", &[0]),
             ("NUMBERFONT", &[2]),
             ("saveload", &[0]),
+            ("quest", &[0]),
         ] {
             let Some(raw) = read(t, &format!("tex/{bank}.ttd")) else {
                 continue;
@@ -457,7 +458,21 @@ impl Atlas {
                     continue;
                 };
                 for (index, r) in meta.entries.chunks_exact(20).enumerate() {
-                    if let Some(pic) = tile(&img, r) {
+                    if bank == "quest" && !matches!(index, 5 | 6 | 42 | 43) {
+                        continue;
+                    }
+                    if let Some(mut pic) = tile(&img, r) {
+                        if bank == "quest" {
+                            pic = tint(
+                                pic,
+                                match index {
+                                    5 => [255, 212, 0],
+                                    6 => [126, 125, 128],
+                                    42 => [66, 148, 23],
+                                    _ => [216, 136, 24],
+                                },
+                            );
+                        }
                         sprites.insert((g, index as u16), pic);
                     }
                 }

@@ -175,7 +175,7 @@ impl Controls {
                 (v.start + v.row, to)
             }
             (View::Town(v), Intent::Move(to)) if to < v.rows.len() => (v.row, to),
-            (View::Challenges(v), Intent::Move(to)) => match v.sort {
+            (View::Challenges(v), Intent::Move(to)) if !v.switching => match v.sort {
                 Some(i) if to < 5 => (i, to),
                 None if to < v.rows.len() => (v.row, to),
                 _ => return,
