@@ -13,6 +13,7 @@ use skills::{field_skill, skill_window};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camp {
     pub members: Vec<(usize, Hero)>,
+    pub candle: Option<crate::battle::Partner>,
     pub stock: Stock,
     pub loadout: Vec<Option<crate::shop::Item>>,
     pub reserves: Vec<Option<Hero>>,
@@ -231,6 +232,7 @@ impl Camp {
         }
         Some(View::Camp(Self {
             members,
+            candle: crate::battle::Partner::candle(m, s),
             stock,
             reserves,
             loadout: if parent == "Equip" {
@@ -510,6 +512,7 @@ pub(crate) fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inventory {
+    pub candle: Option<crate::battle::Partner>,
     pub dimmed: u16,
     pub list: Vec<crate::battle::Entry>,
     pub row: usize,
@@ -620,6 +623,7 @@ impl Inventory {
             _ => vec![],
         };
         Some(Self {
+            candle: crate::battle::Partner::candle(m, s),
             dimmed,
             list,
             row: row as usize,

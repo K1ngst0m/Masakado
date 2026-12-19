@@ -8,6 +8,9 @@ impl Ui {
             .copy_from_slice(self.panel.backdrop.data());
         self.rect([42, 12, 1196, 48], 0, 255);
         self.iv_name([77, 19, 540, 34], 0xffaf00, "Play Log", 0.);
+        if let Some(p) = &v.candle {
+            self.candle_strip(p, 906, 21);
+        }
         for (i, (label, value)) in v.lines.iter().enumerate() {
             let y = 79 + i as i32 * 117;
             self.rect([105, y + 4, 1050, 103], 0x050305, 166);
@@ -37,6 +40,7 @@ mod tests {
     fn arrows_follow_the_same_bounds_as_the_five_rows() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut v = PlayLog {
+            candle: None,
             first: 0,
             count: 12,
             lines: vec![("Time".into(), "0H 5M".into()); 5],

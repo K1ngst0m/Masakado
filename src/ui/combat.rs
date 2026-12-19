@@ -293,6 +293,53 @@ impl Ui {
         }
     }
 
+    pub(super) fn candle_strip(&mut self, p: &crate::battle::Partner, x: i32, y: i32) {
+        self.rect([x, y, 314, 30], 0x060608, 246);
+        self.art
+            .eye_key(&mut self.canvas, p.portrait(), [x + 2, y + 1, 56, 28], 1.);
+        self.art.sprite(
+            &mut self.canvas,
+            "common",
+            0,
+            0,
+            [x + 60, y + 2, 96, 26],
+            1.,
+        );
+        self.iv_name([x + 64, y + 4, 88, 22], 0, &p.name, 0.);
+        self.partner_hp(p, x + 161, y, 87, 56);
+    }
+
+    fn partner_hp(&mut self, p: &crate::battle::Partner, x: i32, y: i32, bar: i32, number: i32) {
+        let low = crate::pages::low_hp(p.hp, p.max_hp);
+        self.art
+            .sprite(&mut self.canvas, "battlelow", 0, 6, [x, y + 5, 24, 14], 1.);
+        self.art.sprite(
+            &mut self.canvas,
+            "battlelow",
+            0,
+            8,
+            [x + 4, y + 20, bar, 5],
+            1.,
+        );
+        let width = (bar * i32::from(p.hp) / i32::from(p.max_hp)).max(i32::from(p.hp > 0));
+        if width > 0 {
+            self.art.sprite(
+                &mut self.canvas,
+                "battlelow",
+                0,
+                if low { 11 } else { 10 },
+                [x + 4, y + 20, width, 5],
+                1.,
+            );
+        }
+        self.iv_number(
+            [x + 5 + bar, y + 3, number, 24],
+            if low { 0xff3931 } else { 0xffffff },
+            &p.hp.to_string(),
+            1.,
+        );
+    }
+
     pub(super) fn battle(&mut self, b: &Battle) {
         // Effects already draws one column per party member on the top screen.
         if b.mode == 2 && !b.auto {
@@ -305,7 +352,12 @@ impl Ui {
         }
         let formation = cards::Formation::new(self.clearance.bottom(), b.partner.is_some());
         self.battle_cards(b, formation);
-        if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
+        if let (Some(p), Some(y)) = (
+            b.partner.as_ref().filter(|p| p.is_candle()),
+            formation.partner_y,
+        ) {
+            self.candle_strip(p, 38, y);
+        } else if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
             let acting = b.actor == 4 && (b.mode == 31 || b.auto && b.mode == 32);
             let eye = p.portrait();
             self.rect([38, y, 270, 30], 0, 235);
@@ -333,41 +385,8 @@ impl Ui {
                     None,
                 );
             }
-            let low = crate::pages::low_hp(p.hp, p.max_hp);
             self.iv_name([left, y + 4, 178 - left, 22], 0xffffff, &p.name, 0.);
-            self.art.sprite(
-                &mut self.canvas,
-                "battlelow",
-                0,
-                6,
-                [182, y + 5, 24, 14],
-                1.,
-            );
-            self.art.sprite(
-                &mut self.canvas,
-                "battlelow",
-                0,
-                8,
-                [186, y + 20, 76, 5],
-                1.,
-            );
-            let pixels = (76 * i32::from(p.hp) / i32::from(p.max_hp)).max(i32::from(p.hp > 0));
-            if pixels > 0 {
-                self.art.sprite(
-                    &mut self.canvas,
-                    "battlelow",
-                    0,
-                    if low { 11 } else { 10 },
-                    [186, y + 20, pixels, 5],
-                    1.,
-                );
-            }
-            self.iv_number(
-                [263, y + 3, 41, 24],
-                if low { 0xff3931 } else { 0xffffff },
-                &p.hp.to_string(),
-                1.,
-            );
+            self.partner_hp(p, 182, y, 76, 41);
             if let Some(label) = self.feedback.visible.labels[8] {
                 label.draw(&self.art, &mut self.canvas, 324, y + 15, 110);
             }

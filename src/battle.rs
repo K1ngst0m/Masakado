@@ -398,8 +398,37 @@ fn partner_x(mode: u32, actor: u32, tick: u32) -> Option<u16> {
 }
 
 impl Partner {
+    // The trial uses the guest slot with a demon record instead of a
+    // Samurai NPC. Its unmodified 1720 base HP is not the gauge maximum.
+    const CANDLE: u16 = 671;
+    fn candle_hp(read: impl Fn(u32) -> Option<u16>) -> Option<(u16, u16)> {
+        // Leaving Tsukiji clears the species, but leaves the HP behind.
+        if read(0x46)? != Self::CANDLE {
+            return None;
+        }
+        let hp = read(0x2a)?;
+        let max_hp = read(0xe)?;
+        (max_hp != 0 && hp <= max_hp).then_some((hp, max_hp))
+    }
+    pub(crate) fn candle(m: &Memory, s: u32) -> Option<Self> {
+        let (hp, max_hp) = Self::candle_hp(|offset| half(m, s + 0x9198 + offset))?;
+        let (names, count) = table(m, 1, 1, 32)?;
+        if u32::from(Self::CANDLE) >= count {
+            return None;
+        }
+        Some(Self {
+            id: Self::CANDLE,
+            name: string(m, names + u32::from(Self::CANDLE) * 32, 32)?,
+            hp,
+            max_hp,
+        })
+    }
+    pub(crate) fn is_candle(&self) -> bool {
+        self.id == Self::CANDLE
+    }
     pub fn portrait(&self) -> u16 {
         match self.id {
+            Self::CANDLE => 352,
             3 => 457,
             4 => 456,
             5 => 458,
@@ -411,8 +440,12 @@ impl Partner {
         let s = ptr(m, 0x43e2ac)?;
         let guest = s + 0x9198;
         // 1201 is shared by the Samurai. The NPC ID follows their entire record.
+        let species = half(m, guest + 0x46)?;
+        if species == Self::CANDLE {
+            return Self::candle(m, s);
+        }
         let id = half(m, s + 0x979c)?;
-        if half(m, guest + 0x46)? != 1201 || !(3..=5).contains(&id) {
+        if species != 1201 || !(3..=5).contains(&id) {
             return None;
         }
         let index = u32::from(id - 2);
@@ -910,6 +943,24 @@ impl FeedbackQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tsukiji_uses_trial_maximum_and_ignores_residual_hp_after_leaving() {
+        let read = |id, hp| {
+            Partner::candle_hp(|off| match off {
+                0 => Some(1720),
+                0xe => Some(2000),
+                0x1c => Some(0),
+                0x2a => Some(hp),
+                0x46 => Some(id),
+                _ => None,
+            })
+        };
+        assert_eq!(read(671, 2000), Some((2000, 2000)));
+        assert_eq!(read(671, 1827), Some((1827, 2000)));
+        assert_eq!(read(671, 2001), None);
+        assert_eq!(read(0, 2000), None);
+        assert_eq!(read(1201, 228), None);
+    }
     #[test]
     fn supporting_samurai_flash_tracks_only_a_live_hp_loss() {
         let sample = |active, hp, tick| {

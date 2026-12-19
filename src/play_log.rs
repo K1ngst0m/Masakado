@@ -6,6 +6,7 @@ use zakuro_core::memory::Memory;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayLog {
+    pub candle: Option<crate::battle::Partner>,
     pub first: usize,
     pub count: usize,
     pub lines: Vec<(String, String)>,
@@ -66,6 +67,7 @@ impl PlayLog {
             _ => Vec::new(),
         };
         Some(View::PlayLog(Self {
+            candle: ptr(m, 0x43e2ac).and_then(|s| crate::battle::Partner::candle(m, s)),
             first: first as usize,
             count: count as usize,
             lines,
