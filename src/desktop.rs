@@ -62,6 +62,8 @@ pub struct Desktop {
     pub inspect: bool,
     pub pointer: Option<(f32, f32)>,
     pub clicked: bool,
+    pub mapper: bool,
+    pub mouse_held: bool,
     pub presented: u64,
     pub late: u64,
     overlay_revision: u64,
@@ -137,6 +139,8 @@ impl Desktop {
             inspect: false,
             pointer: None,
             clicked: false,
+            mapper: false,
+            mouse_held: false,
             presented: 0,
             late: 0,
             overlay_revision: 0,
@@ -214,6 +218,12 @@ impl Desktop {
         self.inspect = held(Key::F1) || axis(Axis::TriggerRight) > 0.5;
         self.peek = held(Key::Tab) || axis(Axis::TriggerLeft) > 0.5;
         let mouse = self.events.mouse_state();
+        self.mouse_held = mouse.left();
+        self.mapper = held(Key::M)
+            || self
+                .pad
+                .as_ref()
+                .is_some_and(|p| p.button(Button::RightStick));
         let rect = viewport(self.canvas.window().size(), aspect);
         let (x, y) = ((mouse.x() - rect.x) / rect.w, (mouse.y() - rect.y) / rect.h);
         self.pointer = ((0.0..1.).contains(&x) && (0.0..1.).contains(&y)).then_some((x, y));
@@ -509,6 +519,9 @@ impl Legends {
     }
 }
 pub fn legend(pad: Pad, gamepad: Option<Legends>) -> &'static str {
+    if pad == Pad::ZL {
+        return if gamepad.is_some() { "R3" } else { "M" };
+    }
     let Some(&(k, b, _)) = BINDINGS.iter().find(|(_, _, binding)| *binding == pad) else {
         return "";
     };

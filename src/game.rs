@@ -385,7 +385,7 @@ impl View {
             Self::ResultNext => ("results", 0),
             Self::Choice { row, .. } => ("choice", *row),
             Self::Engage(p) => ("engage", *p as usize),
-            Self::Field(c, _) => ("field", c.category as usize),
+            Self::Field(c, _) => (if c.open { "mapper" } else { "field" }, c.category as usize),
             Self::Actions(a) => ("actions", a.len()),
             Self::Hidden => ("hidden", 0),
             Self::Title { row, audio, .. } => (if *audio { "audio" } else { "title" }, *row),

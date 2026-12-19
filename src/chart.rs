@@ -12,6 +12,8 @@ pub struct Room {
     category: u8,
     x: i32,
     y: i32,
+    display: [i32; 2],
+    tint: [u8; 4],
     uv: [u16; 4],
 }
 #[derive(Debug, PartialEq, Clone)]
@@ -19,11 +21,15 @@ pub struct Chart {
     pub atlas: u32,
     pub title: String,
     pub category: u8,
-    pub x: i32,
-    pub y: i32,
+    pub player: Option<[i32; 2]>,
+    pub floor: i8,
+    pub buttons: [bool; 4],
+    pub pressed: [u8; 4],
+    pub zoomed_out: bool,
+    pub open: bool,
     pub heading: i32,
     rooms: Vec<Room>,
-    pub markers: Vec<(u16, i32, i32)>,
+    pub markers: Vec<(u16, [i32; 4], [u8; 4])>,
     cells: BTreeSet<(u8, i32, i32)>,
 }
 fn number(m: &Memory, at: u32) -> Option<i32> {
@@ -43,24 +49,34 @@ fn crop(m: &Memory, bank: u32, sprite: u16) -> Option<[u16; 4]> {
         half(m, uv + 6)?,
     ])
 }
+fn screen(m: &Memory, addr: u32) -> Option<i32> {
+    let x = m.plain_read32(addr)? as i32;
+    (x.unsigned_abs() < 65536).then_some(x)
+}
 impl Chart {
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, 0x44cdf0)?;
         let atlas = m.plain_read32(p + 40)?;
         let category = byte(m, p + 0x12200)?;
-        let x = m.plain_read32(p + 0xbc0)? as i32;
-        let y = m.plain_read32(p + 0xbc4)? as i32;
+        let floor = byte(m, p + 0xa0)? as i8;
+        // The guest retains the last player position on another floor.
+        let player = if byte(m, p + 0x1220c)? as i8 == floor {
+            Some([screen(m, p + 0x12204)?, screen(m, p + 0x12208)?])
+        } else {
+            None
+        };
+        let zoomed_out = byte(m, ptr(m, 0x43e2ac)? + 0xb61a)? == 6;
+        // The two zoom commands share one footprint. The outgoing
+        // button can still be lit after the scale changes.
+        let buttons =
+            [0, if zoomed_out { 1 } else { 3 }, 2, 4].map(|i| byte(m, p + 0x12328 + i) == Some(1));
+        let glow = |i: u32| byte(m, p + 0x96 + i).unwrap_or(0).min(4);
+        let pressed = [glow(0), glow(1).max(glow(3)), glow(2), glow(4)];
         let heading = number(m, p + 24)?.rem_euclid(360);
         let count = m.plain_read32(p + 0x61f0)?;
         let marks = m.plain_read32(p + 0x5ac8)?;
         let coverage = m.plain_read32(p + 0x121f4)?;
-        if !(1..100).contains(&atlas)
-            || count > 24
-            || marks > 256
-            || coverage > 1024
-            || x.unsigned_abs() > 65536
-            || y.unsigned_abs() > 65536
-        {
+        if !(1..100).contains(&atlas) || count > 24 || marks > 256 || coverage > 1024 {
             return None;
         }
         let mut rooms = Vec::new();
@@ -69,17 +85,26 @@ impl Chart {
             if half(m, r + 52)? == 0 || m.plain_read32(r)? != 51 {
                 continue;
             }
-            let Some(uv) = crop(m, 51, half(m, r + 8)?) else {
+            // Positions and sprite IDs belong to the displayed layer. The
+            // unscaled room origin remains the basis for discovery.
+            let sprite = half(m, r + 54)?;
+            if !(9000..10000).contains(&sprite) {
+                continue;
+            }
+            let Some(uv) = crop(m, 51, sprite) else {
                 continue;
             };
             rooms.push(Room {
                 category: byte(m, r + 4)?,
                 x: number(m, r + 12)?,
                 y: number(m, r + 16)?,
+                display: [screen(m, r + 56)?, screen(m, r + 60)?],
+                tint: m.plain_read32(r + 72)?.to_be_bytes(),
                 uv,
             })
         }
-        if rooms.is_empty() {
+        // Panning beyond the explored terrain must leave Center available.
+        if count == 0 {
             return None;
         }
         let mut markers = Vec::new();
@@ -88,16 +113,14 @@ impl Chart {
             if half(m, t + 52)? == 0 || m.plain_read32(t)? != 19 {
                 continue;
             }
-            let (w, h) = (number(m, t + 20)?, number(m, t + 24)?);
-            if (1..=64).contains(&w) && (1..=64).contains(&h) {
+            let id = half(m, t + 54)?;
+            let (w, h) = (screen(m, t + 64)?, screen(m, t + 68)?);
+            if (7000..8000).contains(&id) && (1..=64).contains(&w) && (1..=64).contains(&h) {
                 markers.push((
-                    match half(m, t + 54)? {
-                        current @ 7000..=7999 => current,
-                        _ => half(m, t + 8)?,
-                    },
-                    number(m, t + 12)? + w / 2,
-                    number(m, t + 16)? + h / 2,
-                ))
+                    id,
+                    [screen(m, t + 56)?, screen(m, t + 60)?, w, h],
+                    m.plain_read32(t + 72)?.to_be_bytes(),
+                ));
             }
         }
         let mut cells = BTreeSet::new();
@@ -116,8 +139,12 @@ impl Chart {
             atlas,
             title,
             category,
-            x,
-            y,
+            player,
+            floor,
+            buttons,
+            pressed,
+            zoomed_out,
+            open: false,
             heading,
             rooms,
             markers,
@@ -145,7 +172,7 @@ impl Terrain {
     pub fn ready(&self, c: &Chart) -> bool {
         c.atlas == self.id && self.texture.is_some()
     }
-    pub fn draw(&self, c: &Chart, out: &mut Pixmap, [cx, cy]: [i32; 2]) {
+    pub fn draw(&self, c: &Chart, out: &mut Pixmap, pane: Pane) {
         let Some(tex) = self.texture.as_ref() else {
             return;
         };
@@ -153,30 +180,35 @@ impl Terrain {
         let dst = out.data_mut().as_chunks_mut::<4>().0;
         let src = tex.data().as_chunks::<4>().0;
         let pitch = tex.width() as usize;
+        let [cx, cy] = pane.center;
+        let [rx, ry] = pane.half;
+        let scale = pane.scale;
         for r in &c.rooms {
             let [u, v, sw, sh] = r.uv;
             let w = i32::from(sw & 0x7fff);
             let h = i32::from(sh & 0x7fff);
-            let tint = if c.category == r.category {
-                [181, 255, 132]
-            } else {
-                [125, 149, 159]
-            };
-            if w + u as i32 > tex.width() as i32 || h + v as i32 > tex.height() as i32 {
+            let [red, green, blue, alpha] = r.tint;
+            if alpha == 0 || w + u as i32 > tex.width() as i32 || h + v as i32 > tex.height() as i32
+            {
                 continue;
             }
-            for dy in (c.y - r.y - 51).max(0)..(c.y - r.y + 51).min(h) {
-                let y = cy + 2 * (r.y + dy - c.y);
+            let [left, top] = r.display;
+            let (left, top) = (left - 160, top - 120);
+            let unit = if c.zoomed_out { 12 } else { 24 };
+            for dy in (-ry - top).max(0)..(ry - top).min(h) {
+                let y = cy + scale * (top + dy);
                 let sy = if sh & 0x8000 != 0 { h - 1 - dy } else { dy };
                 let offset = (v as usize + sy as usize) * pitch + u as usize;
                 let mut cell = -1;
                 let mut visible = false;
-                for dx in (c.x - r.x - 74).max(0)..(c.x - r.x + 74).min(w) {
-                    if dx / 24 != cell {
-                        cell = dx / 24;
-                        visible =
-                            c.cells
-                                .contains(&(r.category, r.x + 24 * cell, r.y + 24 * (dy / 24)));
+                for dx in (-rx - left).max(0)..(rx - left).min(w) {
+                    if dx / unit != cell {
+                        cell = dx / unit;
+                        visible = c.cells.contains(&(
+                            r.category,
+                            r.x + 24 * cell,
+                            r.y + 24 * (dy / unit),
+                        ));
                     }
                     if !visible {
                         continue;
@@ -186,11 +218,83 @@ impl Terrain {
                     if texel[3] == 0 {
                         continue;
                     }
-                    let x = cx + 2 * (r.x + dx - c.x);
-                    let i = y as usize * stride + x as usize;
-                    let color = modulate(texel, tint);
-                    dst[i..i + 2].fill(color);
-                    dst[i + stride..i + stride + 2].fill(color);
+                    let x = cx + scale * (left + dx);
+                    let color = modulate(texel, [red, green, blue]);
+                    let start = y as usize * stride + x as usize;
+                    for row in 0..scale as usize {
+                        let i = start + row * stride;
+                        let block = &mut dst[i..i + scale as usize];
+                        if alpha == 255 {
+                            block.fill(color);
+                        } else {
+                            let a = u16::from(alpha);
+                            for pixel in block {
+                                for j in 0..3 {
+                                    pixel[j] = ((u16::from(color[j]) * a
+                                        + u16::from(pixel[j]) * (255 - a)
+                                        + 127)
+                                        / 255) as u8;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Pane {
+    pub center: [i32; 2],
+    pub half: [i32; 2],
+    pub scale: i32,
+}
+impl Pane {
+    pub const MINI: Self = Self {
+        center: [1104, 211],
+        half: [74, 51],
+        scale: 2,
+    };
+    pub const FULL: Self = Self {
+        center: [528, 360],
+        half: [160, 102],
+        scale: 3,
+    };
+    // Clip in map coordinates so a partially visible staircase keeps its
+    // original scale and never writes into the title bar or the button rail.
+    pub fn glyph(self, out: &mut Pixmap, image: &Pixmap, [x, y, w, h]: [i32; 4], tint: [u8; 4]) {
+        let [rx, ry] = self.half;
+        let (x, y) = (x - 160, y - 120);
+        let scale = self.scale as usize;
+        let stride = out.width() as usize;
+        let dst = out.data_mut().as_chunks_mut::<4>().0;
+        let src = image.data().as_chunks::<4>().0;
+        let width = image.width() as i32;
+        for dy in (-ry - y).max(0)..(ry - y).min(h) {
+            let sy = dy * image.height() as i32 / h;
+            let top = (self.center[1] + self.scale * (y + dy)) as usize;
+            for dx in (-rx - x).max(0)..(rx - x).min(w) {
+                let texel = src[(sy * width + dx * width / w) as usize];
+                let alpha = (u32::from(texel[3]) * u32::from(tint[3]) + 127) / 255;
+                if alpha == 0 {
+                    continue;
+                }
+                let left = (self.center[0] + self.scale * (x + dx)) as usize;
+                let mut color = [255; 4];
+                for j in 0..3 {
+                    color[j] = ((u32::from(texel[j]) * u32::from(tint[j]) * u32::from(tint[3])
+                        + 32512)
+                        / 65025) as u8;
+                }
+                for line in top..top + scale {
+                    let at = line * stride + left;
+                    for pixel in &mut dst[at..at + scale] {
+                        for j in 0..3 {
+                            pixel[j] = color[j]
+                                + ((u32::from(pixel[j]) * (255 - alpha) + 127) / 255) as u8;
+                        }
+                    }
                 }
             }
         }
@@ -230,5 +334,23 @@ mod tests {
         assert_eq!(facing(359), facing(0));
         assert_eq!(facing(22), 4);
         assert_eq!(facing(23), 3);
+    }
+
+    #[test]
+    fn marker_edges_use_original_texels_and_live_layer_color() {
+        let mut image = Pixmap::new(2, 1).unwrap();
+        image
+            .data_mut()
+            .copy_from_slice(&[0, 0, 0, 255, 255, 255, 255, 255]);
+        let mut out = Pixmap::new(1280, 720).unwrap();
+        out.fill(tiny_skia::Color::BLACK);
+        let bounds = [-1, 18, 2, 1];
+        Pane::FULL.glyph(&mut out, &image, bounds, [255, 255, 255, 153]);
+        let row = (54 * 1280 + 48) * 4;
+        assert_eq!(&out.data()[row - 4..row], &[0, 0, 0, 255]);
+        assert_eq!(&out.data()[row..row + 4], &[153, 153, 153, 255]);
+        assert_eq!(&out.data()[row + 12..row + 16], &[0, 0, 0, 255]);
+        Pane::FULL.glyph(&mut out, &image, bounds, [180, 255, 131, 255]);
+        assert_eq!(&out.data()[row..row + 4], &[180, 255, 131, 255]);
     }
 }

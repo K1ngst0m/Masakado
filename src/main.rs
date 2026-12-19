@@ -9,6 +9,7 @@ mod desktop;
 mod game;
 mod iv;
 mod iv_art;
+mod mapper;
 mod mido;
 mod motion;
 mod options;
@@ -98,6 +99,7 @@ fn run() -> Result<()> {
     let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console), o.aspect)?;
     let mut view = game::View::read(&s.memory);
     let mut controls = controls::Controls::default();
+    let mut mapper = mapper::Mapper::default();
     let mut timing = if desktop.is_some() && developer_env("TIMING").is_some() {
         let mut f = BufWriter::new(fs::File::create(o.data.join("timing.tsv"))?);
         writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate\tinput_us\tcompose_us\tsdl_copy_us\textra\tui_revision")?;
@@ -131,20 +133,25 @@ fn run() -> Result<()> {
         };
         let mut input = replay.as_mut().map(|r| r.input(frame - 1)).unwrap_or(live);
         if !o.raw && !o.console {
-            let click = desktop
-                .as_ref()
-                .filter(|d| d.clicked && !d.peek && replay.is_none())
-                .and_then(|d| d.pointer)
-                .and_then(|(x, y)| {
-                    ui.hit(
-                        (
-                            0.5 + (x - 0.5) * (layout / projection::WIDE).max(1.),
-                            0.5 + (y - 0.5) * (projection::WIDE / layout).max(1.),
-                        ),
-                        desktop.as_ref().is_some_and(|d| d.inspect),
-                    )
-                });
-            controls.apply(&view, &mut input, click);
+            let device = desktop.as_ref().filter(|d| !d.peek && replay.is_none());
+            let pointer = device.and_then(|d| d.pointer).map(|(x, y)| {
+                (
+                    0.5 + (x - 0.5) * (layout / projection::WIDE).max(1.),
+                    0.5 + (y - 0.5) * (projection::WIDE / layout).max(1.),
+                )
+            });
+            let click = device
+                .filter(|d| d.clicked)
+                .and_then(|d| ui.hit(pointer?, d.inspect));
+            let drag = pointer.filter(|_| device.is_some_and(|d| d.mouse_held));
+            if device.is_some_and(|d| d.mapper) {
+                input
+                    .buttons
+                    .insert(zakuro_core::services::hid::PadState::ZL);
+            }
+            if !mapper.apply(&view, &mut input, click, drag) {
+                controls.apply(&view, &mut input, click);
+            }
         }
         if !o.console {
             s.gpu.immediate_transform = match &view {
@@ -180,6 +187,7 @@ fn run() -> Result<()> {
         completed = frame;
         if !o.console || o.trace {
             view.refresh(&s.memory);
+            mapper.sync(&mut view);
             layout = layout_for(&view, &s.memory);
             if !o.console {
                 ui.inspect(

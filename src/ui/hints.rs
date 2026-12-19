@@ -21,6 +21,7 @@ fn secondary(label: &str) -> bool {
             | "Camera"
             | "Attack"
             | "Menu"
+            | "Map"
             | "Auto"
             | "Fast-forward"
     )

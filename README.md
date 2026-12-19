@@ -11,6 +11,17 @@ target/release/masakado --game "$ROM" --data "$HOME/.local/share/masakado"
 
 Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders, Space/Backspace for Start/Select. Hold F1 or the right trigger to see the common controls for the current screen. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
 
+While the minimap is visible, click it or press M or the right stick to open Mapper. **The game keeps running.** Drag the map or pan with WASD, the arrows, the left stick or the D-pad.
+
+| Mapper | Keyboard | Steam Deck |
+| --- | --- | --- |
+| Floor up / down | Q / E | LB / RB |
+| Toggle zoom | Enter | A |
+| Return to your position | X | Y |
+| Close | Esc or M | B or right stick |
+
+Mapper sends touch input to the game. Closing it preserves the viewed floor, zoom and pan. Use Center to return to your floor without changing the zoom.
+
 For deterministic diagnostics use an isolated directory and a recording with its original clock.
 
 ```sh

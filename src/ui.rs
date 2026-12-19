@@ -10,6 +10,7 @@ mod fill;
 mod hints;
 mod ink;
 mod mido;
+mod navigator;
 mod paper;
 mod roster;
 mod scene;
@@ -454,97 +455,6 @@ impl Ui {
             );
         }
     }
-    fn chart(&mut self, c: &crate::chart::Chart, a: &[Action]) {
-        if !self.terrain.ready(c) {
-            return self.actions(a);
-        }
-        const CX: i32 = 1104;
-        const CY: i32 = 211;
-        // Composite the static IV backdrop and name once per floor.
-        // Copy the rendered texels directly on subsequent movement ticks.
-        if let Some((_, bg)) = self.map_panel.as_ref().filter(|(t, _)| t == &c.title) {
-            for (idx, row) in bg.data().chunks_exact(300 * 4).enumerate() {
-                let start = ((CY as usize - 147 + idx) * 1280 + CX as usize - 150) * 4;
-                self.canvas.data_mut()[start..start + row.len()].copy_from_slice(row);
-            }
-        } else {
-            self.rect([CX - 150, CY - 147, 300, 253], 0, 255);
-            self.art.sprite(
-                &mut self.canvas,
-                "commonbg",
-                0,
-                0,
-                [CX - 148, CY - 102, 296, 204],
-                1.,
-            );
-            for d in 0..41 {
-                let v = 51 - (d * 49 / 40) as u32;
-                self.rect([CX - 148, CY - 145 + d, 296, 1], v * 0x10101, 255);
-            }
-            self.iv_text([CX - 144, CY - 139, 288, 28], 0xffffff, &c.title, 0.5);
-            for y in [CY - 102, CY + 100] {
-                self.rect([CX - 148, y, 296, 2], 0xe8e8e8, 194);
-            }
-            if let Some(bg) = self
-                .canvas
-                .clone_rect(tiny_skia::IntRect::from_xywh(CX - 150, CY - 147, 300, 253).unwrap())
-            {
-                self.map_panel = Some((c.title.clone(), bg));
-            }
-        }
-        self.terrain.draw(c, &mut self.canvas, [CX, CY]);
-        for &(id, x, y) in &c.markers {
-            let (x, y) = (CX + 2 * (x - c.x), CY + 2 * (y - c.y));
-            if (x - CX).abs() <= 135 && (y - CY).abs() <= 89 {
-                if id / 1000 == 7 {
-                    self.art.sprite(
-                        &mut self.canvas,
-                        "icon",
-                        7,
-                        id % 1000,
-                        [x - 13, y - 13, 26, 26],
-                        1.,
-                    );
-                }
-            }
-        }
-        // IV provides eight distinct facing sprites. Anchor the cyan
-        // dot to the player's tile, not to the varying sprite center.
-        let dir = crate::chart::facing(c.heading);
-        let cone = [
-            [-14, -19, 28, 19],
-            [0, -18, 18, 18],
-            [0, -14, 19, 28],
-            [0, 0, 18, 18],
-            [-14, 0, 28, 19],
-            [-18, 0, 18, 18],
-            [-19, -14, 19, 28],
-            [-18, -18, 18, 18],
-        ];
-        let arrow = [
-            [-6, -12, 12, 16],
-            [-4, -9, 13, 13],
-            [-4, -6, 16, 12],
-            [-4, -4, 13, 13],
-            [-6, -4, 12, 16],
-            [-9, -4, 13, 13],
-            [-12, -6, 16, 12],
-            [-9, -9, 13, 13],
-        ];
-        for (base, [x, y, w, h], opacity) in [(9, cone[dir], 0.54), (1, arrow[dir], 1.)] {
-            self.art.sprite(
-                &mut self.canvas,
-                "mapnavi",
-                3,
-                base + dir as u16,
-                [CX + 2 * x, CY + 2 * y, 2 * w, 2 * h],
-                opacity,
-            );
-        }
-        for (i, chunk) in a.chunks(2).enumerate() {
-            self.actions_at(chunk, CX + 150, CY + 111 + 50 * i as i32)
-        }
-    }
     fn wrap<'a>(&self, text: &'a str, size: f32, width: i32) -> Vec<&'a str> {
         let font = self.font.as_scaled(size);
         let measure = |s: &str| {
@@ -729,6 +639,8 @@ impl Ui {
         // and their hit regions, and upload only the map's changed bounds.
         if let (View::Field(before, old), View::Field(now, new)) = (&self.previous, view) {
             if !pop_changed
+                && !before.open
+                && !now.open
                 && before.atlas == now.atlas
                 && self.terrain.ready(now)
                 && old == new

@@ -440,7 +440,7 @@ impl Atlas {
             ("battlelow", &[0, 1, 3]),
             ("partypanel", &[0, 1, 2]),
             ("commonbg", &[0]),
-            ("mapnavi", &[3]),
+            ("mapnavi", &[3, 4]),
             ("status", &[1]),
             ("common", &[0]),
             ("messagewindow", &[0, 2]),
@@ -461,7 +461,9 @@ impl Atlas {
                     continue;
                 };
                 for (index, r) in meta.entries.chunks_exact(20).enumerate() {
-                    if bank == "mapnavi" && !(1..=16).contains(&index) {
+                    if bank == "mapnavi"
+                        && !matches!((g, index), (3, 1..=16 | 21..=36) | (4, 21..=25))
+                    {
                         continue;
                     }
                     if bank == "status"
@@ -475,10 +477,10 @@ impl Atlas {
                         continue;
                     }
                     if let Some(mut pic) = tile(&img, r) {
-                        if bank == "mapnavi" {
+                        if bank == "mapnavi" && g == 3 {
                             pic = tint(
                                 pic,
-                                if index <= 8 {
+                                if matches!(index, 1..=8 | 21..=28) {
                                     [0, 255, 255]
                                 } else {
                                     [215, 0, 255]
@@ -541,7 +543,14 @@ impl Atlas {
         // IV modulates these white glyphs at draw time. Their tint is
         // fixed per map marker, so apply it once to premultiplied texels.
         if let Some(icons) = a.sprites.get_mut("icon") {
-            for (id, rgb) in [(1, 0x218ed6u32), (12, 0x008252), (18, 0xb5ff84)] {
+            for (id, rgb) in [
+                (1, 0x218ed6u32),
+                (2, 0x218ed6),
+                (41, 0x218ed6),
+                (42, 0x218ed6),
+                (12, 0x008252),
+                (52, 0x008252),
+            ] {
                 if let Some(sprite) = icons.get_mut(&(7, id)) {
                     for pixel in sprite.data_mut().chunks_exact_mut(4) {
                         for (c, tint) in pixel.iter_mut().zip(&rgb.to_be_bytes()[1..]) {
@@ -742,6 +751,14 @@ impl Atlas {
         self.commands
             .get(&(label, battle))
             .is_some_and(|pics| blit(dst, &pics[active as usize], rect, 1.))
+    }
+    pub(crate) fn map_glyph(&self, id: u16) -> Option<&Pixmap> {
+        let bank = match id / 1000 {
+            3 => "mapnavi",
+            7 => "icon",
+            _ => return None,
+        };
+        self.sprites.get(bank)?.get(&(id / 1000, id % 1000))
     }
     pub fn sprite(
         &self,
