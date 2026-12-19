@@ -238,3 +238,73 @@ pub(crate) fn party(m: &Memory) -> Option<Vec<(usize, Hero)>> {
     }
     Some(members)
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Apps {
+    pub points: u32,
+    pub rows: Vec<(String, String)>,
+    pub row: usize,
+    pub start: u32,
+    pub count: u32,
+    pub help: [String; 2],
+    pub sort: Option<usize>,
+    pub mode: u32,
+}
+pub fn apps(m: &Memory) -> Option<View> {
+    let u = ptr(m, 0x43dc88)?;
+    let mode = m.plain_read32(u + 8)?;
+    if !matches!(mode, 3 | 4 | 6 | 7) {
+        return None;
+    }
+    let root = ptr(m, 0x43da2c)?;
+    let row = m.plain_read32(u + 0x30)?;
+    let start = m.plain_read32(u + 0x34)?;
+    let count = m.plain_read32(u + 0x2a8)?;
+    if count > 141 || row >= 10 || start >= count || start + row >= count {
+        return None;
+    }
+    let sort = if mode == 6 {
+        let cursor = m.plain_read32(ptr(m, 0x43dd24)? + 0x7a8)?;
+        if cursor >= 4 {
+            return None;
+        }
+        Some(cursor as usize)
+    } else {
+        None
+    };
+    let state = ptr(m, 0x43e2ac)?;
+    let points = m.plain_read32(state + 0x9870)?;
+    let (base, len) = table(m, 11, 0, 64)?;
+    let mut rows = Vec::new();
+    for i in start..count.min(start + 10) {
+        let id = m.plain_read32(u + 0x74 + i * 4)?;
+        if id > 140 {
+            return None;
+        }
+        let record = (0..len.min(141))
+            .map(|n| base + n * 64)
+            .find(|&at| half(m, at + 32) == Some(id as u16))?;
+        let cost = half(m, record + 38)?;
+        let name = string(m, record, 32)?;
+        let owned = byte(m, state + 0x981e + id / 8)? & (1 << (id % 8)) != 0;
+        rows.push((
+            name,
+            if owned {
+                "Bought".into()
+            } else {
+                format!("{cost} AP")
+            },
+        ));
+    }
+    let help = [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?];
+    Some(View::Apps(Apps {
+        points,
+        rows,
+        row: row as usize,
+        start,
+        count,
+        help,
+        sort,
+        mode,
+    }))
+}

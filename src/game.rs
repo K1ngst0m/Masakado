@@ -20,6 +20,7 @@ pub enum View {
         section: u32,
     },
     Battle(Battle),
+    Apps(pages::Apps),
     Level(Level),
     ResultNext,
     Choice {
@@ -161,6 +162,7 @@ impl View {
             .or_else(|| choices(m))
             .or_else(|| pages::files(m))
             .or_else(|| pages::level(m))
+            .or_else(|| pages::apps(m))
             .or_else(|| pages::camp(m))
             .or_else(|| Battle::read(m).map(Self::Battle))
             .or_else(|| title(m))
@@ -176,6 +178,13 @@ impl View {
             }
             Self::Level(v) => ("level", v.row),
             Self::Battle(v) => v.tag(),
+            Self::Apps(v) => match v.sort {
+                Some(row) => ("app_sort", row),
+                None => (
+                    if v.mode == 3 { "apps" } else { "app_wait" },
+                    v.start as usize + v.row,
+                ),
+            },
             Self::ResultNext => ("results", 0),
             Self::Choice { row, .. } => ("choice", *row),
             Self::Engage(p) => ("engage", *p as usize),

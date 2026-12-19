@@ -90,6 +90,10 @@ impl Controls {
         self.attempts += 1;
         let (from, to) = match (view, intent) {
             (View::Files { row, .. }, Intent::Files(to)) => (*row, to),
+            (View::Apps(v), Intent::Move(to)) if v.mode == 3 && to < v.rows.len() => (v.row, to),
+            (View::Apps(v), Intent::Move(to)) if v.sort.is_some() && to < 4 => {
+                (v.sort.unwrap(), to)
+            }
             (View::Camp { row, .. }, Intent::Camp(to)) => (*row, to),
             (View::Battle(b), Intent::Battle(to)) if b.mode == 1 && to < b.commands.len() => {
                 (b.row, to)
