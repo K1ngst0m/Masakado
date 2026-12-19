@@ -229,7 +229,7 @@ impl Ui {
                     label,
                     row == i,
                     32.,
-                    Some(Intent::Move(i)),
+                    (!c.keys.is_empty()).then_some(Intent::Move(i)),
                 );
             }
         }

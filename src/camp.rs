@@ -25,6 +25,9 @@ fn commands(
     parent: u32,
     count: u32,
 ) -> Option<(&'static str, &'static [&'static str])> {
+    // Closing Stock Sort leaves its task number in the section field
+    // until another command is opened. The cursor is already on the root.
+    let section = if section == 42 { 0 } else { section };
     Some(match (section, parent, count) {
         (0 | 3 | 5 | 20, _, 8) => (
             "Camp",
@@ -122,7 +125,7 @@ impl Camp {
             return Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills);
         }
         let strip = byte(m, root + 0x10)?;
-        if strip != 2 && !(mode == 6 && strip == 1) && !matches!(mode, 11 | 15) {
+        if strip != 2 && !(matches!(mode, 6 | 42) && strip == 1) && !matches!(mode, 11 | 15) {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
@@ -159,12 +162,17 @@ impl Camp {
             help.push('\n');
             help.push_str(&extra);
         }
-        if mode == 11 {
+        // While the sort grid opens, the guest retains the previous
+        // command description until it publishes the new button strip.
+        if stock.sort.is_some() && strip != 2 {
+            help.clear();
+        }
+        if mode == 11 && stock.sort.is_none() {
             if let Some(items) = Inventory::read(m, c, s) {
                 help = items.help;
             }
         }
-        if mode == 15 {
+        if mode == 15 && stock.sort.is_none() {
             let row = m.plain_read32(c + 0x1fc)?;
             let count = m.plain_read32(c + 0x1f4)?;
             if row >= count || count > 200 {
@@ -181,10 +189,10 @@ impl Camp {
                 desc.replace('\n', "    ")
             );
         }
-        if help.is_empty() && mode == 6 {
+        if help.is_empty() && mode == 6 && section != 42 {
             return None;
         }
-        let keys = if matches!(stock.phase, 0 | 19) || matches!(mode, 11 | 15) && strip != 2 {
+        let keys = if matches!(stock.phase, 0 | 19) || matches!(mode, 11 | 15 | 42) && strip != 2 {
             Vec::new()
         } else {
             match crate::game::read_actions(m, mode == 6) {
@@ -258,6 +266,13 @@ mod tests {
         group.fallen = true;
         assert!(group.accepts(true, false, 1));
         assert!(!group.accepts(true, false, 0));
+    }
+
+    #[test]
+    fn sort_return_uses_the_unlocked_camp_rail_even_with_a_stale_parent() {
+        for count in [5, 7, 8] {
+            assert_eq!(commands(42, 3, count), commands(0, 0, count));
+        }
     }
 
     #[test]

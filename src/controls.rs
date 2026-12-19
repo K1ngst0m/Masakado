@@ -340,7 +340,9 @@ impl Controls {
                 None if (v.start..v.start + v.list.len()).contains(&to) => (v.start + v.row, to),
                 _ => return,
             },
-            (View::Camp(c), Intent::Move(to)) if to < 6 && c.stock.sort.is_some() => {
+            (View::Camp(c), Intent::Move(to))
+                if !c.keys.is_empty() && to < 6 && c.stock.sort.is_some() =>
+            {
                 (c.stock.sort.unwrap(), to)
             }
             (View::Camp(c), Intent::Roster(to)) if !c.keys.is_empty() => {

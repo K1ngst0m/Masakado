@@ -70,6 +70,7 @@ impl Stock {
             (_, 0 | 4 | 6 | 8 | 15 | 21) if swap && matches!(get(0x66c)?, 2 | 3) => (),
             (6, 0 | 1)
             | (11 | 15, 8 | 19)
+            | (15, 15) // Sort opened while selecting a field skill recipient
             | (20, 0 | 8 | 15 | 21)
             | (24, 0 | 8 | 4 | 6 | 15 | 21)
             | (25, 0 | 8 | 15 | 18 | 21)
@@ -91,13 +92,10 @@ impl Stock {
         };
         let compact = get(0x40)? >> 16 & 255 != 0;
         let indices = read(s.checked_add(0x9194)?)?.to_le_bytes();
-        // The high half of G+518 counts animation ticks. During battle it
-        // runs 0..8 on zoom and holds at 4 with a detail tab open.
-        let capacity = if swap || matches!(camp, 11 | 15 | 24 | 25) {
-            usize::from(indices[3])
-        } else {
-            (get(0x518)? >> 16) as usize
-        };
+        // G+518 is an animation clock, even in the Camp preview. Both
+        // zoom directions reset it to 0 and count up to 8. S+9197 owns
+        // the unlocked stock capacity independently of the visible count.
+        let capacity = usize::from(indices[3]);
         let n = get(0x28)? as usize;
         if capacity == 0 || capacity > 24 || n > capacity {
             return None;
@@ -303,6 +301,44 @@ mod tests {
         assert_eq!(g.source, Some(Cell::Stock(0)));
         assert_eq!(g.selected, Some(Cell::Party(2)));
         assert_eq!(g.recipients, Some(0xe));
+    }
+
+    #[test]
+    fn preview_and_status_keep_the_unlocked_slots_through_zoom_and_sort() {
+        for (mode, phase) in [(6, 1), (20, 8), (20, 15), (42, 15), (15, 15)] {
+            for tick in 0..=8 {
+                let g = Stock::read(0x100, 0x1000, Some(0x3000), mode, |p| {
+                    Some(match p {
+                        0xa194 => 0x0cff0100,
+                        0x3798 => 6,
+                        0x37a8 => 1,
+                        _ => match p - 0x100 {
+                            0x1c => phase,
+                            0x28 => 4,
+                            0x40 => 1 << 16,
+                            0x518 => tick << 16,
+                            0x738 => 0,
+                            0x740 => 2,
+                            0x748 => 3,
+                            0x750 => 1,
+                            0x758..=0x790 => u32::MAX,
+                            0xa6c => 7,
+                            0xa8c => 1, // one visible row plus a two-row scroll
+                            0xa90 => 2,
+                            0xab4 => 3,
+                            _ => 0,
+                        },
+                    })
+                })
+                .unwrap();
+                assert!(g.compact);
+                assert_eq!(g.capacity, 12);
+                assert_eq!(g.order.len(), 12);
+                assert_eq!(g.order.iter().flatten().count(), 4);
+                assert_eq!(g.selected, (phase == 8).then_some(Cell::Stock(11)));
+                assert_eq!(g.sort, (phase == 15).then_some(1));
+            }
+        }
     }
 
     fn roster(camp: u32, phase: u32, mask: u32, column: u32) -> Stock {
