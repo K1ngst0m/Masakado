@@ -36,6 +36,7 @@ pub struct Ui {
     list_motion: crate::motion::Motion,
     target_since: Option<u64>,
     shop_speech_tail: u8,
+    effects_tail: u8,
     glow: [u8; 3],
     feedback: crate::battle::FeedbackQueue,
     number: Pixmap,
@@ -63,6 +64,7 @@ impl Ui {
             list_motion: Default::default(),
             target_since: None,
             shop_speech_tail: 0,
+            effects_tail: 0,
             glow: [0; 3],
             feedback: Default::default(),
             number: Pixmap::new(96, 44).unwrap(),
@@ -166,6 +168,15 @@ impl Ui {
         m: &zakuro_core::memory::Memory,
         frame: u64,
     ) {
+        // The effect columns on the top screen finish fading eleven display
+        // ticks after Back. Keep both cards and clickable rows off that image.
+        let before = self.effects_tail;
+        self.effects_tail = match view {
+            View::Battle(b) if b.mode == 2 && !b.auto => 12,
+            View::Battle(_) => before.saturating_sub(1),
+            _ => 0,
+        };
+        self.hints_changed |= before != 0 && self.effects_tail == 0;
         // The last nameplate remains in the top-screen queue for six ticks
         // after the message controller closes. Sample even on skipped presents.
         self.shop_speech_tail = match view {
@@ -614,7 +625,11 @@ impl Ui {
         if !pop_changed && moving && self.previous == *view && self.gamepad == pad {
             match view {
                 View::Battle(b)
-                    if grid && !buttons && !b.list.is_empty() && !b.commands.is_empty() =>
+                    if self.effects_tail == 0
+                        && grid
+                        && !buttons
+                        && !b.list.is_empty()
+                        && !b.commands.is_empty() =>
                 {
                     self.clear_patch([900, 342, 1234, 643]);
                     self.hits.retain(|(_, h)| !matches!(h, Intent::Move(_)));

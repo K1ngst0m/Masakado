@@ -134,6 +134,14 @@ impl Ui {
         }
     }
     pub(super) fn battle(&mut self, b: &Battle) {
+        // Effects already draws one column per party member on the top screen.
+        if b.mode == 2 && !b.auto {
+            self.actions(&b.keys);
+            return;
+        }
+        if self.effects_tail > 0 {
+            return;
+        }
         for (i, h) in &b.members {
             self.battle_card(b, *i, h);
         }

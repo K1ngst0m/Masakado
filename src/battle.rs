@@ -183,6 +183,7 @@ impl Battle {
         }
         match self.mode {
             1 => ("battle", self.row),
+            2 => ("battle_effects", 0),
             8 => ("skills", self.selected),
             10 => ("items", self.selected),
             12 => ("talk", self.selected),
@@ -229,6 +230,12 @@ impl Battle {
             target: None,
             keys: Vec::new(),
         };
+        if mode == 2 && !b.auto {
+            if let Some(View::Actions(keys)) = crate::game::read_actions(m, true) {
+                b.keys = keys;
+            }
+            return Some(b);
+        }
         if b.auto || actor >= 4 || !matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) {
             return Some(b);
         }
