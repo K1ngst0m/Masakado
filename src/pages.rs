@@ -58,7 +58,7 @@ impl Hero {
         }
         Some(Self {
             species: 0,
-            ailments: half(m, p + 0x102)? & 0x220,
+            ailments: half(m, p + 0x102)? & 0x320,
             unit: 0,
             smirk: half(m, p + 0x102)? & 0x10 != 0,
             name,
@@ -300,7 +300,7 @@ pub(crate) fn unit(m: &Memory, s: u32, index: u8) -> Option<Hero> {
     let name = string(m, names + id * 32, 32)?;
     let member = Hero {
         species: id as u16,
-        ailments: half(m, p + 0x160)? & 0x220,
+        ailments: half(m, p + 0x160)? & 0x320,
         unit: index + 1,
         smirk: half(m, p + 0x160)? & 0x10 != 0,
         name,

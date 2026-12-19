@@ -25,6 +25,10 @@ impl Hero {
         }
     }
     pub(super) fn tint(&self, alternate: u32) -> Option<[u8; 3]> {
+        // Medusa's gaze tints the portrait without adding a badge.
+        if self.hp != 0 && self.ailments & 0x100 != 0 {
+            return Some([239, 213, 35]);
+        }
         match self.badge(alternate) {
             Some(2) => Some([183, 83, 211]),
             Some(4) => Some([128, 100, 14]),
@@ -337,6 +341,9 @@ mod condition_tests {
             assert_eq!(h.badge(c.visible), Some(if sick { 4 } else { 2 }));
         }
         assert_eq!(h.badge(1 << 2), Some(2));
+        h.ailments = 0x100;
+        assert_eq!(h.badge(0), None);
+        assert_eq!(h.tint(0), Some([239, 213, 35]));
         h.ailments = 0x200;
         assert_eq!(h.badge(0), Some(4));
         h.ailments = 0;
