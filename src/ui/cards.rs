@@ -65,7 +65,12 @@ impl Ui {
         }
         // stbustup entry 1 sits at (-4,32) in slot zero. The panel itself
         // begins at (3,2). Keep the hair crossing the lower edge of the MP bar.
-        art.battle_portrait(p, h.species, [-7, 30, 91, 145], h.poisoned && h.hp > 0);
+        art.battle_portrait(
+            p,
+            h.species,
+            [-7, 30, 91, 145],
+            h.tint(self.conditions.visible),
+        );
         art.sprite(p, "battlelow", 0, 5, [0, 116, 37, 11], 1.);
         let light = if target {
             self.glow
@@ -102,21 +107,8 @@ impl Ui {
             );
             art.sprite(p, "battlelow", 0, 19 + n, [8, 41, 10, 10], 1.);
         }
-        if h.hp == 0 || h.smirk || h.poisoned {
-            art.sprite(
-                p,
-                "icon",
-                0,
-                if h.hp == 0 {
-                    5
-                } else if h.poisoned {
-                    2
-                } else {
-                    8
-                },
-                [3, 54, 16, 16],
-                1.,
-            );
+        for (row, icon) in h.badges().enumerate() {
+            art.sprite(p, "icon", 0, icon, [3, 54 + 17 * row as i32, 16, 16], 1.);
         }
     }
 

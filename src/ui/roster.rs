@@ -2,6 +2,95 @@
 //! A retained cursor is independent of availability and party membership.
 use super::*;
 use crate::{camp::Camp, pages::Hero, stock::Cell};
+
+impl Hero {
+    pub(super) fn badges(&self) -> impl Iterator<Item = u16> {
+        let alive = self.hp != 0;
+        [
+            (!alive).then_some(5),
+            (alive && self.ailments & 0x20 != 0).then_some(2),
+            (alive && self.ailments & 0x200 != 0).then_some(4),
+            (alive && self.smirk).then_some(8),
+        ]
+        .into_iter()
+        .flatten()
+    }
+    pub(super) fn badge(&self, alternate: u32) -> Option<u16> {
+        let mut icons = self.badges();
+        let first = icons.next();
+        if alternate & (1 << self.unit) != 0 {
+            icons.next().or(first)
+        } else {
+            first
+        }
+    }
+    pub(super) fn tint(&self, alternate: u32) -> Option<[u8; 3]> {
+        match self.badge(alternate) {
+            Some(2) => Some([183, 83, 211]),
+            Some(4) => Some([128, 100, 14]),
+            _ => None,
+        }
+    }
+}
+
+// IV cycles the selected ailment every 48 display ticks. Combat publishes
+// it by party position. Camp repeats deployed units in sorted stock order.
+#[derive(Default)]
+pub(super) struct Conditions {
+    history: [u32; 4],
+    pub(super) visible: u32,
+}
+impl Conditions {
+    pub(super) fn sample(
+        &mut self,
+        view: &View,
+        m: &zakuro_core::memory::Memory,
+        frame: u64,
+    ) -> bool {
+        use crate::game::ptr;
+        let mut mask = 0;
+        match view {
+            View::Battle(b) => {
+                if let Some(base) = ptr(m, 0x439ca8) {
+                    for (slot, h) in &b.members {
+                        if h.ailments == 0x220
+                            && m.plain_read32(base + 0x597c + 4 * *slot as u32) == Some(1)
+                        {
+                            mask |= 1 << h.unit;
+                        }
+                    }
+                }
+            }
+            View::Camp(_) | View::Status(_) | View::Skills(_) => {
+                if let Some(grid) = ptr(m, 0x43dcf0) {
+                    for i in 0..28 {
+                        let Some(row) = ptr(m, grid + 0x6c8 + i * 4) else {
+                            continue;
+                        };
+                        if m.plain_read32(row + 0x38) != Some(i)
+                            || m.plain_read32(row + 0x1c) != Some(1)
+                        {
+                            continue;
+                        }
+                        if let Some(id) = m.plain_read32(row + 0x34) {
+                            let unit = id.wrapping_add(1);
+                            if unit <= 24 {
+                                mask |= 1 << unit;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+        self.advance(frame, mask)
+    }
+
+    fn advance(&mut self, frame: u64, mask: u32) -> bool {
+        let next = std::mem::replace(&mut self.history[frame as usize % 4], mask);
+        std::mem::replace(&mut self.visible, next) != next
+    }
+}
 impl Ui {
     pub(super) fn band(&mut self, y: i32, label: &str, counts: Option<(usize, usize)>) {
         let stock = counts.is_some();
@@ -29,7 +118,8 @@ impl Ui {
         }
     }
     pub(super) fn unit_eye(&mut self, h: &Hero, b: Box2) {
-        if h.poisoned || h.hp == 0 {
+        let tone = h.tint(self.conditions.visible);
+        if tone.is_some() || h.hp == 0 {
             self.eye.fill(tiny_skia::Color::TRANSPARENT);
             self.art.eye(&mut self.eye, h.species, [0, 0, 32, 16], 1.);
             for p in self.eye.data_mut().chunks_exact_mut(4) {
@@ -37,9 +127,9 @@ impl Ui {
                     let gray =
                         ((u16::from(p[0]) + 2 * u16::from(p[1]) + u16::from(p[2])) / 6) as u8;
                     p[..3].fill(gray);
-                } else {
-                    for (c, weight) in p[..3].iter_mut().zip([72, 33, 82]) {
-                        *c = ((u16::from(*c) * weight + 50) / 100) as u8;
+                } else if let Some(tone) = tone {
+                    for (c, weight) in p[..3].iter_mut().zip(tone) {
+                        *c = ((u16::from(*c) * u16::from(weight) + 127) / 255) as u8;
                     }
                 }
             }
@@ -54,18 +144,12 @@ impl Ui {
             .sprite(&mut self.canvas, "partypanel", 0, 2, b, 0.94);
         self.iv_name([x + 4, y + 2, w - 8, 24], 0xffffff, &h.name, 0.5);
         self.unit_eye(h, [x + 5, y + height - 48, 91, 45]);
-        if h.hp == 0 || h.poisoned || h.smirk {
+        if let Some(icon) = h.badge(self.conditions.visible) {
             self.art.sprite(
                 &mut self.canvas,
                 "icon",
                 0,
-                if h.hp == 0 {
-                    5
-                } else if h.poisoned {
-                    2
-                } else {
-                    8
-                },
+                icon,
                 [x + 8, y + 26, 24, 24],
                 1.,
             );
@@ -223,5 +307,43 @@ impl Ui {
                 1.,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod condition_tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_ailments_follow_the_stock_record_through_the_display_delay() {
+        let mut c = Conditions::default();
+        let mut h = Hero {
+            species: 249,
+            smirk: false,
+            ailments: 0x220,
+            unit: 3,
+            name: "Napaea".into(),
+            hp: 65,
+            max_hp: 81,
+            mp: 83,
+            max_mp: 83,
+            level: 8,
+        };
+        assert_eq!(h.badges().collect::<Vec<_>>(), [2, 4]);
+        for t in 31110..31166 {
+            let changed = c.advance(t, if t < 31158 { 1 << 3 } else { 0 });
+            assert_eq!(changed, matches!(t, 31114 | 31162));
+            let sick = (31114..31162).contains(&t);
+            assert_eq!(h.badge(c.visible), Some(if sick { 4 } else { 2 }));
+        }
+        assert_eq!(h.badge(1 << 2), Some(2));
+        h.ailments = 0x200;
+        assert_eq!(h.badge(0), Some(4));
+        h.ailments = 0;
+        assert_eq!(h.tint(1 << 3), None);
+        h.ailments = 0x220;
+        h.hp = 0;
+        assert_eq!(h.badges().collect::<Vec<_>>(), [5]);
+        assert_eq!(h.tint(1 << 3), None);
     }
 }

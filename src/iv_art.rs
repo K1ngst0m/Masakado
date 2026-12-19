@@ -427,7 +427,7 @@ pub struct Atlas {
     bust: Vec<u8>,
     models: HashMap<u16, u16>,
     portraits: HashMap<u16, Option<Pixmap>>,
-    poisoned: HashMap<u16, Pixmap>,
+    afflicted: HashMap<(u16, [u8; 3]), Pixmap>,
 }
 impl Atlas {
     pub fn load(t: &Title) -> Self {
@@ -780,16 +780,22 @@ impl Atlas {
             blit(dst, pic, b, opacity);
         }
     }
-    pub fn battle_portrait(&mut self, dst: &mut Pixmap, species: u16, rect: Box2, poisoned: bool) {
+    pub fn battle_portrait(
+        &mut self,
+        dst: &mut Pixmap,
+        species: u16,
+        rect: Box2,
+        tone: Option<[u8; 3]>,
+    ) {
         let Some(Some(face)) = self.portraits.get(&species) else {
             return;
         };
         // Only the bust is tinted. Preserve alpha and the original art for
         // the next healthy card or an open fusion comparison.
-        let pic: &Pixmap = if poisoned {
-            self.poisoned
-                .entry(species)
-                .or_insert_with(|| tint(face.clone(), [183, 83, 211]))
+        let pic: &Pixmap = if let Some(tone) = tone {
+            self.afflicted
+                .entry((species, tone))
+                .or_insert_with(|| tint(face.clone(), tone))
         } else {
             face
         };
@@ -839,10 +845,16 @@ mod scaled_tests {
         let mut face = Pixmap::new(2, 1).unwrap();
         face.data_mut()[..4].fill(255);
         atlas.portraits.insert(9, Some(face));
-        for sick in [true, false, true] {
+        for tone in [
+            Some([183, 83, 211]),
+            Some([128, 100, 14]),
+            None,
+            Some([183, 83, 211]),
+        ] {
             let mut out = Pixmap::new(2, 1).unwrap();
-            atlas.battle_portrait(&mut out, 9, [0, 0, 2, 1], sick);
-            let color = if sick { [183, 83, 211, 255] } else { [255; 4] };
+            atlas.battle_portrait(&mut out, 9, [0, 0, 2, 1], tone);
+            let [r, g, b] = tone.unwrap_or([255; 3]);
+            let color = [r, g, b, 255];
             assert_eq!(&out.data()[..4], &color);
             assert_eq!(&out.data()[4..], &[0; 4]);
         }

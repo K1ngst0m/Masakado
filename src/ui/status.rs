@@ -291,15 +291,9 @@ impl Ui {
         let free = h - head;
         let eye = (free - 17).clamp(18, 26);
         self.unit_eye(u, [x + 4, y + h - 2 - eye, eye * 2, eye]);
-        if u.poisoned || u.hp == 0 {
-            self.art.sprite(
-                &mut self.canvas,
-                "icon",
-                0,
-                if u.poisoned { 2 } else { 8 },
-                [x + 4, body, 16, 16],
-                1.,
-            );
+        if let Some(icon) = u.badge(self.conditions.visible) {
+            self.art
+                .sprite(&mut self.canvas, "icon", 0, icon, [x + 4, body, 16, 16], 1.);
         } else {
             self.art.sprite(
                 &mut self.canvas,
@@ -477,7 +471,8 @@ mod dismissal_tests {
                 mp: 28,
                 max_mp: 28,
                 smirk: false,
-                poisoned: false,
+                ailments: 0,
+                unit: 1,
             };
             let view = View::Status(Status {
                 tag: if i == 1 {
