@@ -59,89 +59,244 @@ impl Ui {
             self.text([x + 170, y + 26, 50, 22], PAPER, 19., "Book");
         }
     }
+    fn fusion_band(&mut self, title: &str, v: &Page) {
+        let height = if v.tag == "fusion_notice" { 252 } else { 504 };
+        self.rect([0, 216, 520, height], 0, 255);
+        self.iv_name([9, 220, 214, 22], 0xffad00, title, 0.);
+        if let Some(d) = v.results.first() {
+            self.iv_name([226, 223, 30, 18], 0xffb500, "Lv.", 0.);
+            self.iv_number([254, 219, 32, 23], 0xffffff, &d.level.to_string(), 1.);
+            self.iv_name([294, 221, 92, 21], 0xffb500, &d.race, 0.);
+            self.iv_name([392, 220, 122, 22], 0xffffff, &d.name, 0.);
+        }
+    }
+    fn ingredient(&mut self, d: &Demon, x: i32, y: i32, on: bool) {
+        self.iv_name(
+            [x + 5, y + 1, 174, 23],
+            if on { 0xffffff } else { 0 },
+            &d.name,
+            0.,
+        );
+        self.rect(
+            [x + 2, y + 26, 56, 23],
+            if on { 0x414141 } else { 0xc5c5c5 },
+            255,
+        );
+        self.iv_name(
+            [x + 4, y + 29, 23, 16],
+            if on { 0xffb400 } else { 0x424242 },
+            "Lv.",
+            0.,
+        );
+        self.iv_number(
+            [x + 27, y + 27, 29, 21],
+            if on { 0xffffff } else { 0 },
+            &d.level.to_string(),
+            1.,
+        );
+        self.iv_name(
+            [x + 60, y + 27, 67, 21],
+            if on { 0xffac00 } else { 0x603500 },
+            &d.race,
+            0.,
+        );
+        self.art
+            .eye(&mut self.canvas, d.id, [x + 129, y + 24, 52, 26], 1.);
+    }
     fn combinations(&mut self, v: &Page) {
         let notice = v.tag == "fusion_notice";
-        // The guest slides three groups on in sequence. Keep the left
-        // edge covered until each band no longer contains the outgoing NPC.
         if v.reveal > 21 {
             if v.reveal <= 27 {
                 self.rect([0, 70, 267, 146], INK, 255);
             }
             self.rect([267, 70, 253, 146], INK, 255);
         }
-        let count = if notice { 4 } else { 7 };
-        let first = v
-            .row
-            .saturating_sub(count / 2)
-            .min(v.pairs.len().saturating_sub(count));
-        self.mido_header(
-            0,
-            216,
-            520,
-            "Combination",
-            &format!("{} / {}", v.row + 1, v.pairs.len()),
-        );
-        for (i, pair) in v.pairs.iter().enumerate().skip(first).take(count) {
-            let on = i == v.row;
-            let x = 12 - (12. * self.motion.lift(i)).round() as i32;
-            let y = 252 + 51 * (i - first) as i32;
-            let b = [x, y, 520 - x, 51];
-            self.mido_row(b, on);
-            let from = &v.rows[i];
-            self.component(
-                x + 8,
-                y,
-                &pair[0],
-                on,
-                from.starts_with("Left") || from.starts_with("Both"),
-            );
-            self.text([239, y, 38, 51], if on { GOLD } else { INK }, 28., "+");
-            self.component(
-                282,
-                y,
-                &pair[1],
-                on,
-                from.starts_with("Right") || from.starts_with("Both"),
-            );
-            if !notice {
-                self.hits.push((b, Intent::Move(i)));
+        self.fusion_band("Combination", v);
+        let count = if notice { 3 } else { 6 };
+        let first = v.window.min(v.row).max((v.row + 1).saturating_sub(count));
+        let height = if notice { 196 } else { 340 };
+        self.silver_paper([0, 271, 520, height]);
+        self.rect([0, 246, 520, 25], 0xff9c00, 255);
+        for (x, w, label) in [(0, 188, "1st"), (188, 188, "2nd"), (376, 144, "Cost")] {
+            self.iv_text([x, 247, w, 23], 0, label, 0.5);
+        }
+        self.rect([188, 271, 188, height], 0, 34);
+        for i in 0..count {
+            self.rect([0, 275 + 55 * i as i32, 520, 25], 0, 55);
+        }
+        self.scroll_track([495, 280, 23, height - 14], first, count, v.pairs.len());
+        for selected in [false, true] {
+            for (i, pair) in v
+                .pairs
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(count)
+                .filter(|(i, _)| (*i == v.row) == selected)
+            {
+                let lift = (self.motion.lift(i) * 4.).round() as i32;
+                let y = 276 + 55 * (i - first) as i32;
+                let b = [6 - lift, y - lift, 483 + 2 * lift, 54 + 2 * lift];
+                if selected {
+                    self.rect(b, 0, 255);
+                    self.rect([b[0], b[1] + b[3] - 3, b[2], 3], 0xce0000, 255);
+                }
+                self.ingredient(&pair[0], 8, y, selected);
+                self.ingredient(&pair[1], 196, y, selected);
+                if let Some(price) = v.charges[i] {
+                    self.iv_number(
+                        [381, y + 15, 100, 24],
+                        if price > v.money {
+                            0xe10008
+                        } else if selected {
+                            0xffffff
+                        } else {
+                            0
+                        },
+                        &price.to_string(),
+                        1.,
+                    );
+                } else {
+                    self.iv_name([381, y + 15, 100, 22], 0x5b3830, "Book", 1.);
+                }
+                if !notice {
+                    self.hits.push((b, Intent::Move(i)));
+                }
             }
+        }
+        if !notice {
+            self.sheet_footer(&v.help, &[]);
+        }
+    }
+    fn inherit_skill(&mut self, e: &crate::battle::Entry, b: Box2, focus: bool, staged: bool) {
+        let [x, y, w, h] = b;
+        let mid = y + h / 2;
+        if focus {
+            self.rect(b, 0, 255);
+            self.rect([x, y + h - 3, w, 3], 0xc80000, 255);
+        }
+        if let Some(key) = e.icon {
+            self.art.sprite(
+                &mut self.canvas,
+                "icon",
+                1,
+                key,
+                [x + 4, mid - 12, 24, 24],
+                1.,
+            );
+        }
+        let colour = match (staged, focus) {
+            (true, true) => 0x6eff00,
+            (true, false) => 0x168400,
+            (false, true) => 0xffffff,
+            _ => 0,
+        };
+        let size = if focus { 26 } else { 23 };
+        self.iv_text([x + 30, mid - size / 2, w - 90, size], colour, &e.name, 0.);
+        if let Some(cost) = e.detail.strip_suffix(" MP") {
+            let end = x + w - 4;
+            self.rect([end - 52, mid - 11, 52, 22], 0, 255);
+            self.iv_number([end - 51, mid - 10, 31, 20], 0xffffff, cost, 1.);
+            self.iv_name([end - 19, mid - 3, 18, 13], 0xb4ff52, "MP", 0.);
         }
     }
     fn inheritance(&mut self, v: &Page) {
         let confirm = v.tag == "fusion_confirm";
         let entries = if confirm { &v.staged } else { &v.candidates };
-        let first = v.row.saturating_sub(6).min(entries.len().saturating_sub(8));
-        let right = if confirm { 0 } else { 246 };
+        let first = v.window.min(v.row).max((v.row + 1).saturating_sub(8));
+        self.fusion_band(if confirm { "Skills" } else { "Select Skill" }, v);
+        self.silver_paper([0, 246, 520, 366]);
+        let (right, width, top, step) = if confirm {
+            (0, 520, 251, 35)
+        } else {
+            (260, 239, 281, 33)
+        };
         if !confirm {
-            self.mido_header(0, 216, 242, "Inheriting", &v.staged.len().to_string());
-            for (i, e) in v.staged.iter().enumerate().take(8) {
-                self.move_row(e, [0, 252 + 44 * i as i32, 242, 43], false);
+            self.rect([0, 246, 520, 30], 0xff9900, 255);
+            self.iv_text([0, 248, 188, 26], 0, "Inheriting", 0.5);
+            self.art
+                .eye(&mut self.canvas, v.results[0].id, [190, 248, 52, 26], 1.);
+            self.iv_text([263, 248, 251, 26], 0, "Parent Skills", 0.5);
+            self.rect([244, 246, 16, 298], 0x494949, 255);
+            for (i, height) in [5, 11, 17, 23].into_iter().enumerate() {
+                self.rect(
+                    [246 + i as i32 * 3, 261 - height / 2, 2, height],
+                    0xc4ff42,
+                    255,
+                );
             }
-            if v.staged.len() < 8 {
-                let y = 252 + 44 * v.staged.len() as i32;
-                self.rect([0, y, 242, 43], LIME, 255);
-                self.text([0, y, 242, 43], INK, 28., "···");
+            for i in 0..8 {
+                let y = top + i as i32 * step;
+                let b = [1, y, 242, step - 1];
+                if i >= v.capacity {
+                    self.rect(b, 0, 173);
+                } else if let Some(e) = v.staged.get(i) {
+                    self.inherit_skill(e, b, false, false);
+                } else {
+                    if i == v.staged.len() {
+                        self.rect(b, 0x70c600, 207);
+                    }
+                    self.iv_name([31, y + 5, 110, 21], 0x424242, "- - -", 0.);
+                }
+                self.rect([0, y + step - 1, 244, 1], 0x313131, 255);
             }
+            self.scroll_track([499, 284, 21, 252], first, 8, entries.len());
         }
-        self.mido_header(
-            right,
-            216,
-            520 - right,
-            if confirm { "Skills" } else { "Parent Skills" },
-            &format!("{} / {}", v.row + 1, entries.len()),
+        let learn_width = if confirm || v.upcoming.len() > 4 {
+            520
+        } else {
+            244
+        };
+        let band = top + step * 8;
+        self.rect([0, band, learn_width, 25], 0xff9e00, 255);
+        self.iv_name(
+            [8, band + 1, learn_width - 16, 23],
+            0,
+            "Learnable Skills",
+            if confirm { 0.5 } else { 0. },
         );
-        for (i, e) in entries.iter().enumerate().skip(first).take(8) {
-            let y = 252 + 44 * (i - first) as i32;
-            let x = right + 10 - (10. * self.motion.lift(i)).round() as i32;
-            let b = [x, y, 520 - x, 43];
-            self.move_row(e, b, i == v.row);
-            if !confirm && v.staged.contains(e) {
-                self.rect([x + 1, y + 1, 5, 41], 0xffad00, 255);
-            }
-            self.hits.push((b, Intent::Move(i)));
+        for (i, &icon) in v.upcoming.iter().enumerate() {
+            let x = 6 + i as i32 * 58;
+            self.rect([x, band + 26, 55, 34], 0xffffff, 180);
+            self.art.sprite(
+                &mut self.canvas,
+                "icon",
+                1,
+                icon,
+                [x + 2, band + 30, 26, 26],
+                1.,
+            );
+            self.iv_text([x + 29, band + 28, 25, 30], 0, "?", 0.5);
         }
-        self.mido_help(0, 609, 520, &v.help);
+        for i in 0..8 {
+            let y = top + i * step;
+            if confirm && i >= v.capacity as i32 {
+                self.rect([right, y, width, step], 0, 136);
+            }
+            self.rect([right, y + step - 1, width, 1], 0x333333, 255);
+        }
+        for focus in [false, true] {
+            for (i, e) in entries
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(8)
+                .filter(|(i, _)| (*i == v.row) == focus)
+            {
+                let grow = (self.motion.lift(i) * 4.).round() as i32;
+                let y = top + step * (i - first) as i32;
+                let x = (right - grow * 3).max(0);
+                let b = [x, y - grow, width + right - x, step - 1 + grow * 2];
+                self.inherit_skill(
+                    e,
+                    b,
+                    focus,
+                    !confirm && v.staged.iter().any(|s| s.id == e.id),
+                );
+                self.hits.push((b, Intent::Move(i)));
+            }
+        }
+        self.sheet_footer(&v.help, &[]);
     }
     fn recommended(&mut self, v: &Page) {
         self.mido_header(
@@ -313,12 +468,17 @@ impl Ui {
             self.hits.truncate(start);
             return;
         }
+        if v.tag == "fusion_notice" {
+            self.actions_at(&v.keys, 515, 676);
+            self.hits.truncate(start);
+            return;
+        }
         if sheet {
             self.actions_at(&v.keys, 515, 676);
         } else {
             self.actions_at(&v.keys, 1258, 438);
         }
-        if matches!(v.phase, 9 | 16 | 31 | 33) || v.tag == "fusion_notice" {
+        if matches!(v.phase, 9 | 16 | 31 | 33) {
             self.hits.truncate(start);
         }
     }

@@ -25,6 +25,11 @@ pub struct Page {
     pub species: Vec<u16>,
     pub results: Vec<Demon>,
     pub pairs: Vec<[Demon; 2]>,
+    pub charges: Vec<Option<u32>>,
+    pub money: u32,
+    pub capacity: usize,
+    pub window: usize,
+    pub upcoming: Vec<u16>,
     pub candidates: Vec<Entry>,
     pub staged: Vec<Entry>,
     pub help: [String; 2],
@@ -218,6 +223,165 @@ fn keys_for_lobby(keys: &[Action]) -> bool {
             .any(|k| matches!(k.1, "Zoom in" | "Zoom out" | "Sort"))
 }
 
+// The USA message substitutions are 96-byte Shift-JIS strings. Read them
+// only on the recipe sheet. The skill panel reuses slot 3 for its target.
+fn pair_help(m: &Memory) -> [String; 2] {
+    let arg = |i: u32| {
+        string(m, 0x4dfc08 + 96 * i, 96)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let (affinity, hits, kind, target) = (arg(7), arg(3), arg(4), arg(5));
+    let attack = if kind.is_empty() || hits.is_empty() || target.is_empty() {
+        String::new()
+    } else {
+        format!("Normal attack: {kind} x{hits} hits, {target}")
+    };
+    [affinity, attack]
+}
+
+fn fusion_icon(m: &Memory, id: u32) -> Option<u16> {
+    match id {
+        401..=500 => Some(49),
+        _ => Some(u16::from(skill_flags(m, id)? & 31)),
+    }
+}
+
+// 0x29d100 computes quotes while drawing unselected rows, without publishing
+// them in the recipe array. Read only the registered parents visible here.
+// The active row always uses the controller's quote instead.
+fn book_cost(m: &Memory, s: u32, id: u16) -> Option<u32> {
+    let (base, n) = table(m, 0, 0, 148)?;
+    let key = u32::from(id);
+    if key >= n {
+        return None;
+    }
+    let base = base + 148 * key;
+    let rec = s + 0xc1f8 + 52 * key;
+    let level = u32::from(byte(m, rec)?);
+    // The 52-byte record stores the registered stats, but the guest
+    // recomputes HP and MP from level before evaluating the price.
+    let mut stats = 0;
+    for j in 0..5 {
+        stats += u32::from(half(m, rec + 2 + 2 * j)?);
+    }
+    let vital = |at: u32, scale: u32| -> Option<u32> {
+        let value =
+            u32::from(half(m, base + 20 + 2 * at)?) + level * u32::from(byte(m, base + 24 + at)?);
+        Some((value * scale / 100).min(9999))
+    };
+    let (rules, rows) = table(m, 34, 0, 4)?;
+    if rows < 5 {
+        return None;
+    }
+    let exp = |i: u32| Some(m.plain_read32(rules + 4 * i)? as f32 * 0.01);
+    let points = ((vital(0, 100)? as f32 / exp(0)?).powf(exp(1)?)
+        + (vital(1, 45)? as f32 / exp(2)?).powf(exp(3)?)
+        + (stats as f32).powf(exp(4)?)) as u32;
+    let (ranks, n) = table(m, 6, 1, 4)?;
+    let (values, nv) = table(m, 34, 2, 4)?;
+    let mut inherent = [0; 8];
+    let mut affinity = [0; 8];
+    for i in 0..8 {
+        inherent[i] = half(m, base + 60 + 2 * i as u32)?;
+        affinity[i] = half(m, base + 108 + 2 * i as u32)? >> 10;
+    }
+    // Natural skills each contribute their rank. Added skills contribute
+    // only the most expensive rank. Passive resistances affect the score.
+    let mut learned = 0;
+    let mut natural = 0u32;
+    for i in 0..8 {
+        let original = u32::from(inherent[i]);
+        let rank = |id: u32| -> Option<u32> {
+            if id >= n {
+                return None;
+            }
+            let at = ranks + 4 * id;
+            if u32::from(half(m, at)?) != id {
+                return None;
+            }
+            Some(u32::from(byte(m, at + 3)? & 31))
+        };
+        let value = |rank: u32| {
+            if rank < nv {
+                m.plain_read32(values + 4 * rank)
+            } else {
+                None
+            }
+        };
+        if original != 0 {
+            natural = natural.checked_add(value(rank(original)?)?)?;
+        }
+        let skill = half(m, rec + 28 + 2 * i as u32)?;
+        if skill == 0 {
+            continue;
+        }
+        if !inherent.contains(&skill) {
+            learned = learned.max(rank(u32::from(skill))?);
+        }
+        if (401..=500).contains(&skill) {
+            let (passives, len) = table(m, 4, 1, 60)?;
+            let index = u32::from(skill) - 401;
+            if index >= len {
+                return None;
+            }
+            let effect = m.plain_read32(passives + 60 * index + 56)?;
+            let element = ((effect >> 11) & 31) as usize;
+            if (effect >> 6) & 31 == 5 && element < 8 {
+                let upgrade = *([0, 5, 1, 3, 4].get(((effect >> 16) & 15) as usize)?);
+                let current = affinity[element];
+                if matches!(
+                    (current, upgrade),
+                    (0 | 2, _) | (1, 3 | 4) | (3, 4) | (5, 1 | 3 | 4)
+                ) {
+                    affinity[element] = upgrade;
+                }
+            }
+        }
+    }
+    let (types, n) = table(m, 34, 1, 4)?;
+    if n < 7 || learned >= nv {
+        return None;
+    }
+    let mut score = 0;
+    for kind in affinity {
+        let i = *[1u32, 3, 0, 4, 5, 2].get(kind as usize)?;
+        score += (m.plain_read32(types + i * 4)? as i32) / 100;
+    }
+    let resistance = (level as f32
+        * (score.max(0) as f32).powf(m.plain_read32(types + 24)? as f32 * 0.01))
+        as u32;
+    let (weights, n) = table(m, 34, 3, 4)?;
+    if n < 4 {
+        return None;
+    }
+    let mut total = 0u32;
+    for (i, v) in [
+        points,
+        resistance,
+        natural,
+        m.plain_read32(values + 4 * learned)?,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        total = total.checked_add(v.checked_mul(m.plain_read32(weights + i as u32 * 4)?)?)?;
+    }
+    total = total.checked_mul(u32::from(half(m, base + 58)?) / 10)?;
+    if byte(m, s + 0x24bb0)? == 2 {
+        total = total.checked_mul(3)?;
+    }
+    let flags = byte(m, s + 0x9823)?;
+    for (mask, ratio) in [(32, 0.5f32), (16, 0.8), (8, 0.9), (4, 0.95)] {
+        if flags & mask != 0 {
+            total = (total as f32 * ratio) as u32;
+            break;
+        }
+    }
+    Some(total.min(99_999_999))
+}
+
 impl Page {
     // The pair cursor settles 20 ticks before the name band arrives,
     // then the left-side attributes finish sliding in another 12 ticks later.
@@ -270,6 +434,11 @@ impl Page {
             rows: vec![],
             species: vec![],
             pairs: vec![],
+            charges: vec![],
+            money: 0,
+            capacity: 0,
+            window: 0,
+            upcoming: vec![],
             results: vec![],
             candidates: vec![],
             staged: vec![],
@@ -305,7 +474,7 @@ impl Page {
             let (name, cost) = skill(m, id)?;
             Some(Entry {
                 name,
-                icon: skill_flags(m, id).map(|flags| (flags & 31) as u16),
+                icon: fusion_icon(m, id),
                 detail: format!("{cost} MP"),
                 id: Some(id),
             })
@@ -388,6 +557,7 @@ impl Page {
                 sort: modal,
             } => {
                 if modal {
+                    v.start = 0;
                     v.tag = "fusion_sort";
                     v.heading = "Sort".into();
                     v.row = sort(4)?;
@@ -431,28 +601,29 @@ impl Page {
                 v.row = row;
                 let first = options.first()?;
                 v.results.push(demon(first.result, false)?);
-                let selected = options.get(row)?;
-                if selected.from_book.contains(&true) {
-                    // 0x183478 publishes the active recipe's quote only.
-                    let price = w(0x418)?;
-                    let money = m.plain_read32(s + 0x8c)?;
-                    v.help = [
-                        format!(
-                            "Compendium cost   {price} Macca      /      Balance   {money} Macca"
-                        ),
-                        if price > money {
-                            "Not enough Macca.".into()
-                        } else {
-                            String::new()
-                        },
-                    ];
-                } else {
-                    v.help = [
-                        format!("Select two demons to create {}.", v.results[0].name),
-                        String::new(),
-                    ];
-                }
-                for r in options {
+                v.help = pair_help(m);
+                v.money = m.plain_read32(s + 0x8c)?;
+                let quote = w(0x418)?;
+                v.window = w(0x6ca0)? as usize;
+                let mut prices = std::collections::HashMap::new();
+                for (i, r) in options.into_iter().enumerate() {
+                    v.charges.push(if !r.from_book.contains(&true) {
+                        Some(0)
+                    } else if i == row {
+                        Some(quote)
+                    } else if (v.window..v.window.saturating_add(6)).contains(&i) {
+                        r.parents
+                            .iter()
+                            .zip(r.from_book)
+                            .filter(|(_, pay)| *pay)
+                            .try_fold(0u32, |sum, (&id, _)| {
+                                let charge =
+                                    *prices.entry(id).or_insert_with(|| book_cost(m, s, id));
+                                sum.checked_add(charge?)
+                            })
+                    } else {
+                        None
+                    });
                     v.pairs.push(parents(&r)?);
                     v.rows.push(
                         match r.from_book {
@@ -465,6 +636,7 @@ impl Page {
                     )
                 }
                 if modal {
+                    v.start = 0;
                     v.tag = "fusion_sort";
                     v.heading = "Sort".into();
                     v.row = sort(4)?;
@@ -493,6 +665,24 @@ impl Page {
                     if confirm { "Confirm" } else { "Select Skills" },
                     result.name
                 );
+                // 0x29cb94 counts the four demon Skill Expansion flags, not
+                // Flynn's slots or the current number of staged skills.
+                let flags = byte(m, s + 0x982d)?;
+                v.capacity = 4 + (flags & 0x78).count_ones() as usize;
+                v.window = if confirm { 0 } else { w(0x9228)? as usize };
+                let (base, _) = table(m, 0, 0, 148)?;
+                let at = base + 148 * u32::from(recipe.result);
+                for n in 0..8 {
+                    let off = at + 76 + 4 * n;
+                    let level = half(m, off)?;
+                    let id = half(m, off + 2)?;
+                    if level == 0 || id == 0 {
+                        break;
+                    }
+                    if let Some(icon) = fusion_icon(m, id.into()) {
+                        v.upcoming.push(icon);
+                    }
+                }
                 v.results.push(result);
                 v.candidates = source.into_iter().map(entry).collect::<Option<_>>()?;
                 v.staged = staged.into_iter().map(entry).collect::<Option<_>>()?;
