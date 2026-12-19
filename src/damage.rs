@@ -8,6 +8,7 @@ pub struct Feedback {
     pub alpha: u8,
     mp: bool,
     pub above: bool,
+    shift: [i32; 2],
 }
 
 fn byte_alpha(bits: u32) -> Option<u8> {
@@ -138,6 +139,12 @@ impl Feedback {
             let f = &mut party[slot];
             if alpha >= f.alpha {
                 f.above = y == 81.;
+                // The caption and number have independent 20.12 offsets.
+                // The guest slides them in from the right over eight steps.
+                f.shift = [0x0c, 0x98].map(|off| {
+                    let sub = read(e + off).unwrap_or_default() as i32;
+                    (sub.clamp(0, 20 << 12) + 2048) >> 12
+                });
                 f.amount = sign * n as i32;
                 f.mp = mp;
                 f.alpha = alpha;
@@ -157,68 +164,60 @@ impl Feedback {
             return false;
         }
         buf.fill(Color::TRANSPARENT);
-        let (shade, alpha) = if self.amount != 0 && self.alpha != 0 {
-            let gain = self.amount > 0;
-            let digits = self.amount.unsigned_abs().to_string();
-            if digits.len() > 5 {
-                return false;
-            }
-            let suffix = if self.mp { 23 } else { 22 };
-            let start = (96 - 12 * digits.len() as i32 - suffix) / 2;
-            for (i, d) in digits.bytes().enumerate() {
-                if !art.sprite(
-                    buf,
-                    "NUMBERFONT",
-                    2,
-                    (d - b'0') as u16,
-                    [start + i as i32 * 12, 1, 13, 23],
-                    1.,
-                ) {
-                    return false;
-                }
-            }
+        if self.amount == 0 || self.alpha == 0 {
+            return false;
+        }
+        let gain = self.amount > 0;
+        let digits = self.amount.unsigned_abs().to_string();
+        if digits.len() > 5 {
+            return false;
+        }
+        let suffix = if self.mp { 23 } else { 22 };
+        let block = 12 * digits.len() as i32 + suffix;
+        let start = ((96 - block) / 2 + self.shift[1]).min(96 - block);
+        let font = if self.mp {
+            50
+        } else if gain {
+            30
+        } else {
+            20
+        };
+        for (i, d) in digits.bytes().enumerate() {
             if !art.sprite(
                 buf,
-                "battlelow",
-                1,
-                if self.mp {
-                    5
-                } else if gain {
-                    4
-                } else {
-                    2
-                },
-                [start + digits.len() as i32 * 12, 11, suffix, 13],
-                1.,
-            ) || !art.sprite(
-                buf,
-                "battlelow",
-                1,
-                if self.mp { 57 } else { u16::from(gain) },
-                [22, 24, if gain { 53 } else { 51 }, 13],
+                "NUMBERFONT",
+                2,
+                font + u16::from(d - b'0'),
+                [start + i as i32 * 12, 1, 13, 23],
                 1.,
             ) {
                 return false;
             }
-            (
-                if self.mp {
-                    [115, 223, 33]
-                } else if gain {
-                    [255, 244, 90]
-                } else {
-                    [255, 48, 48]
-                },
-                self.alpha,
-            )
-        } else {
-            return false;
-        };
-        for px in buf.data_mut().chunks_exact_mut(4) {
-            for i in 0..3 {
-                px[i] = ((px[i] as u16 * shade[i] + 127) / 255) as u8
-            }
         }
-        blit(canvas, buf, [x, y, width, height], alpha as f32 / 255.)
+        if !art.sprite(
+            buf,
+            "battlelow",
+            1,
+            if self.mp {
+                5
+            } else if gain {
+                4
+            } else {
+                2
+            },
+            [start + digits.len() as i32 * 12, 11, suffix, 13],
+            1.,
+        ) || !art.sprite(
+            buf,
+            "battlelow",
+            1,
+            if self.mp { 57 } else { u16::from(gain) },
+            [22 + self.shift[0], 24, if gain { 53 } else { 51 }, 13],
+            1.,
+        ) {
+            return false;
+        }
+        blit(canvas, buf, [x, y, width, height], self.alpha as f32 / 255.)
     }
 }
 
@@ -329,6 +328,7 @@ mod tests {
                 alpha: 255,
                 mp: true,
                 above: false,
+                shift: [0, 0],
             }
         );
         assert_eq!(pool[0], Feedback::default());
@@ -370,6 +370,7 @@ mod tests {
                 alpha: 128,
                 mp: false,
                 above: false,
+                shift: [0, 0],
             }
         );
         assert_eq!(pool(1, 1., false)[1].amount, -50);

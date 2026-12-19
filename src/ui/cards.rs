@@ -95,7 +95,7 @@ fn meter(value: u16, max: u16) -> i32 {
     64 * i32::from(value.min(max)) / i32::from(max.max(1))
 }
 impl Ui {
-    fn card_art(&mut self, h: &Hero, order: Option<u16>, target: bool, subdued: bool) {
+    fn card_art(&mut self, slot: usize, h: &Hero, order: Option<u16>, target: bool, subdued: bool) {
         let p = &mut self.card_pixels;
         p.fill(tiny_skia::Color::BLACK);
         let art = &mut self.art;
@@ -133,14 +133,11 @@ impl Ui {
             [-7, 30, 91, 145],
             h.tint(self.conditions.visible),
         );
-        art.sprite(p, "battlelow", 0, 5, [0, 116, 37, 11], 1.);
-        let light = if target {
-            self.glow
-        } else if h.smirk {
-            [48, 39, 0]
-        } else {
-            [0; 3]
-        };
+        let smirk = self.feedback.visible.smirks[slot];
+        if smirk.word.alpha == 0. {
+            art.sprite(p, "battlelow", 0, 5, [0, 116, 37, 11], 1.);
+        }
+        let light = if target { self.glow } else { [0; 3] };
         if h.knocked_out() || subdued || light != [0; 3] {
             for px in p.data_mut().chunks_exact_mut(4) {
                 if h.knocked_out() {
@@ -158,6 +155,9 @@ impl Ui {
                 }
             }
         }
+        if let Some(art) = &self.smirk {
+            art.draw(p, slot, smirk);
+        }
         if let Some(n) = order.filter(|_| h.hp != 0) {
             art.sprite(
                 p,
@@ -169,8 +169,13 @@ impl Ui {
             );
             art.sprite(p, "battlelow", 0, 19 + n, [8, 41, 10, 10], 1.);
         }
-        for (row, icon) in h.badges().enumerate() {
-            let badge = if matches!(icon, 0 | 1 | 5) {
+        for (row, icon) in h
+            .badges()
+            .filter(|&icon| icon != 8 || self.smirk.is_none())
+            .chain((smirk.badge && self.smirk.is_some()).then_some(8))
+            .enumerate()
+        {
+            let badge = if matches!(icon, 0 | 1 | 5 | 8) {
                 // Keep Sleep, Panic and KO opposite the turn number.
                 [61, 40, 16, 16]
             } else {
@@ -182,6 +187,7 @@ impl Ui {
 
     fn card_panel(
         &mut self,
+        slot: usize,
         area: Box2,
         h: &Hero,
         order: Option<u16>,
@@ -190,7 +196,7 @@ impl Ui {
     ) {
         let [x, y, w, height] = area;
         let ink = if subdued { 0xd8d8d8 } else { 0xffffff };
-        self.card_art(h, order, target, subdued);
+        self.card_art(slot, h, order, target, subdued);
         self.rect([x - 2, y - 2, w + 4, height + 4], 0xc6c5c6, 225);
         crate::iv_art::blit(&mut self.canvas, &self.card_pixels, area, 1.);
         self.iv_name([x + 3, y + 1, w - 6, 17], ink, &h.name, 0.5);
@@ -206,12 +212,14 @@ impl Ui {
                 1.,
             );
         }
-        self.iv_number(
-            [x + 19, y + 166, 26, 14],
-            0xffffff,
-            &h.level.to_string(),
-            1.,
-        );
+        if self.feedback.visible.smirks[slot].word.alpha == 0. {
+            self.iv_number(
+                [x + 19, y + 166, 26, 14],
+                0xffffff,
+                &h.level.to_string(),
+                1.,
+            );
+        }
     }
 
     fn fading_cards(&mut self, formation: Formation) {
@@ -224,7 +232,7 @@ impl Ui {
                 continue;
             };
             let area = formation.bounds(i, 0);
-            self.card_panel(area, &h, None, false, false);
+            self.card_panel(i, area, &h, None, false, false);
             self.departing.last[i] = Some(h);
             let [x, y, w, h] = area.map(|n| n as usize);
             for row in self
@@ -272,7 +280,7 @@ impl Ui {
                 frame = Some(area);
             }
             let subdued = focus.is_some() && !actor && b.target.is_none();
-            self.card_panel(area, h, b.order[i], target, subdued);
+            self.card_panel(i, area, h, b.order[i], target, subdued);
             match b.target {
                 Some(crate::battle::AllyTarget::Single(_)) => {
                     self.hits.push((area, Intent::Ally(i)))
@@ -285,12 +293,6 @@ impl Ui {
                 _ => {}
             }
             let anchor = x + (w - 128) / 2;
-            if let Some(pose) = self.feedback.visible.smirks[i] {
-                let mut rect = pose.bounds(anchor);
-                rect[1] += y + 24;
-                self.art
-                    .sprite(&mut self.canvas, "battlelow", 3, 2, rect, pose.alpha);
-            }
             let split = self.feedback.visible.labels[i + 4].is_some()
                 || self.feedback.visible.damage[i + 4].amount != 0;
             for slot in [i, i + 4] {

@@ -22,6 +22,7 @@ mod saves;
 mod scene;
 mod settings;
 mod shop;
+mod smirk;
 mod status;
 mod stock;
 mod targets;

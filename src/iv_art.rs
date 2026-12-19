@@ -194,7 +194,20 @@ fn tile(p: &Pixmap, r: &[u8]) -> Option<Pixmap> {
     }
     Some(out)
 }
-fn tint(mut img: Pixmap, tone: [u8; 3]) -> Pixmap {
+pub(crate) fn tint_vertical(img: &mut Pixmap, top: [u8; 3], bottom: [u8; 3]) {
+    let denom = img.height() * 2;
+    let stride = img.width() as usize * 4;
+    for (row, bytes) in img.data_mut().chunks_exact_mut(stride).enumerate() {
+        let t = row as u32 * 2 + 1;
+        for px in bytes.chunks_exact_mut(4) {
+            for c in 0..3 {
+                let tint = u32::from(top[c]) * (denom - t) + u32::from(bottom[c]) * t;
+                px[c] = ((u32::from(px[c]) * tint + denom * 255 / 2) / (denom * 255)) as u8;
+            }
+        }
+    }
+}
+pub(crate) fn tint(mut img: Pixmap, tone: [u8; 3]) -> Pixmap {
     for px in img.data_mut().chunks_exact_mut(4) {
         for (c, k) in px[..3].iter_mut().zip(tone) {
             *c = ((u16::from(*c) * u16::from(k) + 127) / 255) as u8;
@@ -430,6 +443,9 @@ pub struct Atlas {
     afflicted: HashMap<(u16, [u8; 3]), Pixmap>,
 }
 impl Atlas {
+    pub(crate) fn layer(&self, bank: &str, group: u16, index: u16) -> Option<&Pixmap> {
+        self.sprites.get(bank)?.get(&(group, index))
+    }
     pub fn load(t: &Title) -> Self {
         let mut a = Self {
             models: models(t).unwrap_or_default(),
@@ -438,7 +454,7 @@ impl Atlas {
         };
         for (bank, groups) in [
             ("commandmenu", &[0, 1, 2][..]),
-            ("battlelow", &[0, 1, 3]),
+            ("battlelow", &[0, 1, 2, 3]),
             ("partypanel", &[0, 1, 2]),
             ("commonbg", &[0]),
             ("entry", &[0]),
@@ -543,9 +559,25 @@ impl Atlas {
                                 _ => (),
                             }
                         }
+                        if bank == "NUMBERFONT" && g == 2 {
+                            // The three digit sets use independent vertex gradients.
+                            let tones = match index {
+                                20..=29 => Some(([252, 79, 70], [220, 15, 20])),
+                                30..=39 => Some(([255; 3], [251, 235, 57])),
+                                50..=59 => Some(([255; 3], [114, 224, 39])),
+                                _ => None,
+                            };
+                            if let Some((top, bottom)) = tones {
+                                tint_vertical(&mut pic, top, bottom);
+                            }
+                        }
                         if bank == "battlelow" && g == 1 {
                             // IV colors these white masks at draw time. Block stays white.
                             match index {
+                                0 => pic = tint(pic, [252, 79, 70]),
+                                2 => pic = tint(pic, [220, 15, 20]),
+                                1 | 4 => pic = tint(pic, [251, 235, 57]),
+                                5 | 57 => pic = tint(pic, [114, 224, 39]),
                                 6 => {
                                     let stride = pic.width() as usize * 4;
                                     for (y, row) in
@@ -668,13 +700,6 @@ impl Atlas {
             ("Delete", 45),
         ] {
             a.icon(label, false, "commandmenu", id);
-        }
-        if let Some(img) = a
-            .sprites
-            .get_mut("battlelow")
-            .and_then(|s| s.get_mut(&(3, 2)))
-        {
-            *img = tint(img.clone(), [185, 255, 58]);
         }
         for (label, id) in [
             ("Skill", 239),

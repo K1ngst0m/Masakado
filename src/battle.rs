@@ -603,48 +603,16 @@ impl Battle {
     }
 }
 
-/// IV's Smirk splash has a shorter lifetime than the condition on the
-/// party record. The retired sprite retains its group and index.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Smirk {
-    pub alpha: f32,
-    scale: f32,
-    center: [i16; 2],
-}
-impl Smirk {
-    fn read(m: &Memory, p: u32) -> Option<Self> {
-        if m.plain_read32(p + 4)? != 3002 {
-            return None;
-        }
-        let alpha = f32::from_bits(m.plain_read32(p + 0x20)?);
-        let scale = f32::from_bits(m.plain_read32(p + 0x24)?);
-        if !(alpha > 0. && alpha <= 1. && scale > 0. && scale <= 4.) {
-            return None;
-        }
-        let center = m.plain_read32(p + 0x18)?;
-        Some(Self {
-            alpha,
-            scale,
-            center: [center as i16, (center >> 16) as i16],
-        })
-    }
-    pub fn bounds(self, x: i32) -> [i32; 4] {
-        // Keep even the expanding word inside its own card.
-        let half = (49. * self.scale).round().clamp(2., 64.) as i32;
-        let cx = x + (64 + (self.center[0] as i32).rem_euclid(79) - 41).clamp(half, 128 - half);
-        let cy = 108 + (self.center[1] as i32 - 106) * 3 / 4;
-        [cx - half, cy - half / 2, half * 2, half]
-    }
-}
 #[derive(Default, Clone, Copy, PartialEq)]
 pub struct Effects {
-    pub smirks: [Option<Smirk>; 4],
+    pub smirks: [crate::smirk::Frame; 4],
     pub damage: [crate::damage::Feedback; 8],
     pub labels: [Option<crate::damage::HitLabel>; 9],
 }
 #[derive(Default)]
 pub struct FeedbackQueue {
     history: [Effects; 4],
+    slots: [Option<u8>; 4],
     next: Effects,
     pub visible: Effects,
 }
@@ -652,13 +620,28 @@ impl FeedbackQueue {
     // Sample even without a present. At 3920 the sprite is already half
     // opaque, while the lower display first shows that pose at 3924.
     pub fn sample(&mut self, view: &View, m: &Memory, tick: u64) {
-        if !matches!(view, View::Battle(_)) {
+        let View::Battle(b) = view else {
             *self = Self::default();
             return;
-        }
+        };
         if let Some(base) = ptr(m, 0x439ca8) {
+            let mut slots = [None; 4];
+            for (slot, hero) in &b.members {
+                slots[*slot] = Some(hero.unit);
+            }
+            for (i, owner) in slots.iter().enumerate() {
+                if *owner != self.slots[i] {
+                    for effects in &mut self.history {
+                        effects.smirks[i] = Default::default();
+                    }
+                }
+            }
+            self.slots = slots;
             let now = Effects {
-                smirks: std::array::from_fn(|i| Smirk::read(m, base + 0x3a60 + i as u32 * 0x8c)),
+                smirks: std::array::from_fn(|i| {
+                    let active = b.members.iter().any(|(slot, h)| *slot == i && h.smirk);
+                    crate::smirk::Frame::read(m, base, i, active)
+                }),
                 damage: crate::damage::Feedback::read(base, |a| m.plain_read32(a)),
                 labels: crate::damage::HitLabel::read(base, |a| m.plain_read32(a)),
             };
