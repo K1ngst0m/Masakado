@@ -366,7 +366,8 @@ impl Controls {
                 _ => return,
             },
             (View::Skills(v), Intent::Move(to)) if !v.keys.is_empty() => match v.sort {
-                Some(i) if to < 6 => (i, to),
+                Some(i) if to < crate::camp::Skills::SORT_LABELS.len() => (i, to),
+                None if v.have && v.row == to => return,
                 None if to < v.count => (v.start + v.row, to),
                 _ => return,
             },
@@ -555,6 +556,48 @@ mod tests {
         let click = ui.hit((220. / 1280., 444. / 720.), false);
         assert_eq!(click, Some(Intent::Move(1)));
         c.apply(&sheet, &mut input, click);
+        assert_eq!(input.buttons, Pad::A);
+    }
+
+    #[test]
+    fn inspecting_a_learned_skill_never_sends_a_cast() {
+        // Only the guest cursor, count and live strip participate in input.
+        let mut page = crate::camp::Skills {
+            have: true,
+            future: Vec::new(),
+            list: Vec::new(),
+            patients: Default::default(),
+            row: 0,
+            start: 0,
+            count: 2,
+            sort: None,
+            keys: vec![crate::game::Action(Pad::B, "Back")],
+            help: String::new(),
+            macca: 0,
+        };
+        let mut controls = Controls::default();
+        let mut input = InputState::default();
+        controls.apply(
+            &View::Skills(page.clone()),
+            &mut input,
+            Some(Intent::Move(1)),
+        );
+        assert_eq!(input.buttons, Pad::DOWN);
+        page.row = 1;
+        for _ in 0..12 {
+            input = InputState::default();
+            controls.apply(&View::Skills(page.clone()), &mut input, None);
+            assert!(!input.buttons.contains(Pad::A));
+        }
+        assert!(input.buttons.is_empty());
+        controls.apply(
+            &View::Skills(page.clone()),
+            &mut input,
+            Some(Intent::Move(1)),
+        );
+        assert!(input.buttons.is_empty());
+        page.have = false;
+        controls.apply(&View::Skills(page), &mut input, Some(Intent::Move(1)));
         assert_eq!(input.buttons, Pad::A);
     }
 

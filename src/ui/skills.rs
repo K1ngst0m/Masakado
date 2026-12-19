@@ -24,9 +24,37 @@ impl Ui {
     }
     pub(super) fn skills(&mut self, v: &crate::camp::Skills) {
         self.rect([0, 216, 520, 504], 0, 255);
-        self.iv_name([10, 221, 226, 22], 0xffaf00, "Skill", 0.);
+        self.iv_name(
+            [0, 221, 520, 22],
+            0xffaf00,
+            if v.have { "SKILLS" } else { "Skill" },
+            0.5,
+        );
         self.silver_paper([0, 247, 520, 365]);
-        self.scroll_track([492, 255, 24, 349], v.start, v.list.len(), v.count);
+        let demon = v.have && v.list.first().is_some_and(|s| s.caster.species != 0);
+        let (eye, step, right) = if v.have {
+            (0, if demon { 36 } else { 45 }, 510)
+        } else {
+            self.scroll_track([492, 255, 24, 349], v.start, v.list.len(), v.count);
+            (67, 33, 490)
+        };
+        if demon {
+            self.rect([0, 538, 520, 26], 0xffa400, 255);
+            self.iv_name([0, 540, 520, 22], 0, "Learnable Skills", 0.5);
+            self.art
+                .sprite(&mut self.canvas, "common", 0, 0, [0, 564, 520, 38], 1.);
+            if v.future.is_empty() {
+                self.iv_name([16, 572, 480, 22], 0, "None", 0.);
+            }
+            for (i, icon) in v.future.iter().enumerate() {
+                let x = 9 + 64 * i as i32;
+                if let Some(icon) = icon {
+                    self.art
+                        .sprite(&mut self.canvas, "icon", 1, *icon, [x, 569, 28, 28], 1.);
+                }
+                self.iv_text([x + 31, 569, 24, 28], 0, "?", 0.5);
+            }
+        }
         for active in [false, true] {
             for (i, skill) in v
                 .list
@@ -35,38 +63,30 @@ impl Ui {
                 .filter(|(i, _)| (*i == v.row) == active)
             {
                 let grow = (self.motion.lift(i) * 3.).round() as i32;
-                let y = 249 + 33 * i as i32 - grow;
-                let h = 32 + 2 * grow;
+                let y = 249 + step * i as i32 - grow;
+                let h = step - 1 + 2 * grow;
                 let x = 11 - 3 * grow;
-                self.rect([x, y, 67, h], if active { 0 } else { INK }, 255);
-                self.unit_eye(&skill.caster, [x + 3, y + h / 2 - 15, 60, 30]);
+                if !v.have {
+                    self.rect([x, y, eye, h], if active { 0 } else { INK }, 255);
+                    self.unit_eye(&skill.caster, [x + 3, y + h / 2 - 15, 60, 30]);
+                }
                 self.move_ink(
                     &skill.entry,
-                    [x + 67, y, 490 - x - 67, h],
+                    [x + eye, y, right - x - eye, h],
                     active,
                     v.patients.dim(skill),
                 );
-                if active {
-                    self.rect([x, y + h - 3, 67, 3], 0xc3080a, 255);
+                if active && !v.have {
+                    self.rect([x, y + h - 3, eye, 3], 0xc3080a, 255);
                 }
                 if v.sort.is_none() && !v.keys.is_empty() {
                     self.hits
-                        .push(([x, y, 490 - x, h], Intent::Move(v.start + i)));
+                        .push(([x, y, right - x, h], Intent::Move(v.start + i)));
                 }
             }
         }
         if let Some(row) = v.sort {
-            self.sheet_sort(
-                &[
-                    "Skill Type",
-                    "Owner",
-                    "MP Cost",
-                    "Effect",
-                    "Range",
-                    "Alphabetic",
-                ],
-                row,
-            );
+            self.sheet_sort(&crate::camp::Skills::SORT_LABELS, row);
         }
         let mut lines = v.help.lines();
         self.sheet_footer(

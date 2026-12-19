@@ -7,6 +7,9 @@ use crate::{
 };
 use zakuro_core::memory::Memory;
 
+mod skills;
+use skills::{field_skill, skill_window};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camp {
     pub members: Vec<(usize, Hero)>,
@@ -103,6 +106,11 @@ impl Camp {
         // Reading the whole word loses the command rail on its second row.
         let parent_id = u32::from(byte(m, c + 0x9c)?);
         let section = m.plain_read32(c + 0x24)?;
+        let root = ptr(m, 0x43da2c)?;
+        // Returning from Have, the old All/Back strip outlives the sheet.
+        if (mode, section) == (4, 21) && m.plain_read32(c + 0x20)? == 14 {
+            return Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills);
+        }
         if parent_id == 3 && matches!((mode, section), (4, 6) | (5 | 40, 26)) {
             let mut gear = crate::shop::Shop::equipment(m, c, false)?;
             gear.tag = "equipment_transition";
@@ -116,7 +124,6 @@ impl Camp {
         {
             return None;
         }
-        let root = ptr(m, 0x43da2c)?;
         if parent_id == 3 && (mode == 26 || mode == 41 && section == 26) {
             return crate::shop::Shop::equipment(m, c, mode == 41).map(View::Shop);
         }
@@ -629,6 +636,10 @@ impl Inventory {
 // Keep the controller order, including repeated skills owned by different units.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skills {
+    /// Have uses the selected owner's learned order. Only All can cast.
+    pub have: bool,
+    /// Unlearned moves are represented only by their affinity icons.
+    pub future: Vec<Option<u16>>,
     pub list: Vec<FieldSkill>,
     pub patients: Patients,
     pub row: usize,
@@ -645,6 +656,7 @@ pub struct FieldSkill {
     pub caster: Hero,
     pub entry: crate::battle::Entry,
     pub cost: u32,
+    preview: bool,
     field: Option<(bool, u8)>,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -709,106 +721,13 @@ impl Patients {
 
     // Styling only. The guest can inspect grey rows and owns confirmation.
     pub fn dim(&self, skill: &FieldSkill) -> bool {
+        if skill.preview {
+            return false;
+        }
         skill.caster.hp == 0
             || u32::from(skill.caster.mp) < skill.cost
             || skill
                 .field
                 .is_none_or(|(hp, effect)| !self.accepts(hp, false, effect))
-    }
-}
-// The grid at C+1dc publishes both a visible row count (+18) and a
-// total (+1c). The latter also bounds the pending cast on the next page.
-fn skill_window(read: impl Fn(u32) -> Option<u32>) -> Option<(u32, u32, u32, u32)> {
-    let visible = read(0x1f4)?;
-    let count = read(0x1f8)?;
-    let row = read(0x1fc)?;
-    let start = read(0x200)?;
-    if !(1..=200).contains(&count)
-        || !(1..=11).contains(&visible)
-        || row >= visible
-        || start.checked_add(visible)? > count
-    {
-        return None;
-    }
-    Some((start, row, visible, count))
-}
-
-fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
-    if index >= 200 {
-        return None;
-    }
-    let at = c + 0xe3c + index * 8;
-    let id = m.plain_read32(at)?;
-    let (name, cost) = crate::battle::skill(m, id)?;
-    let owner = match m.plain_read32(at + 4)? {
-        u32::MAX => Hero::read(m)?,
-        i @ 0..24 => unit(m, s, i as u8)?,
-        _ => return None,
-    };
-    // SkillData bit 9 distinguishes field skills from combat-only
-    // moves, including those with identical icons and target types.
-    let field = crate::battle::active_skill_record(m, id).and_then(|at| {
-        (m.plain_read32(at + 40)? & 0x200 != 0)
-            .then_some((half(m, at + 54)? != 0, byte(m, at + 56)?))
-    });
-    Some(FieldSkill {
-        field,
-        cost,
-        entry: crate::battle::Entry {
-            rank: if owner.species == 0 {
-                crate::battle::hero_rank(m, s, id)
-            } else {
-                0
-            },
-            name,
-            icon: crate::battle::skill_icon(m, id),
-            detail: format!("{cost} MP"),
-            id: Some(id),
-        },
-        caster: owner,
-    })
-}
-impl Skills {
-    fn read(m: &Memory, c: u32, s: u32, root: u32, mode: u32) -> Option<Self> {
-        let sort = if mode == 41 {
-            if !matches!(m.plain_read32(c + 0x24)?, 14 | 21) {
-                return None;
-            }
-            let z = ptr(m, 0x43dd24)?;
-            let i = m.plain_read32(z + 0x7a8)?;
-            if i >= 6 || m.plain_read32(z + 0x798)? != 6 {
-                return None;
-            }
-            Some(i as usize)
-        } else {
-            None
-        };
-        let (start, row, visible, count) = skill_window(|offset| m.plain_read32(c + offset))?;
-        let list = (start..start + visible)
-            .map(|i| field_skill(m, c, s, i))
-            .collect::<Option<Vec<_>>>()?;
-        let help = if sort.is_some() {
-            format!(
-                "{}\n{}",
-                string(m, root + 0x4d0, 64)?,
-                string(m, root + 0x510, 64)?
-            )
-        } else {
-            crate::battle::skill_help(m, list[row as usize].entry.id?).unwrap_or_default()
-        };
-        let View::Actions(keys) = crate::game::read_actions(m, true)? else {
-            return None;
-        };
-        Some(Self {
-            patients: Patients::read(m, s)?,
-            list,
-            row: row as usize,
-            start: start as usize,
-            count: count as usize,
-            sort,
-            keys,
-            help,
-            macca: m.plain_read32(s + 0x8c)?,
-        })
     }
 }

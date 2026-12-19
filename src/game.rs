@@ -592,6 +592,7 @@ impl View {
             Self::PlayLog(v) => ("play_log", v.first),
             Self::Skills(v) => match v.sort {
                 Some(i) => ("skill_sort", i),
+                None if v.have => ("camp_have", v.row),
                 None => ("camp_skills", v.start + v.row),
             },
             Self::Inventory(c) => match c.sort {
