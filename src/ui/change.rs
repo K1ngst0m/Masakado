@@ -8,7 +8,12 @@ impl Ui {
         let step = 41;
         let n = v.old.len();
         let top = bottom - step * n as i32;
-        self.mido_header(20, top - 36, 362, "Skills", "");
+        let heading = if v.learning && v.inspect {
+            "Select skill to discard"
+        } else {
+            "Skills"
+        };
+        self.mido_header(20, top - 36, 362, heading, "");
         for (i, e) in v.old.iter().enumerate() {
             let on = i == v.focus;
             let x = 20
@@ -30,7 +35,17 @@ impl Ui {
         }
         if let Some(proposed) = &v.new {
             let b = [898, bottom - step, 362, step];
-            self.mido_header(898, bottom - step - 36, 362, "Changed Skill", "");
+            self.mido_header(
+                898,
+                bottom - step - 36,
+                362,
+                if v.learning {
+                    "New Skill"
+                } else {
+                    "Changed Skill"
+                },
+                "",
+            );
             self.move_row(proposed, b, v.focus == n);
             if v.inspect {
                 self.hits.push((b, Intent::Move(n)));
@@ -104,6 +119,7 @@ mod tests {
             id: None,
         };
         let mut v = SkillChange {
+            learning: false,
             old: vec![entry.clone(); 8],
             new: Some(entry),
             source: Some(2),
@@ -124,13 +140,22 @@ mod tests {
         assert_eq!(intent, Some(Intent::Move(8)));
         ctl.apply(&view, &mut i, intent);
         assert_eq!(i.buttons, Pad::A);
+        v.learning = true;
+        v.source = None;
+        v.inspect = true;
+        v.focus = 0;
+        let browse = View::SkillChange(v.clone());
+        ui.update(&browse, 2, None);
+        let mut i = InputState::default();
+        ctl.apply(&browse, &mut i, ui.hit(point(1080., 409.), false));
+        assert_eq!(i.buttons, Pad::DOWN);
         v.inspect = false;
         let message = View::SkillChange(v.clone());
-        ui.update(&message, 2, None);
+        ui.update(&message, 3, None);
         assert!(ui.hits.is_empty());
         v.answers = Some((vec!["Yes".into(), "No".into()], 0));
         let modal = View::SkillChange(v);
-        ui.update(&modal, 3, None);
+        ui.update(&modal, 4, None);
         assert!(ui.hit(point(100., 409.), false).is_none());
         assert!(ui.hit(point(1080., 409.), false).is_none());
         assert_eq!(ui.hit(point(1100., 165.), false), Some(Intent::Choice(1)));

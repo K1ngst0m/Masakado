@@ -427,7 +427,11 @@ impl Controls {
                 }
                 (current, to)
             }
-            (View::SkillChange(v), Intent::Move(to)) if v.inspect && to <= v.old.len() => {
+            (View::SkillChange(v), Intent::Move(to))
+                if v.inspect
+                    && v.answers.is_none()
+                    && to < v.old.len() + usize::from(v.new.is_some()) =>
+            {
                 (v.focus, to)
             }
             (View::SkillChange(v), Intent::Choice(to)) => {

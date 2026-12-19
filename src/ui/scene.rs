@@ -19,7 +19,7 @@ pub(crate) fn sheet(view: &View) -> bool {
 // The level sheet slides out during the first two skill phases.
 // Keep the same crop until the guest switches to its central portrait.
 pub(super) fn growth_sheet(view: &View) -> bool {
-    matches!(view, View::Lesson(v) if v.stage==11 || (v.stage==13 && v.phase<=1))
+    matches!(view, View::Lesson(v) if v.stage==11 || (matches!(v.stage,13|14) && v.phase<=1))
 }
 
 impl Ui {

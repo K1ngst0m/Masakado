@@ -472,7 +472,7 @@ impl Lesson {
         self.stage == 13 && self.phase == 4 && self.answers.is_none()
     }
 }
-fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::battle::Entry>> {
+pub(crate) fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::battle::Entry>> {
     use crate::battle::{skill, Entry};
     if !(1..=8).contains(&count) {
         return None;
@@ -547,7 +547,7 @@ pub fn lesson(m: &Memory) -> Option<View> {
     let l = ptr(m, 0x44dc20)?;
     let stage = m.plain_read32(l + 0x352c)?;
     let phase = m.plain_read32(l + 0x3534)?;
-    if !matches!((stage, phase), (11, 0..=3 | 10) | (13, 0..=4) | (17, 0..=5 | 10 | 20 | 99..=101))
+    if !matches!((stage, phase), (11, 0..=3 | 10) | (13, 0..=4) | (14, 0..=2 | 6) | (17, 0..=5 | 10 | 20 | 99..=101))
     {
         return None;
     }
@@ -579,7 +579,7 @@ pub fn lesson(m: &Memory) -> Option<View> {
         // list drops it. Never disclose its name from a question mark.
         // The question mark lights up before H publishes the new row.
         // While it travels, the old cursor is still valid but has no help.
-        if stage == 13 {
+        if matches!(stage, 13 | 14) {
             let next = u32::from(half(m, h + 0x4b2)?);
             pending = (1..=500).contains(&next) && !offered.iter().any(|e| e.id == Some(next));
             learning =
@@ -651,9 +651,9 @@ pub fn lesson(m: &Memory) -> Option<View> {
         _ => Vec::new(),
     };
     let focus = match (stage, phase) {
-        (13, _) if pending => None,
+        (13 | 14, _) if pending => None,
         (17, 3) => staged[dest].id,
-        (17, 2 | 10) | (11 | 13, _) => offered[source].id,
+        (17, 2 | 10) | (11 | 13 | 14, _) => offered[source].id,
         _ => None,
     };
     let text = focus
