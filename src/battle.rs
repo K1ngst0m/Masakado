@@ -173,8 +173,10 @@ pub(crate) fn hero_rank(m: &Memory, s: u32, id: u32) -> u8 {
 
 // Slot numbers can have holes after a knockout. MP belongs to the
 // acting slot, not the matching index in the compact member list.
-fn unavailable_skill(mp: Option<u16>, cost: u32, row: usize) -> u16 {
-    if mp.is_some_and(|value| u32::from(value) < cost) {
+// SkillData +40 publishes separate field (bit 9) and battle (bit 10)
+// permissions. Field-only skills stay in the scrollable combat list.
+fn unavailable_skill(flags: u32, mp: Option<u16>, cost: u32, row: usize) -> u16 {
+    if flags & 0x400 == 0 || mp.is_some_and(|value| u32::from(value) < cost) {
         1 << row
     } else {
         0
@@ -227,9 +229,9 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
                 cost = delta.unsigned_abs()
             }
         }
-        dimmed |= unavailable_skill(mp, cost, labels.len());
         let record = active_skill_record(m, id)?;
         let flags = m.plain_read32(record + 40)?;
+        dimmed |= unavailable_skill(flags, mp, cost, labels.len());
         // Dia and its group variants can be inspected even when every
         // living ally is at full HP. The reserve and partner do not count.
         if flags & 31 == 10 && matches!((flags >> 5) & 15, 2 | 3) {
@@ -794,11 +796,18 @@ mod tests {
     }
     #[test]
     fn low_mp_dims_only_unaffordable_rows_after_basic_attacks() {
-        assert_eq!(unavailable_skill(Some(0), 5, 1), 2);
-        assert_eq!(unavailable_skill(Some(5), 5, 2), 0);
-        assert_eq!(unavailable_skill(Some(5), 9, 9), 1 << 9);
-        assert_eq!(unavailable_skill(Some(0), 0, 1), 0);
-        assert_eq!(unavailable_skill(None, 5, 2), 0);
+        assert_eq!(unavailable_skill(0x400, Some(0), 5, 1), 2);
+        assert_eq!(unavailable_skill(0x400, Some(5), 5, 2), 0);
+        assert_eq!(unavailable_skill(0x400, Some(5), 9, 9), 1 << 9);
+        assert_eq!(unavailable_skill(0x400, Some(0), 0, 1), 0);
+        assert_eq!(unavailable_skill(0x400, None, 5, 2), 0);
+    }
+    #[test]
+    fn estoma_sword_can_be_inspected_but_not_cast_in_combat() {
+        // Archangel, 57 MP. Attack just scrolled off the top.
+        assert_eq!(unavailable_skill(0x22026c, Some(57), 25, 5) >> 1, 1 << 4);
+        assert_eq!(unavailable_skill(0x22046b, Some(57), 15, 6), 0); // Tarukaja
+        assert_eq!(unavailable_skill(0x22064a, Some(5), 5, 1), 0); // Dia in either menu
     }
     #[test]
     fn actor_and_passives_change_the_four_command_strip() {
