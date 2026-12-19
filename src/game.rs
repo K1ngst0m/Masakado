@@ -189,6 +189,26 @@ fn name(m: &Memory) -> Option<View> {
 impl View {
     pub fn refresh(&mut self, m: &Memory) {
         let mut next = Self::read(m);
+        // Swap slides the whole top screen in and out. Repartitioning it
+        // mid-slide would split the arena and leave disconnected stat rows.
+        // Returning from a detail tab reuses phase 0, but the portrait
+        // stays put. Keep that sheet read-only until its roster is ready.
+        if let Self::Status(page) = &mut next {
+            match page.tag {
+                "swap_close" => {
+                    *self = Self::Hidden;
+                    return;
+                }
+                "swap_open" => {
+                    if !matches!(self, Self::Status(_)) {
+                        *self = Self::Hidden;
+                        return;
+                    }
+                    page.tag = "status_transition";
+                }
+                _ => (),
+            }
+        }
         if let (Self::Mido(previous), Self::Mido(incoming)) = (&*self, &mut next) {
             incoming.advance_reveal(previous);
         }

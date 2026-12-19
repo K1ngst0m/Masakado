@@ -1,132 +1,14 @@
 use super::*;
 use crate::{
+    pages::Hero,
     status::{Content, Status},
-    stock::Cell,
+    stock::{Cell, Stock},
 };
 impl Ui {
     pub(super) fn status(&mut self, v: &Status) {
         match &v.content {
             Content::Roster { slots, grid } => {
-                self.sheet_label(
-                    "Party",
-                    &format!(
-                        "Stock   {} / {}",
-                        grid.order.iter().flatten().count(),
-                        grid.capacity
-                    ),
-                );
-                let rows = grid.capacity.div_ceil(4) as i32;
-                let step = (248 / rows.max(1)).min(if grid.compact { 54 } else { 83 });
-                self.rect([0, 331, 520, 30], 0x403c39, 255);
-                self.align([7, 331, 490, 30], PAPER, 24., "Stock", 0.);
-                for (i, slot) in slots.iter().enumerate() {
-                    let (y, h, cell) = if i < 4 {
-                        (249, 80, Cell::Party(i))
-                    } else {
-                        (
-                            364 + (i as i32 / 4 - 1) * step,
-                            step - 2,
-                            Cell::Stock(i - 4),
-                        )
-                    };
-                    let x = 3 + 129 * (i as i32 % 4);
-                    let area = [x, y, 127, h];
-                    let on = grid.selected == Some(cell);
-                    let deployed = matches!(cell,Cell::Stock(j) if grid.order[j].is_some()&&grid.party.contains(&grid.order[j]));
-                    let bg = if on {
-                        LIME
-                    } else if slot.is_none() {
-                        0x272629
-                    } else if deployed {
-                        0x666469
-                    } else {
-                        0xe7e4e4
-                    };
-                    self.rect(area, bg, 255);
-                    self.rect(
-                        [x + 2, y + 2, 123, h - 4],
-                        if on { 0x090909 } else { bg },
-                        255,
-                    );
-                    if let Some(unit) = slot {
-                        let fg = if unit.hp == 0 {
-                            if on {
-                                0xff7156
-                            } else {
-                                0x990900
-                            }
-                        } else if on {
-                            LIME
-                        } else if deployed {
-                            PAPER
-                        } else {
-                            INK
-                        };
-                        let name_y = if h > 58 {
-                            self.art.eye(
-                                &mut self.canvas,
-                                unit.species,
-                                [x + 4, y + 4, 58, 29],
-                                if deployed { 0.7 } else { 1. },
-                            );
-                            self.text(
-                                [x + 62, y + 3, 64, 29],
-                                fg,
-                                21.,
-                                if deployed {
-                                    "Party"
-                                } else if unit.hp == 0 {
-                                    "KO"
-                                } else {
-                                    ""
-                                },
-                            );
-                            if !deployed && unit.hp > 0 {
-                                self.text(
-                                    [x + 62, y + 3, 64, 29],
-                                    fg,
-                                    20.,
-                                    &format!("Lv.{}", unit.level),
-                                );
-                            }
-                            y + 32
-                        } else {
-                            y + 2
-                        };
-                        self.align(
-                            [x + 3, name_y, 122, (y + h - name_y - 14).min(28)],
-                            fg,
-                            23.,
-                            &unit.name,
-                            0.,
-                        );
-                        for (j, (value, max, color)) in [
-                            (unit.hp, unit.max_hp, 0xffb623),
-                            (unit.mp, unit.max_mp, 0x37c8ff),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let bar = y + h - 14 + 5 * j as i32;
-                            self.rect([x + 5, bar, 117, 4], 0x373439, 255);
-                            let length = 117 * i32::from(value) / i32::from(max.max(1));
-                            if length > 0 {
-                                self.rect([x + 5, bar, length, 4], color, 255);
-                            }
-                        }
-                        if deployed && h <= 58 {
-                            self.rect([x + 2, y + 1, 3, h - 3], GOLD, 255);
-                        }
-                    } else {
-                        self.text(area, if on { LIME } else { 0x88878b }, 24., "—");
-                    }
-                    if grid.sort.is_none() {
-                        self.hits.push((area, Intent::Roster(cell)));
-                    }
-                }
-                if let Some(row) = grid.sort {
-                    self.sheet_sort(&["Level", "Race", "HP", "MP", "Type", "Alphabetic"], row);
-                }
+                self.sheet_roster(slots, grid);
             }
             Content::Skills { entries, .. } | Content::Equipment(entries) => {
                 let skills = matches!(v.content, Content::Skills { .. });
@@ -239,6 +121,296 @@ impl Ui {
         }
         if v.tag == "status_transition" {
             self.hits.clear();
+        }
+    }
+}
+
+impl Ui {
+    fn sheet_roster(&mut self, slots: &[Option<Hero>], grid: &Stock) {
+        // Keep the guest's ability sheet, resistances and full portrait.
+        // The roster only occupies the area below its vitals.
+        let party_h = if grid.compact { 44 } else { 80 };
+        let bar = 248 + party_h;
+        let top = bar + 29;
+        let rows = grid.capacity.div_ceil(4).max(1) as i32;
+        let step = ((611 - top) / rows).min(if grid.compact { 44 } else { 82 });
+        self.rect([0, 216, 520, 504], 0, 255);
+        self.art
+            .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 247, 520, 365], 1.);
+        for (x, part) in [(0, 30), (260, 31)] {
+            self.art.sprite(
+                &mut self.canvas,
+                "partypanel",
+                0,
+                part,
+                [x, 216, 260, 31],
+                1.,
+            );
+        }
+        self.iv_text([0, 216, 520, 30], 0, "Party", 0.5);
+        self.rect([0, bar, 520, 27], 0, 255);
+        self.iv_name([160, bar + 3, 200, 22], 0xffffff, "Stock", 0.5);
+        let n = grid.order.iter().flatten().count();
+        self.iv_number(
+            [369, bar + 1, 134, 24],
+            0xffb000,
+            &format!("{n}/{}", grid.capacity),
+            1.,
+        );
+        let mut overlay = Vec::with_capacity(2);
+        for (i, slot) in slots.iter().enumerate() {
+            let (y, h, cell) = if i < 4 {
+                (248, party_h - 2, Cell::Party(i))
+            } else {
+                (
+                    top + (i as i32 / 4 - 1) * step,
+                    step - 2,
+                    Cell::Stock(i - 4),
+                )
+            };
+            let x = 3 + 129 * (i as i32 % 4);
+            let area = [x, y, 127, h];
+            let active = grid.selected == Some(cell);
+            let source = grid.source == Some(cell);
+            let deployed = matches!(cell,Cell::Stock(j) if grid.order[j].is_some() && grid.party.contains(&grid.order[j]));
+            let allowed = grid.recipients.is_none_or(|mask| mask & (1 << i) != 0);
+            if let Some(unit) = slot {
+                self.sheet_unit(area, unit, deployed);
+            } else {
+                self.rect(area, 0xffffff, 58);
+                if i < 4 || active {
+                    self.art.sprite(
+                        &mut self.canvas,
+                        "partypanel",
+                        0,
+                        14,
+                        [x + 9, y + (h - 34) / 2, 109, 34],
+                        1.,
+                    );
+                }
+            }
+            if !allowed && !source && slot.is_some() {
+                self.rect(area, 0x515151, 148);
+            }
+            if (deployed && grid.recipients.is_none()) || (!allowed && active) {
+                self.rect(
+                    area,
+                    if active { 0x9fff00 } else { 0x737373 },
+                    if active { 72 } else { 120 },
+                );
+            }
+            if crate::controls::focusable(grid, cell) {
+                self.hits.push((area, Intent::Roster(cell)));
+            }
+            if active || source {
+                overlay.push((active, area));
+            }
+        }
+        // Draw the fixed source first. Its yellow marker must remain at
+        // the same logical slot even when the second cursor changes zoom.
+        overlay.sort_by_key(|o| o.0);
+        for (active, [x, y, w, h]) in overlay {
+            if active {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "partypanel",
+                    0,
+                    16,
+                    [x - 9, y - 7, w + 18, h + 14],
+                    1.,
+                );
+            } else {
+                self.art
+                    .sprite(&mut self.canvas, "partypanel", 0, 78, [x, y, w, h], 1.);
+            }
+        }
+        if let Some(row) = grid.sort {
+            self.sheet_sort(&["Level", "Race", "HP", "MP", "Type", "Alphabetic"], row);
+        }
+    }
+
+    fn sheet_unit(&mut self, b @ [x, y, w, h]: Box2, u: &Hero, deployed: bool) {
+        self.rect(b, 0, 255);
+        self.art.sprite(&mut self.canvas, "partypanel", 0, 2, b, 1.);
+        let compact = h < 58;
+        let head = if compact {
+            0
+        } else if h < 70 {
+            18
+        } else {
+            23
+        };
+        if !compact {
+            self.iv_name([x + 3, y + 2, w - 6, head - 1], 0xffffff, &u.name, 0.5);
+        }
+        let body = y + head;
+        let free = h - head;
+        let eye = (free - 17).clamp(18, 26);
+        self.unit_eye(u, [x + 4, y + h - 2 - eye, eye * 2, eye]);
+        if u.poisoned || u.hp == 0 {
+            self.art.sprite(
+                &mut self.canvas,
+                "icon",
+                0,
+                if u.poisoned { 2 } else { 8 },
+                [x + 4, body, 16, 16],
+                1.,
+            );
+        } else {
+            self.art.sprite(
+                &mut self.canvas,
+                "partypanel",
+                0,
+                3,
+                [x + 4, body + 4, 19, 10],
+                1.,
+            );
+        }
+        self.iv_number(
+            [x + 22, body + 1, 32, 15],
+            0xffffff,
+            &u.level.to_string(),
+            1.,
+        );
+        let well = [x + 55, body, w - 57, free - 2];
+        self.rect(well, 0xeff0eb, 255);
+        self.art
+            .sprite(&mut self.canvas, "partypanel", 0, 4, well, 1.);
+        if deployed {
+            let height = (free - 3).min(31);
+            self.art.sprite(
+                &mut self.canvas,
+                "partypanel",
+                0,
+                12,
+                [x + 57, body + (free - height) / 2, 2 * height, height],
+                1.,
+            );
+            return;
+        }
+        for (j, (value, max)) in [(u.hp, u.max_hp), (u.mp, u.max_mp)].into_iter().enumerate() {
+            let low = j == 0 && crate::pages::low_hp(value, max);
+            let line = body + j as i32 * free / 2;
+            let height = (free / 2 - 4).min(21);
+            self.art.sprite(
+                &mut self.canvas,
+                "battlelow",
+                0,
+                6 + j as u16,
+                [x + 58, line + (height - 10) / 2, 19, 11],
+                1.,
+            );
+            self.iv_number(
+                [x + 78, line, 45, height],
+                if low { 0xc00000 } else { 0 },
+                &value.to_string(),
+                1.,
+            );
+            let gauge = [x + 60, line + height, 62, 3];
+            self.art
+                .sprite(&mut self.canvas, "battlelow", 0, 8, gauge, 1.);
+            let pixels = 62 * i32::from(value.min(max)) / i32::from(max.max(1));
+            if pixels > 0 {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "battlelow",
+                    0,
+                    if low {
+                        11
+                    } else if j == 0 {
+                        10
+                    } else {
+                        14
+                    },
+                    [gauge[0], gauge[1], pixels, 3],
+                    1.,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controls::Controls;
+    use zakuro_core::services::hid::InputState;
+
+    fn swap(phase: u32, selected: Cell, compact: bool) -> View {
+        let grid = Stock {
+            compact,
+            capacity: 24,
+            party: [Some(1), None, Some(0)],
+            order: (0..24).map(|i| (i < 4).then_some(i)).collect(),
+            selected: Some(selected),
+            source: match phase {
+                4 => Some(Cell::Stock(2)),
+                6 => Some(Cell::Party(2)),
+                _ => None,
+            },
+            recipients: Some((1 << 2) | (1 << 6)),
+            sort: None,
+            phase,
+        };
+        View::Status(Status {
+            tag: "battle_swap",
+            name: String::new(),
+            keys: vec![Action(Pad::A, "OK")],
+            row: selected.index(),
+            help: Default::default(),
+            content: Content::Roster {
+                slots: vec![None; 28],
+                grid,
+            },
+        })
+    }
+
+    #[test]
+    fn exchange_clicks_follow_the_active_section_after_zoom() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        for (tick, phase, small) in [(0, 8, false), (1, 6, false), (2, 6, true), (3, 4, true)] {
+            let selected = if phase == 4 {
+                Cell::Party(2)
+            } else {
+                Cell::Stock(1)
+            };
+            ui.update(&swap(phase, selected, small), tick, None);
+            let at = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+            let party = at(311., 269.);
+            let stock = at(332., 370.);
+            assert_eq!(
+                party,
+                (phase != 6).then_some(Intent::Roster(Cell::Party(2)))
+            );
+            assert_eq!(
+                stock,
+                (phase != 4).then_some(Intent::Roster(Cell::Stock(if small { 6 } else { 2 })))
+            );
+            assert_eq!(
+                at(468., if small { 570. } else { 590. }),
+                (phase != 4).then_some(Intent::Roster(Cell::Stock(23)))
+            );
+            assert_eq!(at(377., 630.), None);
+        }
+    }
+
+    #[test]
+    fn unavailable_slot_allows_inspection_without_confirming() {
+        for (phase, from, to, expected) in [
+            (6, Cell::Stock(0), Cell::Stock(1), Pad::RIGHT),
+            (6, Cell::Stock(1), Cell::Stock(1), Pad::empty()),
+            (6, Cell::Stock(2), Cell::Stock(2), Pad::A),
+            (6, Cell::Stock(2), Cell::Party(2), Pad::empty()),
+            (4, Cell::Party(2), Cell::Party(2), Pad::A),
+            (4, Cell::Party(2), Cell::Stock(2), Pad::empty()),
+        ] {
+            let mut pad = InputState::default();
+            Controls::default().apply(
+                &swap(phase, from, false),
+                &mut pad,
+                Some(Intent::Roster(to)),
+            );
+            assert_eq!(pad.buttons, expected);
         }
     }
 }

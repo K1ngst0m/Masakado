@@ -93,7 +93,9 @@ fn profile(m: &Memory, id: u16, first: usize) -> Option<(Vec<String>, usize)> {
 
 impl Status {
     pub fn read(m: &Memory) -> Option<Self> {
-        let c = ptr(m, 0x43da90)?;
+        let Some(c) = ptr(m, 0x43da90) else {
+            return Self::swap(m);
+        };
         let mode = m.plain_read32(c + 0x18)?;
         if !matches!(mode, 20 | 29 | 33 | 24) {
             return None;
@@ -187,6 +189,74 @@ impl Status {
             keys,
             help,
             row,
+            content: Content::Roster { grid, slots },
+        })
+    }
+
+    // The battle Swap task uses the stock and status controllers without
+    // allocating Camp. Its action strip persists after the roster closes.
+    fn swap(m: &Memory) -> Option<Self> {
+        let g = ptr(m, 0x43dcf0)?;
+        let q = ptr(m, 0x439ca8)?.checked_add(0x54a0)?;
+        if m.plain_read32(q + 8)? != 26 || ptr(m, q)? != ptr(m, 0x435d90)? {
+            return None;
+        }
+        let s = ptr(m, 0x43e2ac)?;
+        let h = ptr(m, 0x44e190)?;
+        let grid = Stock::swap(g, s, ptr(m, 0x43dd24), |a| m.plain_read32(a))?;
+        let mut slots = vec![None; 4];
+        for (i, member) in party(m)? {
+            slots[i] = Some(member);
+        }
+        slots.extend(grid.order.iter().map(|id| id.and_then(|i| unit(m, s, i))));
+        let row = grid.selected.map_or(0, Cell::index);
+        let member = grid.selected.and_then(|_| slots.get(row)?.as_ref());
+        let name = member.map(|v| v.name.clone()).unwrap_or_default();
+        let keys = match read_actions(m, true) {
+            Some(View::Actions(a)) => a,
+            _ => Vec::new(),
+        };
+        // The action strip can still belong to the roster as Sort opens.
+        // Do not leave its shortcuts or help active over the modal list.
+        let changing_sort = grid.sort.is_some() && keys.iter().any(|a| a.1 == "Sort");
+        let keys = if changing_sort { Vec::new() } else { keys };
+        let tab = byte(m, h + 0x3fc)?;
+        if tab != 0 && m.plain_read32(g + 0x24)? == 21 && !matches!(grid.phase, 0 | 21) {
+            if let Some(detail) = Self::detail(m, s, h, name.clone(), keys.clone()) {
+                return Some(detail);
+            }
+        }
+        let transition =
+            tab != 0 || matches!(grid.phase, 0 | 21) || matches!(m.plain_read32(h + 0x400)?, 1 | 2);
+        let help = if transition || changing_sort {
+            Default::default()
+        } else if grid.sort.is_some() || member.is_none() {
+            let r = ptr(m, 0x43da2c)?;
+            [0x4d0, 0x510].map(|o| string(m, r + o, 64).unwrap_or_default())
+        } else {
+            let arg = |i: u32| string(m, 0x4dfc08 + 96 * i, 96);
+            let (hits, kind, target) = (arg(3)?, arg(4)?, arg(5)?);
+            [
+                arg(7)?.trim().to_owned(),
+                format!("Normal attack: {kind} x{hits} hits, {target}"),
+            ]
+        };
+        Some(Self {
+            tag: if grid.phase == 21 && tab == 0 {
+                "swap_close"
+            } else if grid.phase == 0 {
+                "swap_open"
+            } else if transition {
+                "status_transition"
+            } else if grid.sort.is_some() {
+                "battle_swap_sort"
+            } else {
+                "battle_swap"
+            },
+            row: grid.sort.unwrap_or(row),
+            name,
+            keys: if transition { Vec::new() } else { keys },
+            help,
             content: Content::Roster { grid, slots },
         })
     }

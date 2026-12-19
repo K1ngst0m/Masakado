@@ -28,6 +28,18 @@ pub enum Intent {
     Title(usize),
     Name(usize),
 }
+// A grey cell can still be inspected. Its cursor and its confirm
+// permission come from different parts of the guest roster controller.
+pub(crate) fn focusable(grid: &crate::stock::Stock, cell: crate::stock::Cell) -> bool {
+    use crate::stock::Cell;
+    grid.selected.is_some()
+        && grid.sort.is_none()
+        && match cell {
+            Cell::Party(i) => i < 4 && (grid.phase == 8 || grid.phase == 4 && i != 0),
+            Cell::Stock(i) => i < grid.capacity && matches!(grid.phase, 8 | 6),
+        }
+}
+
 impl Controls {
     pub fn apply(&mut self, view: &View, i: &mut InputState, click: Option<Intent>) {
         if matches!(view, View::Title { audio: false, .. } | View::Files { .. }) {
@@ -63,6 +75,10 @@ impl Controls {
             match view {
                 View::Battle(b) => b.actor,
                 View::Camp(c) => c.stock.phase as usize,
+                View::Status(crate::status::Status {
+                    content: crate::status::Content::Roster { grid, .. },
+                    ..
+                }) => grid.phase as usize,
                 _ => 0,
             },
         );
@@ -153,10 +169,19 @@ impl Controls {
                 let crate::status::Content::Roster { grid, slots } = &v.content else {
                     return;
                 };
-                if grid.sort.is_some() || to.index() >= slots.len() {
+                if !focusable(grid, to) || to.index() >= slots.len() || v.tag == "status_transition"
+                {
                     return;
                 }
-                (v.row, to.index())
+                let Some(from) = grid.selected else { return };
+                if from == to
+                    && grid
+                        .recipients
+                        .is_some_and(|mask| mask & (1 << to.index()) == 0)
+                {
+                    return;
+                }
+                (from.index(), to.index())
             }
             (View::Status(v), Intent::Move(to)) => {
                 let len = match &v.content {

@@ -1,4 +1,4 @@
-//! IV USA party/stock cursor adapter. Read only while the camp controller owns the page.
+//! IV USA party/stock cursor adapter. Camp and battle share the grid, but not the source cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cell {
     Party(usize),
@@ -36,6 +36,27 @@ impl Stock {
         camp: u32,
         read: impl Fn(u32) -> Option<u32>,
     ) -> Option<Self> {
+        Self::read_grid(g, s, sort, Some(camp), read)
+    }
+
+    pub(crate) fn swap(
+        g: u32,
+        s: u32,
+        sort: Option<u32>,
+        read: impl Fn(u32) -> Option<u32>,
+    ) -> Option<Self> {
+        Self::read_grid(g, s, sort, None, read)
+    }
+
+    fn read_grid(
+        g: u32,
+        s: u32,
+        sort: Option<u32>,
+        owner: Option<u32>,
+        read: impl Fn(u32) -> Option<u32>,
+    ) -> Option<Self> {
+        let swap = owner.is_none();
+        let camp = owner.unwrap_or_default();
         if g == 0 || s == 0 {
             return None;
         }
@@ -43,6 +64,7 @@ impl Stock {
         let phase = get(0x1c)?;
         let modal = phase == 15;
         match (camp, phase) {
+            (_, 0 | 4 | 6 | 8 | 15 | 21) if swap && matches!(get(0x66c)?, 2 | 3) => (),
             (6, 0 | 1)
             | (11 | 20, 8)
             | (15, 8 | 19)
@@ -65,13 +87,19 @@ impl Stock {
             None
         };
         let compact = get(0x40)? >> 16 & 255 != 0;
-        let capacity = (get(0x518)? >> 16) as usize;
+        let indices = read(s.checked_add(0x9194)?)?.to_le_bytes();
+        // The high half of G+518 counts animation ticks. During battle it
+        // runs 0..8 on zoom and holds at 4 with a detail tab open.
+        let capacity = if swap {
+            usize::from(indices[3])
+        } else {
+            (get(0x518)? >> 16) as usize
+        };
         let n = get(0x28)? as usize;
         if capacity == 0 || capacity > 24 || n > capacity {
             return None;
         }
         let mut party = [None; 3];
-        let indices = read(s.checked_add(0x9194)?)?.to_le_bytes();
         for (out, id) in party.iter_mut().zip(indices) {
             *out = match id {
                 0..=23 => Some(id),
@@ -111,7 +139,24 @@ impl Stock {
             let index = (r - usize::from(has_party)) * 4 + col;
             (index < capacity).then_some(Cell::Stock(index))
         };
+        // In battle a demon begins with its party slot already committed.
+        // After sorting, the prior cursor and the committed source may differ.
+        let stage = if swap && modal { get(0x24)? } else { phase };
         let parent = || {
+            if swap {
+                return match stage {
+                    4 => {
+                        let i = get(0x674)? as usize;
+                        order.get(i)?.map(|_| Cell::Stock(i))
+                    }
+                    6 => {
+                        let i = get(0x670)? as usize;
+                        (1..4).contains(&i).then_some(Cell::Party(i))
+                    }
+                    8 => grid(if compact { 0xa6c } else { 0xa08 }, true),
+                    _ => None,
+                };
+            }
             // Both layouts can remain active mid-exchange. The source cursor stays
             // in the original layout, even after the destination changes density.
             let bases = if compact {
@@ -134,7 +179,7 @@ impl Stock {
             }
             None
         };
-        let (selected, source) = match phase {
+        let (selected, source) = match stage {
             8 if camp == 20 => (parent(), None),
             8 => (Some(parent()?), None),
             19 => (parent(), None),
@@ -151,7 +196,7 @@ impl Stock {
             }
             _ => (None, None),
         };
-        let recipients = if camp == 15 {
+        let recipients = if camp == 15 || swap {
             let mut mask = 0;
             for (i, value) in get(0x678)?.to_le_bytes().iter().enumerate() {
                 if *value != 0 {
@@ -163,7 +208,18 @@ impl Stock {
                     mask |= 1 << (4 + i);
                 }
             }
-            Some(mask)
+            Some(if swap {
+                // Exclude the inactive half of the grid, even when the
+                // corresponding eligibility bytes still contain ones.
+                match phase {
+                    4 => mask & 0xe,
+                    6 => mask & !0xf,
+                    8 => mask & !1,
+                    _ => 0,
+                }
+            } else {
+                mask
+            })
         } else {
             None
         };
@@ -183,6 +239,59 @@ impl Stock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn swap_grid(phase: u32, compact: bool) -> Stock {
+        Stock::swap(0x100, 0x1000, None, |p| {
+            if p == 0xa194 {
+                return Some(0x080201ff);
+            }
+            Some(match p - 0x100 {
+                0x1c => phase,
+                0x28 => 3,
+                0x40 => u32::from(compact) << 16,
+                0x518 => 1 << 16,
+                0x66c => 2,
+                0x670 => 1,
+                0x674 => 0,
+                0x678 => 0x01010100,
+                0x738 => 3,
+                0x73c => 1,
+                0x740 => 1,
+                0x748 => 2,
+                0x750..=0x770 => u32::MAX,
+                0x924 => 2,
+                0x988 => 1,
+                0x9ec => 3,
+                0xa28 => 1,
+                0xa50 => 1,
+                0xab4 => 1,
+                _ => 0,
+            })
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn swap_allows_empty_party_but_blocks_deployed_and_blank_stock() {
+        let g = swap_grid(8, true);
+        assert_eq!(g.selected, Some(Cell::Party(1)));
+        assert_eq!(g.party[0], None);
+        assert_eq!(g.capacity, 8);
+        assert_eq!(g.recipients, Some(0x1e));
+        let g = swap_grid(6, false);
+        assert_eq!(g.source, Some(Cell::Party(1)));
+        assert_eq!(g.selected, Some(Cell::Stock(1)));
+        assert_eq!(g.recipients, Some(0x10));
+        assert_eq!(swap_grid(6, true).selected, Some(Cell::Stock(3)));
+    }
+
+    #[test]
+    fn swap_sort_moves_source_independently_of_old_grid_cursor() {
+        let g = swap_grid(4, false);
+        assert_eq!(g.source, Some(Cell::Stock(0)));
+        assert_eq!(g.selected, Some(Cell::Party(2)));
+        assert_eq!(g.recipients, Some(0xe));
+    }
+
     fn roster(phase: u32, mask: u32, column: u32) -> Stock {
         Stock::read(0x100, 0x1000, None, 15, |addr| match addr {
             0xa194 => Some(0x08020100),
