@@ -18,6 +18,7 @@ mod projection;
 mod quest;
 #[path = "../engine/src/scene.rs"]
 mod scene;
+mod settings;
 mod shop;
 mod status;
 mod stock;
@@ -121,13 +122,22 @@ fn run() -> Result<()> {
     let mut completed = scene.start;
     let mut faults = Vec::new();
     for frame in scene.start + 1..=o.frames {
-        let started = std::time::Instant::now();
+        let mut started = std::time::Instant::now();
         let live = if let Some(d) = &mut desktop {
             if let Some(t) = &mut d.stages {
                 *t = [0; 4];
             }
+            let Some(mut i) = d.poll(layout)? else { break };
+            if std::mem::take(&mut d.open_settings) && replay.is_none() && !o.console {
+                if !d.pause_menu(&mut ui, &o, &mut s)? {
+                    break;
+                }
+                last_audio = None;
+                controls = controls::Controls::default();
+                i = Default::default();
+                started = std::time::Instant::now();
+            }
             d.request_sample(&mut s.gpu);
-            let Some(i) = d.poll(layout)? else { break };
             i
         } else {
             Default::default()

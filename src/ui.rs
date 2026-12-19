@@ -14,6 +14,7 @@ mod ink;
 mod mido;
 mod navigator;
 mod paper;
+mod pause;
 mod roster;
 mod scene;
 pub(crate) use scene::{sheet, sheet_dialogue, Region};

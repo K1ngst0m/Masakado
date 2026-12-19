@@ -1,4 +1,5 @@
 use crate::{Options, Result};
+mod menu;
 #[path = "../engine/src/desktop/presenter.rs"]
 mod presenter;
 #[derive(Default)]
@@ -62,6 +63,9 @@ pub struct Desktop {
     unpaced: bool,
     work_time: Duration,
     present_time: Duration,
+    pub open_settings: bool,
+    prefs: crate::settings::Settings,
+    await_release: bool,
     pub peek: bool,
     pub inspect: bool,
     pub pointer: Option<(f32, f32)>,
@@ -122,7 +126,16 @@ impl Desktop {
         let audio = sound(&sdl, &mut playback)
             .map_err(|e| log::warn!("Audio unavailable: {e}"))
             .ok();
+        if let Some(stream) = &audio {
+            stream.set_gain(o.prefs.gain())?;
+        }
         let mut host = Self {
+            open_settings: false,
+            prefs: crate::settings::Settings {
+                interpolation: o.interpolate,
+                ..o.prefs
+            },
+            await_release: false,
             canvas,
             shared,
             direct: 0,
@@ -188,6 +201,15 @@ impl Desktop {
                     let w = self.canvas.window_mut();
                     w.set_fullscreen(w.fullscreen_state() == sdl3::video::FullscreenType::Off)?;
                 }
+                Event::KeyDown {
+                    scancode: Some(Key::F6),
+                    repeat: false,
+                    ..
+                }
+                | Event::GamepadButtonDown {
+                    button: Button::LeftStick,
+                    ..
+                } => self.open_settings = true,
                 Event::MouseButtonDown {
                     mouse_btn: sdl3::mouse::MouseButton::Left,
                     ..
@@ -241,11 +263,27 @@ impl Desktop {
             }
         }
         if self.fifo
+            && !self.await_release
             && (!input.buttons.is_empty()
                 || input.touch.is_some()
                 || input.circle_x.abs().max(input.circle_y.abs()) > 0.4)
         {
             self.playback.navigating = 4;
+        }
+        if self.await_release {
+            self.await_release = !input.buttons.is_empty()
+                || self.mouse_held
+                || self.mapper
+                || self.inspect
+                || self.peek
+                || input.circle_x != 0.
+                || input.circle_y != 0.;
+            self.mouse_held = false;
+            self.clicked = false;
+            self.mapper = false;
+            self.inspect = false;
+            self.peek = false;
+            return Ok(Some(InputState::default()));
         }
         Ok(Some(input))
     }

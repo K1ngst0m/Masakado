@@ -1,10 +1,15 @@
-use crate::{projection, Result};
+use crate::{
+    projection,
+    settings::{Settings, ASPECTS},
+    Result,
+};
 use std::{collections::BTreeSet, env, path::PathBuf};
 pub const HELP: &str = "masakado --game FILE [--verify] [--data DIR] [--console]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]";
 pub struct Options {
+    pub prefs: Settings,
     pub game: PathBuf,
     pub data: PathBuf,
     pub headless: bool,
@@ -33,7 +38,7 @@ impl Options {
         let mut frames = None;
         let mut clock = None;
         let mut resolution = None;
-        let mut aspect = projection::TALL;
+        let mut aspect = None;
         let mut interpolate = true;
         let mut verify = false;
         let mut trace = false;
@@ -63,13 +68,14 @@ impl Options {
                 Some("--clock") => clock = Some(value()?.to_string_lossy().parse()?),
                 Some("--resolution") => resolution = Some(value()?.to_string_lossy().parse()?),
                 Some("--aspect") => {
-                    aspect = match value()?.to_str() {
-                        Some("5:3") => projection::BASE,
-                        Some("16:10") => projection::TALL,
-                        Some("16:9") => projection::WIDE,
-                        Some("21:9") => projection::ULTRA,
-                        _ => return Err("Unknown aspect".into()),
-                    }
+                    let arg = value()?;
+                    aspect = Some(
+                        ASPECTS
+                            .iter()
+                            .find(|r| Some(r.0) == arg.to_str())
+                            .ok_or("Unknown aspect")?
+                            .1,
+                    );
                 }
                 Some("--no-interpolation") => interpolate = false,
                 Some("--dump") => {
@@ -102,7 +108,19 @@ impl Options {
                     .map(|p| p.join("masakado"))
             })
             .ok_or("Supply --data")?;
-        let resolution = resolution.unwrap_or(if headless { 1 } else { 3 });
+        let interactive = !headless && !console && replay.is_none() && !verify;
+        let prefs = if interactive {
+            Settings::load(&data).unwrap_or_else(|e| {
+                log::warn!("Cannot load settings: {e}");
+                Settings::default()
+            })
+        } else {
+            Settings::default()
+        };
+        let mut aspect = aspect.unwrap_or(ASPECTS[prefs.aspect].1);
+        fullscreen |= interactive && prefs.fullscreen();
+        interpolate &= prefs.interpolation;
+        let resolution = resolution.unwrap_or(if headless { 1 } else { prefs.resolution });
         if !(1..=4).contains(&resolution) {
             return Err("Resolution must be 1..4".into());
         }
@@ -111,6 +129,7 @@ impl Options {
             interpolate = false;
         }
         Ok(Self {
+            prefs,
             game: game.ok_or(HELP)?,
             data,
             headless,

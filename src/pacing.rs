@@ -46,6 +46,20 @@ struct Playback {
 }
 
 impl Playback {
+    fn suspend(&mut self) {
+        // Keep cumulative counters and device format across a host pause.
+        self.playing = false;
+        self.adjustment = 0.;
+        self.drift = 0.;
+        self.ratio_ppm=0;
+        self.work=Duration::ZERO;
+        self.lead=Duration::ZERO;
+        self.navigating=0;
+        self.reserve=None;
+        self.started=None;
+        self.low=false;
+        self.consecutive=0;
+    }
     // Three callback periods cover a two-refresh present stall even if
     // the first callback is already due. Bound extra latency on devices
     // requesting unusually large blocks.

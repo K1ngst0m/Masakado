@@ -1,0 +1,231 @@
+//! Deliberately outside the game loop. SDL keeps servicing the window, but
+//! the guest, its audio queue and the mapper all stay on the same tick.
+use super::*;
+use crate::{
+    settings::{self, Command, Exit, Menu},
+    ui::Ui,
+};
+
+fn keyboard(key: Key, repeat: bool) -> Option<Command> {
+    Some(match key {
+        Key::Down | Key::S => Command::Next,
+        Key::Up | Key::W => Command::Previous,
+        Key::Left | Key::A => Command::Left,
+        Key::Right | Key::D => Command::Right,
+        Key::Return | Key::KpEnter if !repeat => Command::Confirm,
+        Key::Escape | Key::F6 if !repeat => Command::Back,
+        _ => return None,
+    })
+}
+fn gamepad(button: Button) -> Option<Command> {
+    Some(match button {
+        Button::DPadDown => Command::Next,
+        Button::DPadUp => Command::Previous,
+        Button::DPadLeft => Command::Left,
+        Button::DPadRight => Command::Right,
+        Button::South => Command::Confirm,
+        Button::East | Button::LeftStick => Command::Back,
+        _ => return None,
+    })
+}
+fn stick(axis: Axis, value: i16, held: &mut [bool; 2]) -> Option<Command> {
+    let i = match axis {
+        Axis::LeftX => 0,
+        Axis::LeftY => 1,
+        _ => return None,
+    };
+    if value.unsigned_abs() < 8000 {
+        held[i] = false;
+    }
+    if value.unsigned_abs() < 17000 || held[i] {
+        return None;
+    }
+    held[i] = true;
+    Some(match (i, value > 0) {
+        (0, false) => Command::Left,
+        (0, true) => Command::Right,
+        (_, false) => Command::Previous,
+        (_, true) => Command::Next,
+    })
+}
+
+impl Desktop {
+    pub fn pause_menu(
+        &mut self,
+        ui: &mut Ui,
+        o: &Options,
+        s: &mut zakuro_core::System,
+    ) -> Result<bool> {
+        if let Some(stream) = &self.audio {
+            stream.pause()?;
+            set_frequency(stream, 1.)?;
+        }
+        // Leave the queued samples intact. On return, refill a partial
+        // buffer before the next callback, just as at initial startup.
+        self.playback.suspend();
+        self.inspect = false;
+        self.peek = false;
+        self.pointer = None;
+        self.mouse_held = false;
+        self.clicked = false;
+        self.mapper = false;
+        self.await_release = true;
+        let mut menu = Menu::new(self.prefs, s.gpu.shows_directly());
+        let creator = self.canvas.texture_creator();
+        let mut tex = creator.create_texture_streaming(PixelFormat::RGBA32, 1280, 720)?;
+        tex.set_scale_mode(sdl3::render::ScaleMode::Linear);
+        let mut pix = tiny_skia::Pixmap::new(1280, 720).unwrap();
+        let mut dirty = true;
+        let mut held = [false; 2];
+        let mut shown = None;
+        log::debug!("Settings opened");
+        loop {
+            let size = self.canvas.output_size()?;
+            if dirty || shown != Some(size) {
+                if dirty {
+                    ui.pause_page(&mut pix, &menu, o, self.gamepad());
+                    tex.update(None, pix.data(), 1280 * 4)?;
+                    dirty = false;
+                }
+                self.canvas.set_draw_color(Color::RGB(0, 0, 0));
+                self.canvas.clear();
+                self.canvas
+                    .copy(&tex, None, viewport(size, crate::projection::WIDE))?;
+                if crate::developer_env("DUMP_MENU").is_some() {
+                    let name = if menu.confirm {
+                        "quit".into()
+                    } else {
+                        format!("row-{}", menu.index)
+                    };
+                    self.capture = Some(o.data.join(format!("menu-{name}.ppm")));
+                    self.read_capture()?;
+                }
+                self.canvas.present();
+                shown = Some(size);
+            }
+            let Some(event) = self.events.wait_event_timeout_ms(100) else {
+                continue;
+            };
+            let cmd = match event {
+                Event::Quit { .. }
+                | Event::KeyDown {
+                    scancode: Some(Key::F10),
+                    ..
+                } => return Ok(false),
+                Event::KeyDown {
+                    scancode: Some(key),
+                    repeat,
+                    ..
+                } => keyboard(key, repeat),
+                Event::MouseButtonDown {
+                    mouse_btn: sdl3::mouse::MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } => {
+                    let r = viewport(self.canvas.window().size(), crate::projection::WIDE);
+                    settings::click(
+                        ((x - r.x) * 1280. / r.w) as i32,
+                        ((y - r.y) * 720. / r.h) as i32,
+                        menu.confirm,
+                    )
+                }
+                Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => {
+                    self.connect();
+                    held = [false; 2];
+                    dirty = true;
+                    None
+                }
+                Event::GamepadButtonDown { button, .. } => gamepad(button),
+                Event::GamepadAxisMotion { axis, value, .. } => stick(axis, value, &mut held),
+                Event::Window { .. } => {
+                    shown = None;
+                    None
+                }
+                _ => None,
+            };
+            let Some(cmd) = cmd else {
+                continue;
+            };
+            dirty = true;
+            let dismiss_error = menu.error && cmd == Command::Back;
+            let Some(exit) = menu.apply(cmd) else {
+                continue;
+            };
+            if !dismiss_error {
+                if let Err(e) = menu.prefs.save_changes(self.prefs, &o.data) {
+                    log::warn!("Settings were not saved: {e}");
+                    menu.error = true;
+                    continue;
+                }
+            } else {
+                menu.prefs = self.prefs;
+            }
+            if exit == Exit::Quit {
+                return Ok(false);
+            }
+            break;
+        }
+        if self.prefs.window != menu.prefs.window {
+            if let Err(e) = self
+                .canvas
+                .window_mut()
+                .set_fullscreen(menu.prefs.fullscreen())
+            {
+                log::warn!("Display change failed: {e}");
+            }
+        }
+        if self.prefs.interpolation != menu.prefs.interpolation {
+            s.set_interpolation(menu.prefs.interpolation);
+        }
+        self.prefs = menu.prefs;
+        if let Some(stream) = &self.audio {
+            stream.set_gain(self.prefs.gain())?;
+        }
+        self.configure_pacing(self.unpaced);
+        self.deadline = Instant::now() + self.playback.lead;
+        log::debug!("Resuming with preferences {:?}", self.prefs);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stick_requires_recentering_and_confirm_cannot_repeat() {
+        let mut held = [false; 2];
+        assert_eq!(stick(Axis::LeftY, 24000, &mut held), Some(Command::Next));
+        assert_eq!(stick(Axis::LeftY, 27000, &mut held), None);
+        assert_eq!(stick(Axis::LeftY, -400, &mut held), None);
+        assert_eq!(
+            stick(Axis::LeftY, -27000, &mut held),
+            Some(Command::Previous)
+        );
+        assert_eq!(gamepad(Button::South), Some(Command::Confirm));
+        assert_eq!(gamepad(Button::LeftStick), Some(Command::Back));
+        assert_eq!(keyboard(Key::Return, true), None);
+        assert_eq!(keyboard(Key::Escape, true), None);
+    }
+    #[test]
+    fn intentional_pause_rearms_the_buffer_without_counting_a_starvation() {
+        let mut p = Playback {
+            playing: true,
+            starved: 1,
+            callback_frames: 850,
+            low: true,
+            ratio_ppm: 5000,
+            lead: STEP,
+            adjustment: 0.005,
+            ..Default::default()
+        };
+        let target = p.target();
+        p.suspend();
+        assert_eq!(p.target(), target);
+        assert_eq!(p.starved, 1);
+        assert!(!p.playing && !p.low);
+        assert_eq!(p.ratio(target), 1.);
+        assert_eq!(p.lead, Duration::ZERO);
+    }
+}

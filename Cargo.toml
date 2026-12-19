@@ -20,6 +20,8 @@ sdl3 = "0.23"
 ab_glyph = "0.2"
 encoding_rs = "0.8"
 tiny-skia = "0.12"
+toml_edit = "0.25"
+tempfile = "3"
 
 [features]
 bundled-sdl = ["sdl3/build-from-source-static"]

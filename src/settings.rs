@@ -1,0 +1,358 @@
+//! Host preferences share Dagda's field names. A launch override must
+//! never get copied back to disk by an unrelated edit in the pause menu.
+use crate::{projection, Result};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::Path,
+};
+use toml_edit::{value, DocumentMut};
+
+pub const ASPECTS: [(&str, f32); 4] = [
+    ("16:10", projection::TALL),
+    ("16:9", projection::WIDE),
+    ("21:9", projection::ULTRA),
+    ("5:3", projection::BASE),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Window {
+    #[default]
+    Launcher,
+    Windowed,
+    Fullscreen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    pub window: Window,
+    pub resolution: u32,
+    pub aspect: usize,
+    pub interpolation: bool,
+    pub volume: u8,
+    pub mute: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            window: Window::Launcher,
+            resolution: 3,
+            aspect: 0,
+            interpolation: true,
+            volume: 100,
+            mute: false,
+        }
+    }
+}
+fn document(data: &Path) -> Result<DocumentMut> {
+    let path = data.join("settings.toml");
+    match fs::read_to_string(&path) {
+        Ok(text) => text
+            .parse()
+            .map_err(|e| format!("{}: {e}", path.display()).into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(DocumentMut::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+impl Settings {
+    pub fn load(data: &Path) -> Result<Self> {
+        let d = document(data)?;
+        let mut p = Self::default();
+        let flag = |name| d.get(name).and_then(|item| item.as_bool());
+        if flag("fullscreen") == Some(true) {
+            p.window = Window::Fullscreen;
+        } else if flag("follow_launcher") == Some(false) {
+            p.window = Window::Windowed;
+        }
+        if let Some(n) = d.get("resolution").and_then(|v| v.as_integer()) {
+            p.resolution = n.clamp(1, 4) as u32;
+        }
+        if let Some(aspect) = d.get("aspect").and_then(|v| v.as_str()) {
+            if let Some(i) = ASPECTS.iter().position(|a| a.0 == aspect) {
+                p.aspect = i;
+            } else {
+                log::warn!("Unknown aspect in settings.toml: {aspect}");
+            }
+        }
+        p.interpolation = flag("interpolation").unwrap_or(true);
+        p.mute = flag("mute").unwrap_or(false);
+        if let Some(n) = d.get("volume").and_then(|v| v.as_integer()) {
+            p.volume = n.clamp(0, 100) as u8;
+        }
+        Ok(p)
+    }
+
+    pub fn save_changes(self, old: Self, data: &Path) -> Result<()> {
+        if self == old {
+            return Ok(());
+        }
+        let mut d = document(data)?;
+        if old.window != self.window {
+            d["fullscreen"] = value(self.window == Window::Fullscreen);
+            d["follow_launcher"] = value(self.window == Window::Launcher);
+        }
+        if old.resolution != self.resolution {
+            d["resolution"] = value(self.resolution as i64);
+        }
+        if old.aspect != self.aspect {
+            d["aspect"] = value(ASPECTS[self.aspect].0);
+        }
+        if old.interpolation != self.interpolation {
+            d["interpolation"] = value(self.interpolation);
+        }
+        if old.volume != self.volume {
+            d["volume"] = value(self.volume as i64);
+        }
+        if old.mute != self.mute {
+            d["mute"] = value(self.mute);
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(data)?;
+        tmp.write_all(d.to_string().as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(data.join("settings.toml"))?;
+        Ok(())
+    }
+
+    pub fn fullscreen(self) -> bool {
+        self.window == Window::Fullscreen
+            || self.window == Window::Launcher
+                && std::env::var("RECOMPLAUNCHER_MODE").as_deref() == Ok("bigpicture")
+    }
+    pub fn gain(self) -> f32 {
+        if self.mute {
+            0.
+        } else {
+            self.volume as f32 / 100.
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Resume,
+    Window,
+    Resolution,
+    Aspect,
+    Interpolation,
+    Volume,
+    Mute,
+    Quit,
+}
+pub const ROWS: [Row; 8] = [
+    Row::Resume,
+    Row::Window,
+    Row::Resolution,
+    Row::Aspect,
+    Row::Interpolation,
+    Row::Volume,
+    Row::Mute,
+    Row::Quit,
+];
+pub struct Menu {
+    pub prefs: Settings,
+    pub index: usize,
+    pub confirm: bool,
+    pub quit: bool,
+    pub interpolation_available: bool,
+    pub error: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Next,
+    Previous,
+    Left,
+    Right,
+    Confirm,
+    Back,
+    Click(usize, i32),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    Resume,
+    Quit,
+}
+impl Menu {
+    pub fn new(prefs: Settings, interpolation_available: bool) -> Self {
+        Self {
+            prefs,
+            index: 0,
+            confirm: false,
+            quit: false,
+            interpolation_available,
+            error: false,
+        }
+    }
+    pub fn apply(&mut self, command: Command) -> Option<Exit> {
+        use Command::*;
+        if self.confirm {
+            match command {
+                Back => self.confirm = false,
+                Click(i, _) if i <= 1 => {
+                    self.confirm = false;
+                    if i == 1 {
+                        return Some(Exit::Quit);
+                    }
+                }
+                Click(..) => (),
+                Confirm if self.quit => return Some(Exit::Quit),
+                Confirm => self.confirm = false,
+                _ => self.quit = !self.quit,
+            }
+            return None;
+        }
+        if self.error && command == Back {
+            return Some(Exit::Resume);
+        }
+        self.error = false;
+        let delta = match command {
+            Back => return Some(Exit::Resume),
+            Next => {
+                self.index = (self.index + 1) % ROWS.len();
+                return None;
+            }
+            Previous => {
+                self.index = (self.index + ROWS.len() - 1) % ROWS.len();
+                return None;
+            }
+            Click(i, delta) if i < ROWS.len() => {
+                self.index = i;
+                delta
+            }
+            Click(..) => return None,
+            Left => -1,
+            Right | Confirm => 1,
+        };
+        let p = &mut self.prefs;
+        let accept = matches!(command, Confirm | Click(..));
+        match ROWS[self.index] {
+            Row::Resume if accept => return Some(Exit::Resume),
+            Row::Quit if accept => {
+                self.confirm = true;
+                self.quit = false;
+            }
+            Row::Window => {
+                let modes = [Window::Launcher, Window::Windowed, Window::Fullscreen];
+                let i = modes.iter().position(|v| *v == p.window).unwrap();
+                p.window = modes[(i as i32 + delta).rem_euclid(3) as usize];
+            }
+            Row::Resolution => {
+                p.resolution = 1 + (p.resolution as i32 - 1 + delta).rem_euclid(4) as u32
+            }
+            Row::Aspect => {
+                p.aspect = (p.aspect as i32 + delta).rem_euclid(ASPECTS.len() as i32) as usize
+            }
+            Row::Interpolation if self.interpolation_available => {
+                p.interpolation = !p.interpolation
+            }
+            Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
+            Row::Mute => p.mute = !p.mute,
+            _ => (),
+        }
+        None
+    }
+}
+
+pub const TOP: i32 = 117;
+pub const STEP: i32 = 58;
+pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {
+    if modal {
+        return match (x, y) {
+            (348..=628, 390..=445) => Some(Command::Click(0, 0)),
+            (652..=932, 390..=445) => Some(Command::Click(1, 0)),
+            _ => None,
+        };
+    }
+    if !(55..745).contains(&x) || !(TOP..TOP + STEP * ROWS.len() as i32).contains(&y) {
+        return None;
+    }
+    let index = ((y - TOP) / STEP) as usize;
+    let delta = if x < 580 { -1 } else { 1 };
+    Some(Command::Click(index, delta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profile_round_trip_keeps_unrelated_and_launcher_fields() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path();
+        let path = data.join("settings.toml");
+        fs::write(&path,"# custom\nresolution = 2\naspect = '16:10'\nvolume = 55\n[controls]\nbutton = 'West'\n")?;
+        let start = Settings::load(data)?;
+        assert_eq!(start.resolution, 2);
+        assert_eq!(start.gain(), 0.55);
+        let session = Settings {
+            resolution: 4,
+            aspect: 3,
+            window: Window::Fullscreen,
+            ..start
+        };
+        let edited = Settings {
+            volume: 45,
+            mute: true,
+            ..session
+        };
+        edited.save_changes(session, data)?;
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("# custom") && text.contains("button = 'West'"));
+        assert_eq!(
+            Settings::load(data)?,
+            Settings {
+                volume: 45,
+                mute: true,
+                ..start
+            }
+        );
+        assert_eq!(edited.gain(), 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_settings_are_never_overwritten() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("settings.toml");
+        fs::write(&path, "broken = [")?;
+        let defaults = Settings::default();
+        assert!(Settings {
+            mute: true,
+            ..defaults
+        }
+        .save_changes(defaults, root.path())
+        .is_err());
+        assert_eq!(fs::read_to_string(path)?, "broken = [");
+        Ok(())
+    }
+
+    #[test]
+    fn confirmation_replaces_the_menu_and_defaults_to_cancel() {
+        use Command::*;
+        let mut menu = Menu::new(Settings::default(), true);
+        menu.apply(Previous);
+        assert_eq!(ROWS[menu.index], Row::Quit);
+        assert_eq!(menu.apply(Confirm), None);
+        assert!(menu.confirm);
+        assert!(click(442, TOP + STEP * 7, true).is_none());
+        assert_eq!(menu.apply(Confirm), None);
+        assert!(!menu.confirm);
+        menu.apply(Confirm);
+        assert_eq!(menu.apply(click(700, 410, true).unwrap()), Some(Exit::Quit));
+    }
+
+    #[test]
+    fn changes_stop_at_muted_and_unavailable_boundaries() {
+        let mut menu = Menu::new(Settings::default(), false);
+        menu.apply(click(700, TOP + STEP * 4, false).unwrap());
+        assert!(menu.prefs.interpolation);
+        for _ in 0..25 {
+            menu.apply(click(440, TOP + STEP * 5, false).unwrap());
+        }
+        assert_eq!(menu.prefs.volume, 0);
+        menu.apply(Command::Right);
+        assert_eq!(menu.prefs.volume, 5);
+        menu.apply(Command::Next);
+        menu.apply(Command::Confirm);
+        assert!(menu.prefs.mute);
+        assert_eq!(menu.prefs.volume, 5);
+    }
+}
