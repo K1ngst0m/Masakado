@@ -78,6 +78,12 @@ fn run() -> Result<()> {
             "frame\tpc\tstate\tmacca\texp\tap\tdirect\tinterpreted\tbetween\tpage\trow\tbuttons\ttouch"
         )?
     }
+    // The desktop compositor samples the transfer in its native orientation.
+    // Skip the extra full-size upright copies for both endpoints and screens.
+    // Diagnostic and headless captures still need standalone images.
+    if desktop.is_some() && !o.console {
+        s.gpu.compose_transfers();
+    }
     let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console))?;
     let mut view = game::View::read(&s.memory);
     let mut controls = controls::Controls::default();
