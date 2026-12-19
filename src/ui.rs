@@ -2,8 +2,10 @@ mod book;
 mod camp;
 mod destinations;
 mod fill;
+mod hints;
 mod mido;
 mod shop;
+mod skills;
 mod status;
 use crate::{
     controls::Intent,
@@ -33,6 +35,9 @@ pub struct Ui {
     animation: [bool; 2],
     eye: Pixmap,
     terrain: crate::chart::Terrain,
+    hints: hints::Hints,
+    hints_changed: bool,
+    secondary: Vec<Action>,
     hits: Vec<(Box2, Intent)>,
     previous: View,
     pub revision: u64,
@@ -57,6 +62,9 @@ impl Ui {
             art,
             canvas: Pixmap::new(1280, 720).unwrap(),
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
+            hints: Default::default(),
+            hints_changed: false,
+            secondary: Vec::new(),
             hits: Vec::new(),
             previous: View::Hidden,
             revision: 1,
@@ -659,87 +667,6 @@ impl Ui {
             self.hits.push((bounds, Intent::Choice(i)));
         }
     }
-    fn actions(&mut self, a: &[Action]) {
-        if a.is_empty() {
-            return;
-        }
-        if a.iter()
-            .any(|Action(_, s)| matches!(*s, "Camera" | "Attack" | "Menu"))
-        {
-            self.actions_at(a, 1252, 72);
-            return;
-        }
-        // Keep the middle of the picture clear for the speaker. The lower
-        // edge is reserved for dialogue, even between consecutive lines.
-        if a.len() >= 3 && a.iter().any(|a| a.1 == "Fast-forward") {
-            for (i, row) in a.chunks(2).enumerate() {
-                self.keycaps(row, 14 + 54 * i as i32);
-            }
-        } else {
-            self.keycaps(a, 14);
-        }
-    }
-    fn keycaps(&mut self, a: &[Action], y: i32) {
-        // Width follows the live binding, including Enter and shoulder keys.
-        let mut right = 1260;
-        for Action(k, label) in a.iter().rev() {
-            let legend = self.key(*k);
-            let cap = match legend.len() {
-                0..=1 => 34,
-                2 => 42,
-                3 => 50,
-                _ => 66,
-            };
-            let label = if *label == "Fast-forward" {
-                "FFWD"
-            } else {
-                *label
-            };
-            let w = cap
-                + match label {
-                    "Hide text" => 119,
-                    "FFWD" => 91,
-                    "Cancel" => 100,
-                    "OK" => 62,
-                    _ => 84,
-                };
-            let x = right - w;
-            let bounds = [x, y, w, 46];
-            self.rect([x - 3, y - 3, w + 6, 52], 0x566167, 230);
-            self.rect(bounds, 0x030509, 240);
-            self.art.sprite(
-                &mut self.canvas,
-                "buttonhelp",
-                0,
-                2,
-                [x + 6, y + 7, cap, 32],
-                1.,
-            );
-            self.text([x + 6, y + 7, cap, 32], INK, 24., legend);
-            self.text([x + cap + 6, y, w - cap - 8, 46], PAPER, 26., label);
-            self.hits.push((bounds, Intent::Key(*k)));
-            right = x - 3;
-        }
-    }
-    fn actions_at(&mut self, a: &[Action], mut right: i32, y: i32) {
-        for Action(key, label) in a.iter().rev() {
-            let w = if label.len() > 9 { 221 } else { 181 };
-            let x = right - w;
-            self.rect([x, y, w, 46], INK, 225);
-            self.art.sprite(
-                &mut self.canvas,
-                "buttonhelp",
-                0,
-                3,
-                [x + 5, y + 5, 56, 36],
-                1.,
-            );
-            self.text([x + 5, y + 5, 56, 36], PAPER, 28., self.key(*key));
-            self.text([x + 61, y, w - 61, 46], PAPER, 26., label);
-            self.hits.push(([x, y, w, 46], Intent::Key(*key)));
-            right = x - 5;
-        }
-    }
     fn clear_patch(&mut self, bounds: [u32; 4]) {
         self.damage = Some([bounds]);
         let [l, t, r, b] = bounds.map(|v| v as usize);
@@ -761,7 +688,7 @@ impl Ui {
         self.glow = self.target_since.map_or([0; 3], |t| {
             crate::targets::Targets::glow(frame.saturating_sub(t))
         });
-        let pop_changed = self.feedback.latch();
+        let pop_changed = self.feedback.latch() | std::mem::take(&mut self.hints_changed);
         if !pop_changed && moving && self.previous == *view && self.gamepad == pad {
             match view {
                 View::Battle(b)
@@ -806,7 +733,8 @@ impl Ui {
         // The map alone can move every tick. Keep stationary controls
         // and their hit regions, and upload only the map's changed bounds.
         if let (View::Field(before, old), View::Field(now, new)) = (&self.previous, view) {
-            if before.atlas == now.atlas
+            if !pop_changed
+                && before.atlas == now.atlas
                 && self.terrain.ready(now)
                 && old == new
                 && self.gamepad == pad
@@ -823,6 +751,7 @@ impl Ui {
         self.revision += 1;
         self.canvas.data_mut().fill(0);
         self.hits.clear();
+        self.secondary.clear();
         match view {
             View::Files {
                 slots,

@@ -1,0 +1,176 @@
+use super::*;
+
+const FADE: u64 = 12;
+
+#[derive(Default, Clone, Copy, PartialEq)]
+pub(super) struct Hints {
+    last: Option<u64>,
+    held: bool,
+    alpha: u8,
+    fast: bool,
+}
+
+fn secondary(label: &str) -> bool {
+    matches!(
+        label,
+        "OK" | "Cancel"
+            | "Back"
+            | "Exit"
+            | "Next"
+            | "Hide text"
+            | "Camera"
+            | "Attack"
+            | "Menu"
+            | "Auto"
+            | "Fast-forward"
+    )
+}
+
+impl Ui {
+    pub fn inspect(&mut self, frame: u64, view: &View, held: bool, buttons: Pad) {
+        let mut h = self.hints;
+        h.held = held;
+        if held {
+            h.last = Some(frame);
+        }
+        let elapsed = h.last.map_or(FADE, |t| frame.saturating_sub(t));
+        h.alpha = (FADE.saturating_sub(elapsed) * 255 / FADE) as u8;
+        h.fast = matches!(view, View::Actions(a) if a.iter().any(|Action(k,s)| *s=="Fast-forward" && buttons.contains(*k)));
+        self.hints_changed |=
+            (h.held, h.alpha, h.fast) != (self.hints.held, self.hints.alpha, self.hints.fast);
+        self.hints = h;
+    }
+
+    fn keycap(
+        &mut self,
+        right: i32,
+        y: i32,
+        key: Pad,
+        label: &str,
+        paired: Option<Pad>,
+        clickable: bool,
+    ) -> i32 {
+        let pair;
+        let mut legend = self.key(key);
+        if let Some(second) = paired {
+            pair = format!("{legend}/{}", self.key(second));
+            legend = &pair;
+        }
+        let cap = 36.max(14 * legend.len() as i32 + 12);
+        let label = if label == "Fast-forward" {
+            "FFWD"
+        } else {
+            label
+        };
+        let w = cap + (14 * label.len() as i32 + 24).clamp(54, 170);
+        let x = right - w;
+        self.rect([x, y, w, 40], 0x050608, 231);
+        self.art.sprite(
+            &mut self.canvas,
+            "buttonhelp",
+            0,
+            2,
+            [x + 4, y + 5, cap, 30],
+            1.,
+        );
+        self.text([x + 4, y + 5, cap, 30], INK, 23., legend);
+        self.text([x + cap + 5, y, w - cap - 6, 40], PAPER, 25., label);
+        if clickable {
+            if let Some(second) = paired {
+                self.hits.push(([x, y, w / 2, 40], Intent::Key(key)));
+                self.hits
+                    .push(([x + w / 2, y, w - w / 2, 40], Intent::Key(second)));
+            } else {
+                self.hits.push(([x, y, w, 40], Intent::Key(key)));
+            }
+        }
+        x - 4
+    }
+
+    pub(super) fn actions(&mut self, a: &[Action]) {
+        self.actions_at(a, 1252, 14);
+    }
+
+    pub(super) fn actions_at(&mut self, a: &[Action], mut right: i32, y: i32) {
+        for (i, Action(key, label)) in a.iter().enumerate().rev() {
+            if secondary(label) {
+                if self.hints.alpha != 0 && !self.secondary.contains(&a[i]) {
+                    self.secondary.push(a[i].clone());
+                }
+                continue;
+            }
+            if a[..i].iter().any(|s| s.1 == *label) {
+                continue;
+            }
+            let pair = a[i + 1..].iter().find(|s| s.1 == *label).map(|s| s.0);
+            right = self.keycap(right, y, *key, label, pair, true);
+        }
+    }
+
+    pub(super) fn draw_hints(&mut self) {
+        if self.hints.fast {
+            self.rect([22, 14, 102, 38], INK, 230);
+            self.text([22, 14, 102, 38], LIME, 27., ">> FF");
+        }
+        if self.secondary.is_empty() || self.hints.alpha == 0 {
+            return;
+        }
+        // Keep the live description underneath. Fade just this strip, never its hits.
+        let range = 1280 * 4 * 8..1280 * 4 * 48;
+        let base = (!self.hints.held).then(|| self.canvas.data()[range.clone()].to_vec());
+        let mut right = 1236;
+        for i in 0..self.secondary.len() {
+            let Action(key, label) = self.secondary[i];
+            right = self.keycap(right, 8, key, label, None, self.hints.held);
+        }
+        if let Some(base) = base {
+            let a = u32::from(self.hints.alpha);
+            for (p, b) in self.canvas.data_mut()[range].iter_mut().zip(base) {
+                *p = ((u32::from(*p) * a + u32::from(b) * (255 - a) + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn release_expires_hits_before_pixels() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let v = View::Actions(vec![Action(Pad::A, "Next"), Action(Pad::R, "Hide text")]);
+        for (frame, held, visible) in [
+            (1, false, false),
+            (2, true, true),
+            (3, false, true),
+            (8, true, true),
+            (20, false, false),
+        ] {
+            ui.inspect(frame, &v, held, Pad::empty());
+            ui.update(&v, frame, None);
+            assert_eq!(ui.hits.len(), if held { 2 } else { 0 });
+            assert_eq!(ui.layer().data().iter().any(|p| *p != 0), visible);
+        }
+    }
+    #[test]
+    fn contextual_keys_survive_with_their_own_bindings() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let v = View::Actions(vec![
+            Action(Pad::L, "Brief"),
+            Action(Pad::R, "Brief"),
+            Action(Pad::B, "Back"),
+            Action(Pad::A, "Give"),
+        ]);
+        ui.update(&v, 1, None);
+        assert_eq!(
+            ui.hits.iter().map(|x| x.1).collect::<Vec<_>>(),
+            [
+                Intent::Key(Pad::A),
+                Intent::Key(Pad::L),
+                Intent::Key(Pad::R)
+            ]
+        );
+        ui.update(&View::ResultNext, 2, None);
+        assert!(ui.hits.is_empty());
+    }
+}

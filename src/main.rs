@@ -166,6 +166,12 @@ fn run() -> Result<()> {
             view.refresh(&s.memory);
             layout = layout_for(&view, &s.memory);
             if !o.console {
+                ui.inspect(
+                    frame,
+                    &view,
+                    desktop.as_ref().is_some_and(|d| d.inspect),
+                    input.buttons,
+                );
                 if let Some(title) = s.title.as_ref() {
                     ui.prepare(title, &view, &s.memory, frame)
                 }

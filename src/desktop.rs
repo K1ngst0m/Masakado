@@ -59,6 +59,7 @@ pub struct Desktop {
     work_time: Duration,
     present_time: Duration,
     pub peek: bool,
+    pub inspect: bool,
     pub pointer: Option<(f32, f32)>,
     pub clicked: bool,
     pub presented: u64,
@@ -133,6 +134,7 @@ impl Desktop {
             work_time: Duration::ZERO,
             present_time: Duration::ZERO,
             peek: false,
+            inspect: false,
             pointer: None,
             clicked: false,
             presented: 0,
@@ -209,6 +211,7 @@ impl Desktop {
         }
         input.c_stick_x = axis(Axis::RightX);
         input.c_stick_y = -axis(Axis::RightY);
+        self.inspect = held(Key::F1) || axis(Axis::TriggerRight) > 0.5;
         self.peek = held(Key::Tab) || axis(Axis::TriggerLeft) > 0.5;
         let mouse = self.events.mouse_state();
         let rect = viewport(self.canvas.window().size(), aspect);

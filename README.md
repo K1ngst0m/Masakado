@@ -9,7 +9,7 @@ target/release/masakado --game "$ROM" --verify
 target/release/masakado --game "$ROM" --data "$HOME/.local/share/masakado"
 ```
 
-Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders, Space/Backspace for Start/Select. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
+Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders, Space/Backspace for Start/Select. Hold F1 or the right trigger to see the common controls for the current screen. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
 
 For deterministic diagnostics use an isolated directory and a recording with its original clock.
 
