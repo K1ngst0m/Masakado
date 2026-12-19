@@ -14,6 +14,27 @@ impl Ui {
             }
         }
     }
+    fn shop_help(&mut self, x: i32, y: i32, width: i32, lines: &[String; 2]) {
+        let count = if !lines[1].is_empty() {
+            2
+        } else if !lines[0].is_empty() {
+            1
+        } else {
+            return;
+        };
+        let height = 7 + count * 28;
+        self.silver_paper([x, y, width, height]);
+        self.rect([x + 6, y, 3, height - 1], 0xffa400, 255);
+        for (j, line) in lines.iter().take(count as usize).enumerate() {
+            self.iv_text(
+                [x + 16, y + 4 + j as i32 * 28, width - 29, 26],
+                0x151515,
+                line,
+                0.,
+            );
+        }
+    }
+
     fn shop_menu(&mut self, m: &crate::shop::Menu, x: i32, y: i32, step: i32) {
         self.rect(
             [x - 4, y - 4, 430, 44 + m.rows.len() as i32 * step],
@@ -178,7 +199,10 @@ impl Ui {
         let mut y = if fitting { 244 } else { 117 };
         if v.tag == "shop_home" {
             if let Some(m) = &v.menu {
-                self.shop_menu(m, x + 44, y + 8, 48);
+                let step = (216 / m.rows.len().max(1) as i32).min(48);
+                self.shop_menu(m, x + 44, y + 8, step);
+                let help = y + 52 + m.rows.len() as i32 * step;
+                self.shop_help(x + 40, help, 430, &v.help);
             }
             self.actions_at(&v.keys, 1250, 451);
             return;
@@ -303,17 +327,8 @@ impl Ui {
             } else {
                 y.min(430) + 2
             };
-            if !sort && v.help.iter().any(|l| !l.is_empty()) {
-                self.silver_paper([x - 6, help, 532, 63]);
-                self.rect([x, help, 3, 62], 0xffa400, 255);
-                for (j, line) in v.help.iter().enumerate() {
-                    self.iv_text(
-                        [x + 10, help + 4 + j as i32 * 28, 503, 26],
-                        0x151515,
-                        line,
-                        0.,
-                    );
-                }
+            if !sort {
+                self.shop_help(x - 6, help, 532, &v.help);
             }
             let action_y = if fitting {
                 (help + 64).min(676)
