@@ -175,7 +175,7 @@ impl Ui {
     pub(super) fn shop(&mut self, v: &crate::shop::Shop) {
         let fitting = v.fitting || v.equipment;
         let x = if fitting { 20 } else { 730 };
-        let mut y = if fitting { 207 } else { 117 };
+        let mut y = if fitting { 244 } else { 117 };
         if v.tag == "shop_home" {
             if let Some(m) = &v.menu {
                 self.shop_menu(m, x + 44, y + 8, 48);

@@ -168,11 +168,11 @@ fn keep_portrait_and_other_screens_in_the_same_band() {
     assert!(footer_sprite([191., 222., 200., 231.], z, [8., 0.]));
 }
 
-// The smith and Mido leave the Ag/Lu bars and equipment comparison
-// behind translucent dialogue. Keep the band clean during speech.
-// The text, its frame and the underlying model use different depths.
-pub fn sheet_message(
-    _: f32,
+// The fitting room shares the status bars with profiles, but the narrow
+// column at x181..216 carries live deltas. Leave it attached to each stat.
+// The 3D actor, scenery, money/name band and dialogue use the full surface.
+pub fn outfit(
+    aspect: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
@@ -181,23 +181,20 @@ pub fn sheet_message(
     if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
-    sheet_footer(1., regs, vs, vertices);
     let [x, y, z, _] = vertices[0][0];
-    let [r, b, ..] = vertices[3][0];
-    if y >= 163.
-        && b <= 218.
-        && x >= -22.
-        && r <= 219.
-        && (z == 35. / 256. || z == 40. / 256.)
-        && matches!(
-            regs[REG_TEXTURE0_DIMENSIONS],
-            0x00400020 | 0x00400040 | 0x01000100
-        )
-    {
-        for vertex in vertices {
-            vertex[0][0] = x;
-        }
+    let [right, bottom, ..] = vertices[3][0];
+    if !attribute_quad(x, y, right, bottom, z, regs[REG_TEXTURE0_DIMENSIONS]) {
+        return;
     }
+    position_bars(aspect, vertices, true);
+}
+
+fn attribute_quad(x: f32, y: f32, right: f32, bottom: f32, z: f32, dim: u32) -> bool {
+    x < right
+        && y >= 36.
+        && bottom <= 218.
+        && (z == 35. / 256. || z == 40. / 256.)
+        && matches!(dim, 0x00400020 | 0x00400040 | 0x01000100)
 }
 
 // Transform the individual profile primitives before blending. Angel's
@@ -243,40 +240,53 @@ pub fn profile(
         }
         return;
     }
-    if x >= right
-        || y < 36.
-        || bottom > 218.
-        || !(z == 35. / 256. || z == 40. / 256.)
-        || !matches!(dim, 0x00400020 | 0x00400040 | 0x01000100)
-    {
+    if !attribute_quad(x, y, right, bottom, z, dim) {
         return;
     }
+    position_bars(aspect, vertices, false);
+}
+
+// Logical coordinates share the same 1280 x 720 safe area as the ledger.
+// Leave the native name band or Macca total above both groups even when
+// the top of the viewport lies outside that safe area on a taller display.
+fn position_bars(aspect: f32, vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], comparison: bool) {
     let (w, h) = crate::ui::extent(aspect);
-    let w = w as f32;
-    let h = h as f32;
+    let (w, h) = (w as f32, h as f32);
     let top = (720. - h) * 0.5;
-    let start = top + h * 35. / 240.;
-    // Stat bars are solid untextured quads at the same depth as the
-    // numeric glyphs. The plate extends 22 source pixels off the left
-    // edge, so include that bleed in its destination width.
-    let (left, dy, sx, sy) = if y >= 199. {
-        (0., 192., 1.4, 1.25)
-    } else if y >= 115. {
+    let (line, weapon_y, end, vitals_w, stats_w, stats_x, stats_src) = if comparison {
+        (38., 217., 240., 294., 300., 300., 238.)
+    } else {
+        (35., 192., 214., 266., 252., 268., 202.)
+    };
+    let start = top + h * line / 240.;
+    let y = vertices[0][0][1];
+    // The gun and sword ratings sit under HP/MP. The backplates of
+    // the five stat rows bleed 22 guest pixels beyond their origin.
+    let (left, dy, sx, sy, origin) = if y >= 199. {
         (
-            268. + 22. * (252. / 202.),
+            0.,
+            weapon_y,
+            if comparison { 1.35 } else { 1.4 },
+            1.25,
+            200.,
+        )
+    } else if y >= 115. {
+        let scale = stats_w / stats_src;
+        (
+            stats_x + 22. * scale,
             start,
-            252. / 202.,
-            (214. - start) / 81.,
+            scale,
+            (end - start) / 81.,
+            115.,
         )
     } else {
-        (0., start, 1.4, (190. - start) / 79.)
-    };
-    let origin = if y >= 199. {
-        200.
-    } else if y >= 115. {
-        115.
-    } else {
-        36.
+        (
+            0.,
+            start,
+            vitals_w / 190.,
+            (weapon_y - 2. - start) / 79.,
+            36.,
+        )
     };
     for v in vertices {
         let p = &mut v[0];
@@ -352,6 +362,30 @@ mod profile_tests {
                     before[2][0] = before[2][0].next_down();
                 }
                 assert_eq!(before, after);
+            }
+        }
+    }
+
+    #[test]
+    fn fitting_keeps_the_delta_column_below_the_receipt_and_above_the_ledger() {
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        for aspect in [TALL, WIDE, ULTRA] {
+            let (w, h) = crate::ui::extent(aspect);
+            for y in [118., 134., 150., 166., 182.] {
+                let mut quad = [[[0.; 4]; 16]; 4];
+                quad[0][0] = [181., y, 40. / 256., 1.];
+                quad[3][0] = [216., y + 14., 40. / 256., 1.];
+                quad[0][2] = [9. / 256., 21. / 256., 0., 1.];
+                outfit(aspect, &regs, &vs, &mut quad);
+                let [l, t, ..] = quad[0][0];
+                let [r, b, ..] = quad[3][0];
+                assert!(t >= 38. && b > t);
+                assert!((r - l) * w as f32 / 400. > 40.);
+                assert!(b * h as f32 / 240. + (720. - h as f32) * 0.5 < 244.);
             }
         }
     }

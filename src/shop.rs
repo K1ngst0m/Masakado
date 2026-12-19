@@ -139,7 +139,6 @@ pub struct Menu {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shop {
     pub fitting: bool,
-    pub speaking: bool,
     pub sale: bool,
     pub equipment: bool,
     pub title: &'static str,
@@ -433,11 +432,6 @@ impl Shop {
             }
             _ => return None,
         }
-        // The shop can stay in the same phase across several lines and pauses.
-        // Only the message controller knows when the nameplate is on screen.
-        if page.fitting && page.message() {
-            page.speaking = ptr(m, 0x43e18c).and_then(|p| byte(m, p + 0x1d5)) == Some(1);
-        }
         page.item_help(m)?;
         Some(page)
     }
@@ -490,9 +484,39 @@ mod tests {
         assert_eq!(at(&ui, 1200., 244.), Some(Intent::Key(Pad::UP)));
         page.tag = "shop_message";
         page.qty = None;
-        ui.update(&View::Shop(page), 3, None);
+        ui.update(&View::Shop(page.clone()), 3, None);
         assert_eq!(at(&ui, 968., 244.), None);
         assert_eq!(at(&ui, 1200., 244.), None);
+
+        page.tag = "equipment";
+        page.equipment = true;
+        page.equipped = page.items.first().cloned();
+        ui.update(&View::Shop(page.clone()), 4, None);
+        assert_eq!(at(&ui, 21., 318.), None);
+        assert_eq!(at(&ui, 21., 336.), Some(Intent::Move(1)));
+        assert_eq!(at(&ui, 11., 575.), None);
+        assert_eq!(at(&ui, 11., 580.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 518., 580.), None);
+        assert_eq!(at(&ui, 516., 604.), Some(Intent::Move(10)));
+        page.equipment = false;
+        page.fitting = true;
+        page.tag = "shop_quantity";
+        page.qty = Some(1);
+        ui.update(&View::Shop(page.clone()), 5, None);
+        assert_eq!(at(&ui, 230., 311.), None);
+        assert_eq!(at(&ui, 230., 350.), Some(Intent::Key(Pad::DOWN)));
+        assert_eq!(at(&ui, 490., 350.), Some(Intent::Key(Pad::UP)));
+        page.tag = "shop_buy";
+        page.qty = None;
+        page.menu = Some(Menu {
+            caption: "Purchase",
+            rows: vec!["Yes".into(), "No".into()],
+            row: 0,
+        });
+        ui.update(&View::Shop(page), 6, None);
+        assert_eq!(at(&ui, 230., 350.), None);
+        assert_eq!(at(&ui, 230., 400.), Some(Intent::Move(0)));
+        assert_eq!(at(&ui, 230., 450.), Some(Intent::Move(1)));
     }
 
     #[test]

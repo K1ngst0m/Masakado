@@ -53,7 +53,6 @@ pub struct Ui {
     list_motion: crate::motion::Motion,
     ally_since: Option<u64>,
     target_light: [u8; 3],
-    shop_speech_tail: u8,
     app_flash: apps::Flash,
     entrance: entrance::Entrance,
     departing: cards::Departing,
@@ -95,7 +94,6 @@ impl Ui {
             list_motion: Default::default(),
             ally_since: None,
             target_light: [0; 3],
-            shop_speech_tail: 0,
             app_flash: Default::default(),
             entrance: Default::default(),
             departing: Default::default(),
@@ -245,13 +243,6 @@ impl Ui {
             _ => 0,
         };
         self.hints_changed |= before != 0 && self.effects_tail == 0;
-        // The last nameplate remains in the top-screen queue for six ticks
-        // after the message controller closes. Sample even on skipped presents.
-        self.shop_speech_tail = match view {
-            View::Shop(v) if v.speaking => 7,
-            View::Shop(v) if v.fitting => self.shop_speech_tail.saturating_sub(1),
-            _ => 0,
-        };
         if matches!(view, View::Battle(b) if b.target.is_some()) {
             self.ally_since.get_or_insert(frame);
         } else {

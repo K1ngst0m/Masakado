@@ -48,7 +48,6 @@ impl Ui {
         let (top, left) = ((720 - h) / 2, (1280 - w) / 2);
         let mut out = Vec::new();
         let mut add = |source, dest| out.push(Region { source, dest });
-        let mut dialogue_edge = None;
         match &self.previous {
             view if growth_sheet(view) => {
                 // An unlabelled system caption can slide over the bottom two
@@ -111,44 +110,7 @@ impl Ui {
             // Profile layers are arranged at draw time before the portrait,
             // ribbons, attributes and caption become a single texture.
             _ if sheet(&self.previous) => (),
-            View::Shop(v) if v.equipment || v.fitting => {
-                // During fitting, the ledger is on the left of the native
-                // sheet and each stat has a second, prospective value.
-                let speech = self.shop_speech_tail != 0;
-                let width = (180 * h + 120) / 240;
-                let seam = 1280 - width;
-                add([220, 0, 180, 240], [seam, top, width, h]);
-                if speech {
-                    dialogue_edge = Some((220, seam));
-                }
-                if v.fitting {
-                    add([0, 0, 140, 36], [0, 0, 280, 72]);
-                } else {
-                    add([0, 10, 177, 24], [0, 0, 522, 71]);
-                }
-                add([0, 36, 190, 79], [0, 74, 302, 126]);
-                let rows = if speech { 48 } else { 104 };
-                add(
-                    [0, 115, 219, rows],
-                    [306, 74, 260, (rows * 260 + 109) / 219],
-                );
-            }
             _ => (),
-        }
-        // Keep the portrait column intact. Extend the live dialogue from
-        // its exact left edge, so the lower body keeps the same scale and
-        // horizontal position through the entire transaction.
-        if let Some((split, seam)) = dialogue_edge {
-            let span = (seam - left).min((split * h + 120) / 240);
-            let x = seam - span;
-            let tab = (span * 44 + split / 2) / split;
-            let y = (163 * h + 120) / 240;
-            let body = (181 * h + 120) / 240;
-            add(
-                [44, 163, split - 44, 18],
-                [x + tab, top + y, span - tab, body - y],
-            );
-            add([0, 181, split, 59], [x, top + body, span, h - body]);
         }
         out
     }
