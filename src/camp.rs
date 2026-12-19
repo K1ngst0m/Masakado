@@ -59,7 +59,7 @@ fn commands(
         (3 | 5, 3, 7) => ("Equip", &crate::shop::GEAR),
         (3 | 5, 5, 2) => ("Quest", &["Main", "Challenge"]),
         (3 | 5, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
-        (3 | 20, 2, 2) => ("Stock", &["Summon", "Delete"]),
+        (3 | 20 | 24 | 25, 2, 2) => ("Stock", &["Summon", "Delete"]),
         (3 | 5, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
         (3 | 5, 4 | 6 | 7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
         _ => return None,
@@ -239,6 +239,7 @@ mod tests {
         assert_eq!(commands(3, 3, 8).unwrap().1[3], "Equip");
         assert_eq!(commands(20, 4, 8).unwrap().1[4], "Status");
         assert_eq!(commands(20, 2, 2).unwrap().1[1], "Delete");
+        assert_eq!(commands(25, 2, 2), commands(3, 2, 2));
         for n in [5, 7] {
             let labels = commands(3, 3, n).unwrap().1;
             for (&label, &slot) in labels.iter().zip(crate::shop::slots(n as usize).unwrap()) {

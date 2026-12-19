@@ -20,6 +20,10 @@ pub struct Status {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
+    Dismiss {
+        unit: Hero,
+        answers: Vec<String>,
+    },
     Roster {
         slots: Vec<Option<Hero>>,
         grid: Stock,
@@ -92,6 +96,53 @@ fn profile(m: &Memory, id: u16, first: usize) -> Option<(Vec<String>, usize)> {
 }
 
 impl Status {
+    // The old Sort and Profile keys can persist until after the question.
+    // Keep the selected demon and the prompt together while input ownership
+    // moves from Next to the actual guest answers, then back to the roster.
+    pub fn dismiss(m: &Memory) -> Option<Self> {
+        let c = ptr(m, 0x43da90)?;
+        if m.plain_read32(c + 0x18)? != 25 || m.plain_read32(c + 0x24)? != 23 {
+            return None;
+        }
+        let g = ptr(m, 0x43dcf0)?;
+        let s = ptr(m, 0x43e2ac)?;
+        let grid = Stock::read(g, s, ptr(m, 0x43dd24), 25, |p| m.plain_read32(p))?;
+        if grid.phase != 18 {
+            return Self::exchange_grid(m, g, s, grid, true);
+        }
+        let slots = Self::roster(m, s, &grid)?;
+        let unit = slots.get(grid.selected?.index())?.clone()?;
+        let name = unit.name.clone();
+        let (answers, row, keys) = match crate::game::choices(m) {
+            Some(View::Choice {
+                rows, row, keys, ..
+            }) => (rows, row, keys),
+            _ => {
+                let next = ptr(m, 0x43e190)
+                    .and_then(|w| m.plain_read32(w + 8))
+                    .is_some_and(|x| x & 0xffff == 0xb02);
+                let keys = if next {
+                    vec![Action(zakuro_core::services::hid::PadState::A, "Next")]
+                } else {
+                    Vec::new()
+                };
+                (Vec::new(), 0, keys)
+            }
+        };
+        Some(Self {
+            tag: if answers.is_empty() {
+                "delete_prompt"
+            } else {
+                "delete_confirm"
+            },
+            row,
+            keys,
+            name,
+            help: Default::default(),
+            content: Content::Dismiss { unit, answers },
+        })
+    }
+
     pub fn read(m: &Memory) -> Option<Self> {
         let Some(c) = ptr(m, 0x43da90) else {
             return Self::swap(m);
@@ -202,13 +253,24 @@ impl Status {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
-        let h = ptr(m, 0x44e190)?;
         let grid = Stock::swap(g, s, ptr(m, 0x43dd24), |a| m.plain_read32(a))?;
+        Self::exchange_grid(m, g, s, grid, false)
+    }
+
+    fn roster(m: &Memory, s: u32, grid: &Stock) -> Option<Vec<Option<Hero>>> {
         let mut slots = vec![None; 4];
         for (i, member) in party(m)? {
             slots[i] = Some(member);
         }
         slots.extend(grid.order.iter().map(|id| id.and_then(|i| unit(m, s, i))));
+        Some(slots)
+    }
+
+    // Camp Delete and battle Swap share the same card layout, sort list,
+    // selection masks and tabs. Only Swap can have two active cursors.
+    fn exchange_grid(m: &Memory, g: u32, s: u32, grid: Stock, deleting: bool) -> Option<Self> {
+        let h = ptr(m, 0x44e190)?;
+        let slots = Self::roster(m, s, &grid)?;
         let row = grid.selected.map_or(0, Cell::index);
         let member = grid.selected.and_then(|_| slots.get(row)?.as_ref());
         let name = member.map(|v| v.name.clone()).unwrap_or_default();
@@ -242,7 +304,15 @@ impl Status {
             ]
         };
         Some(Self {
-            tag: if grid.phase == 21 && tab == 0 {
+            tag: if deleting {
+                if transition {
+                    "status_transition"
+                } else if grid.sort.is_some() {
+                    "delete_sort"
+                } else {
+                    "delete_demon"
+                }
+            } else if grid.phase == 21 && tab == 0 {
                 "swap_close"
             } else if grid.phase == 0 {
                 "swap_open"

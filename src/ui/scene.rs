@@ -24,7 +24,12 @@ pub(crate) fn sheet(view: &View) -> bool {
 pub(crate) fn sheet_dialogue(view: &View) -> bool {
     matches!(
         view.tag().0,
-        "book_prompt" | "book_confirm" | "book_notice" | "fusion_notice"
+        "delete_prompt"
+            | "delete_confirm"
+            | "book_prompt"
+            | "book_confirm"
+            | "book_notice"
+            | "fusion_notice"
     )
 }
 

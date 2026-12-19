@@ -7,6 +7,48 @@ use crate::{
 impl Ui {
     pub(super) fn status(&mut self, v: &Status) {
         match &v.content {
+            Content::Dismiss { unit, answers } => {
+                // End the card at the top edge of the guest dialogue. Keep
+                // its question and the portrait visible through both phases.
+                let h = self.viewport[1];
+                let bottom = (720 - h) / 2 + (181 * h + 120) / 240;
+                self.rect([0, 216, 520, bottom - 216], 0, 255);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "commonbg",
+                    0,
+                    0,
+                    [0, 216, 520, bottom - 216],
+                    1.,
+                );
+                self.rect([0, 216, 520, 70], 0, 232);
+                self.unit_eye(unit, [15, 228, 92, 46]);
+                self.iv_name([120, 236, 291, 30], 0xffae00, &unit.name, 0.);
+                self.iv_name(
+                    [415, 238, 91, 26],
+                    0xffffff,
+                    &format!("Lv.{}", unit.level),
+                    1.,
+                );
+                if !answers.is_empty() {
+                    let y = 370 - answers.len() as i32 * 25;
+                    self.silver_paper([0, y - 8, 520, answers.len() as i32 * 50 + 16]);
+                    for (i, label) in answers.iter().enumerate() {
+                        let row = [5, y + 50 * i as i32, 510, 50];
+                        if v.row == i {
+                            self.rect(row, 0, 255);
+                            self.iv_text([24, row[1] + 9, 30, 32], LIME, ">", 0.);
+                        }
+                        self.iv_text(
+                            [63, row[1] + 9, 434, 32],
+                            if v.row == i { LIME } else { 0 },
+                            label,
+                            0.,
+                        );
+                        self.hits.push((row, Intent::Choice(i)));
+                    }
+                }
+            }
             Content::Roster { slots, grid } => {
                 self.sheet_roster(slots, grid);
             }
@@ -114,7 +156,9 @@ impl Ui {
                 self.profile_sheet(lines, *total, v.row, alignment, &v.keys);
             }
         }
-        if matches!(v.content, Content::Profile { .. }) {
+        if matches!(v.content, Content::Dismiss { .. }) {
+            self.actions_at(&v.keys, 515, 438);
+        } else if matches!(v.content, Content::Profile { .. }) {
             self.actions_at(&v.keys, 515, 676);
         } else {
             self.sheet_footer(&v.help, &v.keys);
@@ -411,6 +455,50 @@ mod tests {
                 Some(Intent::Roster(to)),
             );
             assert_eq!(pad.buttons, expected);
+        }
+    }
+}
+#[cfg(test)]
+mod dismissal_tests {
+    use super::*;
+    #[test]
+    fn dismiss_buttons_require_live_answers() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        for (i, answers) in [vec![], vec!["Delete".into(), "Cancel".into()], vec![]]
+            .into_iter()
+            .enumerate()
+        {
+            let unit = Hero {
+                species: 17,
+                name: "Centaur".into(),
+                level: 6,
+                hp: 139,
+                max_hp: 139,
+                mp: 28,
+                max_mp: 28,
+                smirk: false,
+                poisoned: false,
+            };
+            let view = View::Status(Status {
+                tag: if i == 1 {
+                    "delete_confirm"
+                } else {
+                    "delete_prompt"
+                },
+                name: unit.name.clone(),
+                row: 0,
+                help: Default::default(),
+                keys: Vec::new(),
+                content: Content::Dismiss { unit, answers },
+            });
+            ui.update(&view, i as u64 + 1, None);
+            for j in 0..2 {
+                assert_eq!(
+                    ui.hit((100. / 1280., (345. + 50. * j as f32) / 720.), false),
+                    (i == 1).then_some(Intent::Choice(j))
+                );
+            }
+            assert_eq!(ui.hit((128. / 1280., 265. / 720.), false), None);
         }
     }
 }

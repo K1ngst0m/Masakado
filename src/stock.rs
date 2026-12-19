@@ -70,6 +70,7 @@ impl Stock {
             | (15, 8 | 19)
             | (20, 0 | 15 | 21)
             | (24, 8 | 4 | 6 | 15)
+            | (25, 0 | 8 | 15 | 18 | 21)
             | (42, 15) => (),
             _ => return None,
         }
@@ -90,7 +91,7 @@ impl Stock {
         let indices = read(s.checked_add(0x9194)?)?.to_le_bytes();
         // The high half of G+518 counts animation ticks. During battle it
         // runs 0..8 on zoom and holds at 4 with a detail tab open.
-        let capacity = if swap {
+        let capacity = if swap || camp == 25 {
             usize::from(indices[3])
         } else {
             (get(0x518)? >> 16) as usize
@@ -143,7 +144,7 @@ impl Stock {
         // After sorting, the prior cursor and the committed source may differ.
         let stage = if swap && modal { get(0x24)? } else { phase };
         let parent = || {
-            if swap {
+            if swap || camp == 25 {
                 return match stage {
                     4 => {
                         let i = get(0x674)? as usize;
@@ -180,6 +181,17 @@ impl Stock {
             None
         };
         let (selected, source) = match stage {
+            18 if camp == 25 => {
+                let party = get(0x670)? as usize;
+                let stored = get(0x674)? as usize;
+                let cell = if (1..4).contains(&party) {
+                    Cell::Party(party)
+                } else {
+                    order.get(stored)?.as_ref()?;
+                    Cell::Stock(stored)
+                };
+                (Some(cell), None)
+            }
             8 if camp == 20 => (parent(), None),
             8 => (Some(parent()?), None),
             19 => (parent(), None),
@@ -196,7 +208,7 @@ impl Stock {
             }
             _ => (None, None),
         };
-        let recipients = if camp == 15 || swap {
+        let recipients = if matches!(camp, 15 | 25) || swap {
             let mut mask = 0;
             for (i, value) in get(0x678)?.to_le_bytes().iter().enumerate() {
                 if *value != 0 {

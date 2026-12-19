@@ -293,6 +293,9 @@ impl Ui {
                         self.art.prepare(title, id);
                     }
                 }
+                if let crate::status::Content::Dismiss { unit, .. } = &v.content {
+                    self.art.prepare(title, unit.species);
+                }
                 if let crate::status::Content::Roster { slots, .. } = &v.content {
                     for h in slots.iter().flatten() {
                         self.art.prepare(title, h.species);

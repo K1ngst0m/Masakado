@@ -198,6 +198,15 @@ impl Controls {
                 }
                 (*selected, to)
             }
+            (View::Status(v), Intent::Choice(to)) => {
+                let crate::status::Content::Dismiss { answers, .. } = &v.content else {
+                    return;
+                };
+                if to >= answers.len() {
+                    return;
+                }
+                (v.row, to)
+            }
             (View::Status(v), Intent::Roster(to)) => {
                 let crate::status::Content::Roster { grid, slots } = &v.content else {
                     return;

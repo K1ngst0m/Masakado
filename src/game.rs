@@ -328,6 +328,7 @@ impl View {
             .or_else(|| crate::change::SkillChange::read(m))
             .or_else(|| pages::apps(m))
             .or_else(|| pages::lesson(m))
+            .or_else(|| crate::status::Status::dismiss(m).map(Self::Status))
             .or_else(|| choices(m))
             .or_else(|| pages::files(m))
             .or_else(|| pages::level(m))
