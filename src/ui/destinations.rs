@@ -5,8 +5,11 @@ impl Ui {
     // The live quest sheet fills the guest top screen. Fit the entire image
     // beside the list at the same scale in the capture and both SDL paths.
     pub fn detail_rect(&self) -> Option<[f32; 4]> {
-        matches!(self.previous, View::Challenges(_) | View::Skills(_))
-            .then_some([20., 110., 720., 432.])
+        matches!(
+            self.previous,
+            View::Challenges(_) | View::Skills(_) | View::Mido(_)
+        )
+        .then_some([20., 110., 720., 432.])
     }
     pub(super) fn travel_help(&mut self, [x, y, w, h]: Box2, lines: &[String; 2]) {
         self.plate([x, y, w, h], false);

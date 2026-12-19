@@ -7,6 +7,7 @@ mod desktop;
 mod game;
 mod iv;
 mod iv_art;
+mod mido;
 mod motion;
 mod options;
 mod pages;
@@ -18,6 +19,7 @@ mod stock;
 mod targets;
 mod town;
 mod ui;
+mod unite;
 use options::Options;
 use sha2::{Digest, Sha256};
 use std::{

@@ -119,6 +119,8 @@ impl Controls {
             {
                 (b.target.unwrap(), to)
             }
+            (View::Mido(v), Intent::Camp(to)) if v.horizontal && to < v.rows.len() => (v.row, to),
+            (View::Mido(v), Intent::Move(to)) if !v.horizontal && to < v.rows.len() => (v.row, to),
             (View::Town(v), Intent::Move(to)) if to < v.rows.len() => (v.row, to),
             (View::Challenges(v), Intent::Move(to)) => match v.sort {
                 Some(i) if to < 5 => (i, to),

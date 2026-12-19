@@ -14,6 +14,7 @@ pub enum View {
     },
     Town(crate::town::Town),
     Challenges(crate::quest::Challenges),
+    Mido(crate::mido::Page),
     Camp(crate::camp::Camp),
     Inventory(crate::camp::Inventory),
     Skills(crate::camp::Skills),
@@ -173,6 +174,7 @@ impl View {
             .or_else(|| pages::lesson(m))
             .or_else(|| pages::level(m))
             .or_else(|| pages::apps(m))
+            .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
             .or_else(|| crate::camp::Camp::read(m))
             .or_else(|| Battle::read(m).map(Self::Battle))
             .or_else(|| title(m))
@@ -190,6 +192,7 @@ impl View {
                 Some(i) => ("quest_sort", i),
                 None => ("challenges", q.start + q.row),
             },
+            Self::Mido(v) => (v.tag, v.row),
             Self::Camp(c) => c.tag(),
             Self::Skills(v) => match v.sort {
                 Some(i) => ("skill_sort", i),
@@ -250,6 +253,13 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
     for slot in b[..24].chunks_exact(4) {
         let action = match slot {
             [18, 0, 0x51 | 0, 0] => continue,
+            [0, 0, 0, 0] if b[..4] == [8, 0, 0x2d, 0] => continue,
+            [8, 0, 0x2d, 0] => Action(Pad::Y, "Run Search"),
+            [3, 0, 0x27, 0] => Action(Pad::X, "Reset"),
+            [4, 0, 0x28, 0] => Action(Pad::Y, "Switch"),
+            [3, 0, 0x2a, 0] => Action(Pad::X, "Recs."),
+            [6, 0, 0x18, 0] => Action(Pad::R, "History"),
+            [1, 0, 0x2b, 0] => Action(Pad::A, "Fusion"),
             [4, 0, 8, 0] => Action(Pad::Y, "Zoom in"),
             [4, 0, 0x50, 0] => Action(Pad::Y, "Quest"),
             [5, 0, 0x45, 0] => Action(Pad::L, "Have"),

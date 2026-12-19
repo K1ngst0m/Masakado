@@ -1,6 +1,7 @@
 mod camp;
 mod destinations;
 mod fill;
+mod mido;
 use crate::{
     controls::Intent,
     game::{Action, View},
@@ -144,6 +145,12 @@ impl Ui {
             View::Title {
                 row, audio: false, ..
             } => (600, *row),
+            View::Mido(v) => {
+                for &id in &v.species {
+                    self.art.prepare(title, id);
+                }
+                (700 + v.phase as u64, v.row)
+            }
             View::Town(t) => {
                 if let Some(id) = t.image {
                     self.previews
@@ -845,6 +852,7 @@ impl Ui {
             View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
             View::Inventory(v) => self.inventory(v),
+            View::Mido(v) => self.mido(v),
             View::Skills(v) => self.skills(v),
             View::Apps(v) => {
                 let locked = v.mode == 4;
