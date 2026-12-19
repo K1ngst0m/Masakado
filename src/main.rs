@@ -200,6 +200,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
         if !o.console {
             s.gpu.immediate_transform = match &view {
                 game::View::Battle(_) => Some((ui.action_label_y(), ui::observe_battle)),
+                game::View::Field(..) => Some((o.aspect, ui::observe_field)),
                 game::View::Shop(v) if v.fitting && v.message() => {
                     Some((1., projection::sheet_message))
                 }

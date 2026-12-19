@@ -15,6 +15,7 @@ mod hints;
 mod ink;
 mod mido;
 mod navigator;
+pub(crate) use navigator::observe_field;
 mod paper;
 mod pause;
 mod play_log;
@@ -62,6 +63,7 @@ pub struct Ui {
     animation: [bool; 2],
     eye: Pixmap,
     terrain: crate::chart::Terrain,
+    sign: navigator::SignFade,
     map_panel: Option<(String, Pixmap)>,
     hints: hints::Hints,
     hints_changed: bool,
@@ -96,6 +98,7 @@ impl Ui {
             animation: [false; 2],
             eye: Pixmap::new(32, 16).unwrap(),
             terrain: Default::default(),
+            sign: Default::default(),
             map_panel: None,
             panel: camp::Panel::new(&art, aspect),
             art,
@@ -218,6 +221,7 @@ impl Ui {
             None
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
+        self.sign.sample(matches!(view, View::Field(..)));
         self.hints_changed |= self.clearance.sample(view, self.viewport[1]);
         let before = self.effects_tail;
         self.effects_tail = match view {
@@ -499,7 +503,8 @@ impl Ui {
     }
     fn paint(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
         let [buttons, grid] = std::mem::take(&mut self.animation);
-        let moving = buttons || grid;
+        let sign_changed = self.sign.changed();
+        let moving = buttons || grid || sign_changed;
         let old_glow = self.glow;
         self.glow = self.target_since.map_or([0; 3], |t| {
             crate::targets::Targets::glow(frame.saturating_sub(t))

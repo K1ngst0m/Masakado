@@ -1,5 +1,116 @@
 use super::*;
 use crate::chart::Pane;
+
+// Follow the perspective sign itself. Enter and the ordinary movement
+// screen can publish exactly the same actions. Projection follows Dagda's
+// field overlay, using IV's minimap rectangle and fixed logical canvas.
+thread_local! {
+    static SIGN_OVER_MAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn observe_field(
+    aspect: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
+    if vertices.len() != 4 || regs[REG_TEXTURE_CONFIG] & 1 == 0 || SIGN_OVER_MAP.get() {
+        return;
+    }
+    let height = match regs[REG_TEXTURE0_DIMENSIONS] {
+        0x0100_0080 => 120.,
+        0x0100_0040 | 0x0040_0040 => 48.,
+        _ => return,
+    };
+    let [x, y, z, _] = vertices[0][0];
+    let [u, v, w, _] = vertices[1][0];
+    if (y - v - height).abs() > 0.1 || x != u || z != w {
+        return;
+    }
+    let (width, height) = extent(aspect);
+    let m = &vs.float_uniforms;
+    let [left, top, width_map, height_map] = MINI_FRAME;
+    // Reject the sign if all four corners are on the same side of the map.
+    let mut outside = 15;
+    for vertex in vertices {
+        let [x, y, z, _] = vertex[0];
+        let dot = |[a, b, c, d]: [f32; 4]| a * x + b * y + c * z + d;
+        let depth = dot(m[3]);
+        if !depth.is_finite() || depth <= 0. {
+            return;
+        }
+        // The guest framebuffer is rotated. Its second axis runs right to left.
+        let x = 640. - 0.5 * width as f32 * dot(m[1]) / depth;
+        let y = 360. - 0.5 * height as f32 * dot(m[0]) / depth;
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        outside &= u8::from(x < left as f32)
+            | (u8::from(x >= (left + width_map) as f32) << 1)
+            | (u8::from(y < top as f32) << 2)
+            | (u8::from(y >= (top + height_map) as f32) << 3);
+    }
+    if outside == 0 {
+        SIGN_OVER_MAP.set(true);
+    }
+}
+
+const MINI_FRAME: Box2 = [
+    Pane::MINI.center[0] - 150,
+    Pane::MINI.center[1] - 147,
+    300,
+    253,
+];
+
+#[derive(Default)]
+pub(super) struct SignFade {
+    hold: u8,
+    fade: u8,
+    painted: u8,
+}
+impl SignFade {
+    pub(super) fn sample(&mut self, field: bool) {
+        let covered = SIGN_OVER_MAP.replace(false);
+        if !field {
+            self.hold = 0;
+            self.fade = 0;
+            return;
+        }
+        // A projected sign is still visible after its last guest draw.
+        // Bridge alternate frames and brief motion at the map edge.
+        self.hold = if covered {
+            24
+        } else {
+            self.hold.saturating_sub(1)
+        };
+        self.fade = if self.hold != 0 {
+            (self.fade + 4).min(12)
+        } else {
+            self.fade.saturating_sub(1)
+        };
+    }
+    pub(super) fn changed(&mut self) -> bool {
+        std::mem::replace(&mut self.painted, self.fade) != self.fade
+    }
+    fn apply(&self, canvas: &mut Pixmap) {
+        if self.fade == 0 {
+            return;
+        }
+        let t = f32::from(self.fade) / 12.;
+        let alpha = 255 - (199. * t * t * (3. - 2. * t)).round() as u16;
+        let [x, y, w, h] = MINI_FRAME.map(|v| v as usize);
+        // Fade all premultiplied channels after plotting. The cached panel
+        // stays opaque and the map's click area never moves.
+        let stride = canvas.width() as usize * 4;
+        for row in canvas.data_mut().chunks_exact_mut(stride).skip(y).take(h) {
+            for byte in &mut row[4 * x..4 * (x + w)] {
+                *byte = ((u16::from(*byte) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 impl Ui {
     pub(super) fn chart(&mut self, c: &crate::chart::Chart, a: &[Action]) {
         if !self.terrain.ready(c) {
@@ -9,8 +120,8 @@ impl Ui {
             self.map_full(c);
             return;
         }
-        const CX: i32 = 1104;
-        const CY: i32 = 211;
+        const CX: i32 = Pane::MINI.center[0];
+        const CY: i32 = Pane::MINI.center[1];
         // Composite the static IV backdrop and name once per floor.
         // Copy the rendered texels directly on subsequent movement ticks.
         if let Some((_, bg)) = self.map_panel.as_ref().filter(|(t, _)| t == &c.title) {
@@ -19,7 +130,7 @@ impl Ui {
                 self.canvas.data_mut()[start..start + row.len()].copy_from_slice(row);
             }
         } else {
-            self.rect([CX - 150, CY - 147, 300, 253], 0, 255);
+            self.rect(MINI_FRAME, 0, 255);
             self.art.sprite(
                 &mut self.canvas,
                 "commonbg",
@@ -44,9 +155,9 @@ impl Ui {
             }
         }
         self.plot(c, Pane::MINI);
+        self.sign.apply(&mut self.canvas);
         if !a.is_empty() {
-            self.hits
-                .push(([CX - 150, CY - 147, 300, 253], Intent::Key(Pad::ZL)));
+            self.hits.push((MINI_FRAME, Intent::Key(Pad::ZL)));
             self.actions(&[Action(Pad::ZL, "Map")]);
         }
         for (i, chunk) in a.chunks(2).enumerate() {
@@ -202,5 +313,82 @@ impl Ui {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
+    use zakuro_gpu::shader::ShaderUnit;
+
+    #[test]
+    fn only_projected_signs_crossing_the_map_dim_it() {
+        let mut vs = ShaderUnit::new();
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        vs.float_uniforms[0] = [0., 1., 0., 0.];
+        vs.float_uniforms[1] = [1., 0., 0., 0.];
+        vs.float_uniforms[3] = [0., 0., 1., 0.];
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            for (texture, x, z, h, covered) in [
+                (0x01000080, 55., 200., 120., true),
+                (0x01000040, 55., 200., 48., true),
+                (0x00400040, 55., 200., 48., true),
+                (0x01000080, 180., 200., 120., false),
+                (0x01000080, 55., -200., 120., false),
+                (0x01000080, 55., 200., -16., false),
+                (0x00200020, 55., 200., 120., false),
+            ] {
+                regs[REG_TEXTURE0_DIMENSIONS] = texture;
+                let mut quad =
+                    [(x, 90.), (x, 90. - h), (x - 200., 90.), (x - 200., 90. - h)].map(|(x, y)| {
+                        let mut v = [[0.; 4]; 16];
+                        v[0] = [x, y, z, 1.];
+                        v
+                    });
+                let original = quad;
+                observe_field(aspect, &regs, &vs, &mut quad);
+                assert_eq!(quad, original);
+                assert_eq!(SIGN_OVER_MAP.replace(false), covered);
+            }
+        }
+    }
+
+    #[test]
+    fn map_fade_bridges_scanout_and_resets_on_another_page() {
+        let mut sign = SignFade::default();
+        let mut image = Pixmap::new(1280, 720).unwrap();
+        image.fill(tiny_skia::Color::WHITE);
+        for i in 0..3 {
+            SIGN_OVER_MAP.set(i != 1);
+            sign.sample(true);
+        }
+        assert!(sign.changed());
+        sign.apply(&mut image);
+        for (x, y, expected) in [
+            (953, 64, 255),
+            (954, 64, 56),
+            (1253, 316, 56),
+            (1254, 316, 255),
+            (1253, 317, 255),
+        ] {
+            let at = (y * 1280 + x) * 4;
+            assert_eq!(&image.data()[at..at + 4], &[expected; 4]);
+        }
+        for _ in 0..23 {
+            sign.sample(true);
+        }
+        assert!(!sign.changed());
+        for _ in 0..12 {
+            sign.sample(true);
+            assert!(sign.changed());
+        }
+        assert_eq!(sign.fade, 0);
+        SIGN_OVER_MAP.set(true);
+        sign.sample(true);
+        sign.sample(false);
+        assert!(!sign.changed());
+        assert_eq!(sign.hold, 0);
     }
 }
