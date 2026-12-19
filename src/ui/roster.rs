@@ -8,6 +8,7 @@ impl Hero {
         let alive = self.hp != 0;
         [
             (!alive).then_some(5),
+            (alive && self.ailments & 0x80 != 0).then_some(0),
             (alive && self.ailments & 0x20 != 0).then_some(2),
             (alive && self.ailments & 0x200 != 0).then_some(4),
             (alive && self.smirk).then_some(8),
@@ -30,6 +31,7 @@ impl Hero {
             return Some([239, 213, 35]);
         }
         match self.badge(alternate) {
+            Some(0) => Some([79, 221, 228]),
             Some(2) => Some([183, 83, 211]),
             Some(4) => Some([128, 100, 14]),
             _ => None,
@@ -341,6 +343,9 @@ mod condition_tests {
             assert_eq!(h.badge(c.visible), Some(if sick { 4 } else { 2 }));
         }
         assert_eq!(h.badge(1 << 2), Some(2));
+        h.ailments = 0x80;
+        assert_eq!(h.badge(0), Some(0));
+        assert_eq!(h.tint(0), Some([79, 221, 228]));
         h.ailments = 0x100;
         assert_eq!(h.badge(0), None);
         assert_eq!(h.tint(0), Some([239, 213, 35]));

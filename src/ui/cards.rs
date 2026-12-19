@@ -108,7 +108,13 @@ impl Ui {
             art.sprite(p, "battlelow", 0, 19 + n, [8, 41, 10, 10], 1.);
         }
         for (row, icon) in h.badges().enumerate() {
-            art.sprite(p, "icon", 0, icon, [3, 54 + 17 * row as i32, 16, 16], 1.);
+            let badge = if icon == 0 {
+                // Sleep sits opposite the turn number even during a skipped turn.
+                [61, 40, 16, 16]
+            } else {
+                [3, 54 + 17 * row as i32, 16, 16]
+            };
+            art.sprite(p, "icon", 0, icon, badge, 1.);
         }
     }
 

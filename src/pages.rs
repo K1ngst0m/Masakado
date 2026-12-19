@@ -42,6 +42,9 @@ fn low_hp_preserves_fixed_point_boundaries() {
         assert!(!low_hp(last + 1, max));
     }
 }
+// Poison, Sleep, Medusa’s gaze and Sick. Smirk has its own light and badge.
+const VISIBLE_AILMENTS: u16 = 0x20 | 0x80 | 0x100 | 0x200;
+
 impl Hero {
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, 0x43e2ac)?;
@@ -58,7 +61,7 @@ impl Hero {
         }
         Some(Self {
             species: 0,
-            ailments: half(m, p + 0x102)? & 0x320,
+            ailments: half(m, p + 0x102)? & VISIBLE_AILMENTS,
             unit: 0,
             smirk: half(m, p + 0x102)? & 0x10 != 0,
             name,
@@ -315,7 +318,7 @@ pub(crate) fn unit(m: &Memory, s: u32, index: u8) -> Option<Hero> {
     let name = string(m, names + id * 32, 32)?;
     let member = Hero {
         species: id as u16,
-        ailments: half(m, p + 0x160)? & 0x320,
+        ailments: half(m, p + 0x160)? & VISIBLE_AILMENTS,
         unit: index + 1,
         smirk: half(m, p + 0x160)? & 0x10 != 0,
         name,
