@@ -51,14 +51,14 @@ impl Playback {
         self.playing = false;
         self.adjustment = 0.;
         self.drift = 0.;
-        self.ratio_ppm=0;
-        self.work=Duration::ZERO;
-        self.lead=Duration::ZERO;
-        self.navigating=0;
-        self.reserve=None;
-        self.started=None;
-        self.low=false;
-        self.consecutive=0;
+        self.ratio_ppm = 0;
+        self.work = Duration::ZERO;
+        self.lead = Duration::ZERO;
+        self.navigating = 0;
+        self.reserve = None;
+        self.started = None;
+        self.low = false;
+        self.consecutive = 0;
     }
     // Three callback periods cover a two-refresh present stall even if
     // the first callback is already due. Bound extra latency on devices
@@ -183,6 +183,7 @@ impl Scanout {
 #[derive(Default)]
 struct SampleBudget {
     forced: Option<bool>,
+    ramp: bool,
     first: Option<Duration>,
     warm: u8,
     hold: u8,
@@ -236,6 +237,23 @@ impl Cadence {
             phase: period / 2,
             ..Self::default()
         }
+    }
+
+    fn sample_phase(&mut self) -> Option<f32> {
+        let period = self.period?;
+        let normal = self.phase.as_secs_f32() / period.as_secs_f32();
+        if self.budget.ramp && self.pending == 0 {
+            // Midpoint pairs end on the unshifted endpoint. A correction
+            // pair starts one tick earlier. Spread that shift over twelve
+            // two-tick draws before the extra refresh becomes due.
+            let span = (STEP - period) * 24;
+            let remaining = period.saturating_sub(self.phase);
+            if remaining < span {
+                self.budget.midpoint = false;
+                return Some(1. - remaining.as_secs_f32() / span.as_secs_f32());
+            }
+        }
+        self.budget.phase(Some(normal), self.pending)
     }
 
     fn request(&mut self) -> bool {
@@ -369,6 +387,10 @@ impl Desktop {
             .as_deref()
             .and_then(|s| s.to_str())
         {
+            Some("ramp") => {
+                self.cadence.budget.ramp = true;
+                Some(true)
+            }
             Some("midpoint") => Some(true),
             Some("adaptive") => None,
             _ => Some(false),
@@ -377,13 +399,10 @@ impl Desktop {
     }
 
     pub fn request_sample(&mut self, gpu: &mut zakuro_gpu::Gpu) {
-        let phase = self
-            .cadence
-            .period
-            .map(|period| self.cadence.phase.as_secs_f32() / period.as_secs_f32());
-        let request = (phase.is_none() || self.cadence.pending == 0)
-            .then(|| phase.is_some() && self.cadence.request());
-        let phase = self.cadence.budget.phase(phase, self.cadence.pending);
+        let paced = self.cadence.period.is_some();
+        let request =
+            (!paced || self.cadence.pending == 0).then(|| paced && self.cadence.request());
+        let phase = self.cadence.sample_phase();
         gpu.display_phase(phase, request);
     }
 
@@ -639,6 +658,40 @@ mod clock_tests {
         assert!(extras > 10);
         assert_eq!(cadence.budget.phase(None, 0), None);
         assert!(!cadence.budget.midpoint);
+    }
+
+    #[test]
+    fn ramp_spreads_each_correction_across_twelve_pairs_without_moving_the_clock() {
+        for hz in [59.94, 60., 60.1] {
+            let mut c = Cadence::new(hz);
+            c.budget.ramp = true;
+            c.budget.forced = Some(true);
+            let mut base = Cadence::new(hz);
+            let mut previous = 0.;
+            let mut corrections = 0;
+            let mut simple = 0;
+            for tick in 0..12000 {
+                let due = c.request();
+                assert_eq!(due, base.request());
+                let shift = c.sample_phase();
+                if due {
+                    assert!(previous >= 0.958, "{hz} {tick} {previous}");
+                    assert!(shift.is_some());
+                    corrections += 1;
+                    if tick % 3 != 0 {
+                        assert_eq!(c.consume(), base.consume());
+                    }
+                    previous = 0.;
+                } else if c.pending == 0 {
+                    let value = shift.unwrap_or_default();
+                    assert!((value - previous).abs() <= 1. / 24. + 0.0001);
+                    previous = value;
+                    simple += usize::from(shift.is_none());
+                }
+                assert_eq!(c.advance(), base.advance());
+            }
+            assert!(corrections > 10 && simple > 9600);
+        }
     }
 
     #[test]

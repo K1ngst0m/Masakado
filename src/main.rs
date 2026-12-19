@@ -320,6 +320,11 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
                         let shown =
                             d.compose(&mut s, creator, &mut pictures, native, aspect, false)?;
                         if shown && d.sample_due() && s.gpu.next_sample() {
+                            // The additional presentation shares a guest tick with
+                            // the preceding frame. Capture it separately for motion QA.
+                            if dump && developer_env("DUMP_EXTRA").is_some() {
+                                d.capture = Some(capture.join(format!("extra-{frame}.ppm")));
+                            }
                             d.compose(&mut s, creator, &mut pictures, native, aspect, true)?;
                         }
                         shown
