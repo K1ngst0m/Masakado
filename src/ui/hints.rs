@@ -126,10 +126,12 @@ impl Ui {
         let range = 1280 * 4 * 8..1280 * 4 * 48;
         let base = (!self.hints.held).then(|| self.canvas.data()[range.clone()].to_vec());
         let mut right = 875;
+        let first = self.hits.len();
         for i in 0..self.secondary.len() {
             let Action(key, label) = self.secondary[i];
             right = self.keycap(right, 8, key, label, None, self.hints.held, 250);
         }
+        self.hint_hits.extend(self.hits.drain(first..));
         if let Some(base) = base {
             let a = u32::from(self.hints.alpha);
             for (p, b) in self.canvas.data_mut()[range].iter_mut().zip(base) {
@@ -155,7 +157,17 @@ mod tests {
         ] {
             ui.inspect(frame, &v, held, Pad::empty());
             ui.update(&v, frame, None);
-            assert_eq!(ui.hits.len(), if held { 2 } else { 0 });
+            assert_eq!(ui.hint_hits.len(), if held { 2 } else { 0 });
+            if held {
+                let key = (850. / 1280., 28. / 720.);
+                assert_eq!(ui.hit(key, true), Some(Intent::Key(Pad::R)));
+                assert_eq!(ui.hit(key, false), None);
+                ui.hits.push(([20, 10, 100, 40], Intent::Move(2)));
+                assert_eq!(
+                    ui.hit((40. / 1280., 30. / 720.), false),
+                    Some(Intent::Move(2))
+                );
+            }
             assert_eq!(ui.layer().data().iter().any(|p| *p != 0), visible);
         }
     }

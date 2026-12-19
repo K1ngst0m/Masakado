@@ -39,7 +39,7 @@ impl Ui {
 
     fn battle_card(&mut self, b: &Battle, i: usize, h: &Hero) {
         let x = 48 + i as i32 * 136;
-        let actor = b.actor == i && (matches!(b.mode, 1 | 8 | 10 | 12 | 18 | 19 | 34));
+        let actor = !b.auto && b.actor == i && (matches!(b.mode, 1 | 8 | 10 | 12 | 18 | 19 | 34));
         let target = b.target == Some(i);
         let lift = (self.actor_motion.lift(i) * 12.).round() as i32;
         let y = FLOOR - 100 - lift;
@@ -138,8 +138,10 @@ impl Ui {
             self.battle_card(b, *i, h);
         }
         if let Some(p) = &b.partner {
-            // Leave the original target nameplate below the party unobstructed.
-            let y = 680;
+            // A fixed slot between the target label (ends at 208/240) and
+            // live battle captions (start at 220/240), even at 16:10.
+            let h = self.viewport[1];
+            let y = (720 - h) / 2 + h * 210 / 240;
             self.rect([48, y, 264, 30], INK, 239);
             self.align([54, y, 106, 30], PAPER, 25., &p.name, 0.);
             self.text([160, y, 32, 30], GOLD, 21., "HP");
@@ -151,7 +153,9 @@ impl Ui {
             }
             self.align([258, y, 50, 30], PAPER, 24., &p.hp.to_string(), 1.);
         }
-        if matches!(b.mode, 18 | 19 | 34) {
+        if b.auto {
+            self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, 582);
+        } else if matches!(b.mode, 18 | 19 | 34) {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
             }

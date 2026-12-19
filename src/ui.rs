@@ -45,6 +45,7 @@ pub struct Ui {
     hints: hints::Hints,
     hints_changed: bool,
     secondary: Vec<Action>,
+    hint_hits: Vec<(Box2, Intent)>,
     hits: Vec<(Box2, Intent)>,
     previous: View,
     pub revision: u64,
@@ -75,6 +76,7 @@ impl Ui {
             hints: Default::default(),
             hints_changed: false,
             secondary: Vec::new(),
+            hint_hits: Vec::new(),
             hits: Vec::new(),
             previous: View::Hidden,
             revision: 1,
@@ -84,21 +86,20 @@ impl Ui {
     }
     pub fn hit(&self, (x, y): (f32, f32), inspecting: bool) -> Option<Intent> {
         let (x, y) = (x * 1280., y * 720.);
-        if !inspecting
-            && self.hints.held
-            && !self.secondary.is_empty()
-            && (8.0..48.0).contains(&y)
-            && x <= 875.
-        {
-            return None;
+        let hit = |hits: &[(Box2, Intent)]| {
+            hits.iter()
+                .rev()
+                .find(|([l, t, w, h], _)| {
+                    (*l as f32..(l + w) as f32).contains(&x)
+                        && (*t as f32..(t + h) as f32).contains(&y)
+                })
+                .map(|v| v.1)
+        };
+        if let Some(hint) = hit(&self.hint_hits) {
+            // The input poll can see release before the fade is painted.
+            return inspecting.then_some(hint);
         }
-        self.hits
-            .iter()
-            .rev()
-            .find(|([l, t, w, h], _)| {
-                (*l as f32..(l + w) as f32).contains(&x) && (*t as f32..(t + h) as f32).contains(&y)
-            })
-            .map(|v| v.1)
+        hit(&self.hits)
     }
     fn rect(&mut self, bounds: Box2, c: u32, a: u8) {
         fill::fill(&mut self.canvas, bounds, c, a);
@@ -221,7 +222,9 @@ impl Ui {
         self.animation[0] |= self.motion.advance(context, row, frame);
         self.animation[1] |= self.list_motion.advance(list, entry, frame);
         let actor = match view {
-            View::Battle(b) if matches!(b.mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) => b.actor,
+            View::Battle(b) if !b.auto && matches!(b.mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) => {
+                b.actor
+            }
             _ => usize::MAX,
         };
         self.animation[0] |= self.actor_motion.advance(1, actor, frame);
@@ -665,6 +668,7 @@ impl Ui {
         self.canvas.data_mut().fill(0);
         self.hits.clear();
         self.secondary.clear();
+        self.hint_hits.clear();
         match view {
             View::Files {
                 slots,

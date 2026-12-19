@@ -8,6 +8,7 @@ use zakuro_core::memory::Memory;
 pub struct Battle {
     pub members: Vec<(usize, Hero)>,
     pub partner: Option<Partner>,
+    pub auto: bool,
     pub actor: usize,
     pub mode: u32,
     pub row: usize,
@@ -161,8 +162,25 @@ fn turn_order(ranks: [u16; 4]) -> [Option<u16>; 4] {
     // Queue entries index party slots. Ignore transient duplicate ranks.
     ranks.map(|v| (v < 4 && ranks.iter().filter(|&&r| r == v).count() == 1).then_some(v))
 }
+// The active strip survives actor changes, attacks, and enemy turns. Other
+// modes can also expose Back but leave Auto or Effects bound alongside it.
+fn auto_battle(m: &Memory) -> bool {
+    let Some(r) = ptr(m, 0x43da2c) else {
+        return false;
+    };
+    matches!(byte(m, r + 0x10), Some(1 | 2))
+        && byte(m, r + 0x4c4) == Some(1)
+        && [0x510012, 0x510012, 0x510012, 0x510012, 0x20002, 0x510012]
+            .into_iter()
+            .enumerate()
+            .all(|(i, value)| m.plain_read32(r + 0x494 + 4 * i as u32) == Some(value))
+}
+
 impl Battle {
     pub fn tag(&self) -> (&'static str, usize) {
+        if self.auto {
+            return ("auto_battle", 0);
+        }
         match self.mode {
             1 => ("battle", self.row),
             8 => ("skills", self.selected),
@@ -196,6 +214,7 @@ impl Battle {
             |a| m.plain_read32(a),
         );
         let mut b = Self {
+            auto: auto_battle(m),
             enemies,
             order,
             members,
@@ -210,7 +229,7 @@ impl Battle {
             target: None,
             keys: Vec::new(),
         };
-        if actor >= 4 || !matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) {
+        if b.auto || actor >= 4 || !matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) {
             return Some(b);
         }
         let rail = q + actor * 0x64;
