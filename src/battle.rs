@@ -62,21 +62,8 @@ fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<String>, 
         2 if actor == 0 => labels.push("Shoot    0 MP".into()),
         _ => return None,
     }
-    let (base, n) = table(m, 4, 0, 104)?;
     for id in ids {
-        if id > 500 || id > n {
-            return None;
-        }
-        let at = base + (id - 1) * 104;
-        if half(m, at + 32)? as u32 != id {
-            return None;
-        }
-        let name_ptr = m.plain_read32(0x446548 + 4 * id)?;
-        if !(0x100000..0x430000).contains(&name_ptr) {
-            return None;
-        }
-        let name = string(m, name_ptr, 48)?;
-        let mut cost = byte(m, at + 34)? as u32;
+        let (name, mut cost) = skill(m, id)?;
         // Pending MP can still refer to the previous row during navigation.
         if target && row == labels.len() {
             let delta = m.plain_read32(q + 0x430 + 4 * actor)? as i32;
@@ -108,7 +95,7 @@ fn items(m: &Memory, q: u32) -> Option<(Vec<String>, usize)> {
             return None;
         }
         let name = string(m, base + (id - 1) * 128, 32)?;
-        let owned = byte(m, s + 0x9976 + id)?;
+        let owned = half(m, s + 0x9962 + 2 * id)?;
         rows.push(format!("{name}    ×{owned}"));
     }
     Some((rows, row as usize))
@@ -208,4 +195,20 @@ mod tests {
         assert_eq!(impact(68, 68, 8), 0);
         assert_eq!(impact(65535, 68, 8), 0);
     }
+}
+
+pub(crate) fn skill(m: &Memory, id: u32) -> Option<(String, u32)> {
+    let (base, n) = table(m, 4, 0, 104)?;
+    if id == 0 || id > 500 || id > n {
+        return None;
+    }
+    let at = base + (id - 1) * 104;
+    if half(m, at + 32)? as u32 != id {
+        return None;
+    }
+    let addr = m.plain_read32(0x446548 + 4 * id)?;
+    if !(0x100000..0x430000).contains(&addr) {
+        return None;
+    }
+    Some((string(m, addr, 48)?, byte(m, at + 34)? as u32))
 }

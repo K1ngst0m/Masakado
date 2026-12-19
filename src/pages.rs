@@ -230,7 +230,7 @@ pub(crate) fn party(m: &Memory) -> Option<Vec<(usize, Hero)>> {
             max_hp: half(m, p + 0x12a)?,
             mp: half(m, p + 0x148)?,
             max_mp: half(m, p + 0x12c)?,
-            level: half(m, p + 0x164)?,
+            level: byte(m, p + 0x164)? as u16,
         };
         if member.max_hp > 0 && member.hp <= member.max_hp && member.mp <= member.max_mp {
             members.push((i + 1, member))
@@ -306,5 +306,95 @@ pub fn apps(m: &Memory) -> Option<View> {
         help,
         sort,
         mode,
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lesson {
+    pub teacher: String,
+    pub pupil: String,
+    pub offered: Vec<String>,
+    pub staged: Vec<String>,
+    pub source: usize,
+    pub dest: usize,
+    pub phase: u32,
+    pub keys: Vec<crate::game::Action>,
+}
+fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<String>> {
+    if !(1..=8).contains(&count) {
+        return None;
+    }
+    (0..count)
+        .map(|i| {
+            let id = half(m, addr + 2 * i)?;
+            if matches!(id, 0 | 65535) {
+                return Some("—".to_string());
+            }
+            let (name, cost) = crate::battle::skill(m, id as u32)?;
+            Some(format!("{name}    {cost} MP"))
+        })
+        .collect()
+}
+pub fn lesson(m: &Memory) -> Option<View> {
+    let l = ptr(m, 0x44dc20)?;
+    let stage = m.plain_read32(l + 0x352c)?;
+    let phase = m.plain_read32(l + 0x3534)?;
+    if !matches!((stage, phase), (13, 4) | (17, 2 | 3)) {
+        return None;
+    }
+    let stock = byte(m, l + 0x3654)?;
+    if stock >= 24 {
+        return None;
+    }
+    let p = ptr(m, 0x43e2ac)? + 0x604 * stock as u32;
+    let id = half(m, p + 0x162)? as u32;
+    let (names, n) = table(m, 1, 1, 32)?;
+    if id == 0 || id >= n {
+        return None;
+    }
+    let teacher = string(m, names + id * 32, 32)?;
+    let pupil = Hero::read(m)?.name;
+    let (offered, staged, source, dest) = if stage == 13 {
+        let panel = ptr(m, 0x44e190)?;
+        if half(m, panel + 0x47e)? as u32 != id {
+            return None;
+        }
+        (
+            moves(m, panel + 0x482, m.plain_read32(panel + 0x4f0)?)?,
+            Vec::new(),
+            m.plain_read32(panel + 0x4f4)? as usize,
+            0,
+        )
+    } else {
+        // The left-hand slots are staged separately from both the proposed
+        // replacement and the permanent save record until the last prompt.
+        let w = l + 0xd04c;
+        (
+            moves(m, p + 0x150, m.plain_read32(w + 0x74)?)?,
+            moves(m, w + 0xc8, m.plain_read32(w + 0x10)?)?,
+            m.plain_read32(w + 0x84)? as usize,
+            m.plain_read32(w + 0x20)? as usize,
+        )
+    };
+    if source >= offered.len() || (!staged.is_empty() && dest >= staged.len()) {
+        return None;
+    }
+    let keys = match crate::game::actions(m) {
+        Some(View::ResultNext) => vec![crate::game::Action(
+            zakuro_core::services::hid::PadState::A,
+            "Next",
+        )],
+        Some(View::Actions(keys)) => keys,
+        _ => Vec::new(),
+    };
+    Some(View::Lesson(Lesson {
+        teacher,
+        pupil,
+        offered,
+        staged,
+        source,
+        dest,
+        phase,
+        keys,
     }))
 }

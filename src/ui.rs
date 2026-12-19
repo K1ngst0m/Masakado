@@ -138,7 +138,11 @@ impl Ui {
     fn party(&mut self, members: &[(usize, crate::pages::Hero)], y: i32, active: usize) {
         for (index, h) in members {
             let x = 40 + *index as i32 * 301;
-            self.rect([x, y, 295, 118], INK, 238);
+            self.rect(
+                [x, y, 295, 118],
+                if *index == active { 0x233e33 } else { INK },
+                238,
+            );
             self.rect(
                 [x, y, 295, 3],
                 if *index == active { LIME } else { GOLD },
@@ -372,8 +376,41 @@ impl Ui {
                     }
                 }
             }
+            View::Lesson(v) => {
+                for (x, name, skills, selected, enabled) in [
+                    (49, &v.pupil, &v.staged, v.dest, v.phase == 3),
+                    (762, &v.teacher, &v.offered, v.source, v.phase == 2),
+                ] {
+                    if skills.is_empty() {
+                        continue;
+                    }
+                    self.rect([x, 27, 469, 64 + 44 * skills.len() as i32], INK, 244);
+                    self.text([x + 6, 30, 457, 50], GOLD, 36., name);
+                    for (i, skill) in skills.iter().enumerate() {
+                        let area = [x + 8, 83 + 44 * i as i32, 453, 41];
+                        let active = i == selected && (enabled || v.phase == 4);
+                        self.row(area, skill, active, 30., enabled.then_some(Intent::Move(i)));
+                        if v.phase == 3 && x == 762 && i == selected {
+                            self.rect([x + 8, area[1], 8, 41], LIME, 255)
+                        }
+                    }
+                }
+                self.actions_at(&v.keys, 1231, 452);
+            }
             View::Battle(b) => {
                 let y = if b.commands.is_empty() { 398 } else { 505 };
+                if let Some(target) = b.target {
+                    let x = 40 + target as i32 * 301;
+                    self.rect([x - 3, y - 4, 301, 126], LIME, 255);
+                    self.rect([x - 3, y - 47, 301, 44], LIME, 255);
+                    self.text([x, y - 47, 295, 44], INK, 32., "Target");
+                    for (index, _) in &b.members {
+                        self.hits.push((
+                            [40 + *index as i32 * 301, y, 295, 118],
+                            Intent::Ally(*index),
+                        ))
+                    }
+                }
                 self.party(&b.members, y, b.target.unwrap_or(b.actor));
                 for (index, hit) in b.hits.iter().enumerate() {
                     if *hit == 0 {

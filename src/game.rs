@@ -21,6 +21,7 @@ pub enum View {
     },
     Battle(Battle),
     Apps(pages::Apps),
+    Lesson(pages::Lesson),
     Level(Level),
     ResultNext,
     Choice {
@@ -161,6 +162,7 @@ impl View {
         engage(m)
             .or_else(|| choices(m))
             .or_else(|| pages::files(m))
+            .or_else(|| pages::lesson(m))
             .or_else(|| pages::level(m))
             .or_else(|| pages::apps(m))
             .or_else(|| pages::camp(m))
@@ -178,6 +180,11 @@ impl View {
             }
             Self::Level(v) => ("level", v.row),
             Self::Battle(v) => v.tag(),
+            Self::Lesson(v) => match v.phase {
+                2 => ("whisper", v.source),
+                3 => ("replace", v.dest),
+                _ => ("learn", v.source),
+            },
             Self::Apps(v) => match v.sort {
                 Some(row) => ("app_sort", row),
                 None => (
@@ -224,6 +231,7 @@ pub(crate) fn actions(m: &Memory) -> Option<View> {
             [6, 0, 0x3b, 0] => Action(Pad::R, "Hide text"),
             [3, 0, 0x42, 0] => Action(Pad::X, "Fast-forward"),
             [1, 0, 0x25, 0] => Action(Pad::A, "Next"),
+            [4, 0, 0x29, 0] => Action(Pad::Y, "End"),
             [4, 0, 0x1e, 0] => Action(Pad::Y, "Menu"),
             [2, 0, 2, 0] => Action(Pad::B, "Back"),
             [2, 0, 0x25, 0] => Action(Pad::B, "Next"),

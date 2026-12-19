@@ -18,6 +18,7 @@ pub enum Intent {
     Files(usize),
     Camp(usize),
     Battle(usize),
+    Ally(usize),
     Move(usize),
     Engage,
     Key(Pad),
@@ -94,6 +95,19 @@ impl Controls {
             (View::Apps(v), Intent::Move(to)) if v.sort.is_some() && to < 4 => {
                 (v.sort.unwrap(), to)
             }
+            (View::Lesson(v), Intent::Move(to)) if v.phase == 2 && to < v.offered.len() => {
+                (v.source, to)
+            }
+            (View::Lesson(v), Intent::Move(to)) if v.phase == 3 && to < v.staged.len() => {
+                (v.dest, to)
+            }
+            (View::Battle(b), Intent::Ally(to))
+                if b.mode == 34
+                    && b.target.is_some()
+                    && b.members.iter().any(|(i, _)| *i == to) =>
+            {
+                (b.target.unwrap(), to)
+            }
             (View::Camp { row, .. }, Intent::Camp(to)) => (*row, to),
             (View::Battle(b), Intent::Battle(to)) if b.mode == 1 && to < b.commands.len() => {
                 (b.row, to)
@@ -137,7 +151,7 @@ impl Controls {
                         Pad::UP
                     }
                 }
-                Intent::Camp(_) | Intent::Battle(_) | Intent::Name(_) => {
+                Intent::Camp(_) | Intent::Ally(_) | Intent::Battle(_) | Intent::Name(_) => {
                     if from < to {
                         Pad::RIGHT
                     } else {
