@@ -328,6 +328,9 @@ impl Controls {
                 }
                 (*row, to)
             }
+            (View::Allot(_, Some((rows, row))), Intent::Choice(to)) if to < rows.len() => {
+                (*row, to)
+            }
             (View::Choice { row, .. }, Intent::Choice(to)) => (*row, to),
             (
                 View::Title {

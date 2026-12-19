@@ -29,6 +29,7 @@ pub enum View {
     Lesson(pages::Lesson),
     SkillChange(crate::change::SkillChange),
     Level(Level),
+    Allot(Level, Option<(Vec<String>, usize)>),
     AppAward(u32, Vec<Action>),
     ResultNext,
     Choice {
@@ -360,8 +361,8 @@ impl View {
             .or_else(|| pages::lesson(m))
             .or_else(|| crate::status::Status::dismiss(m).map(Self::Status))
             .or_else(|| pages::files(m))
-            .or_else(|| choices(m))
             .or_else(|| pages::level(m))
+            .or_else(|| choices(m))
             .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
             .or_else(|| crate::status::Status::read(m).map(Self::Status))
             .or_else(|| crate::play_log::PlayLog::read(m))
@@ -420,6 +421,8 @@ impl View {
                 ),
             },
             Self::Level(v) => ("level", v.row),
+            Self::Allot(_, Some((_, row))) => ("allot_confirm", *row),
+            Self::Allot(_, None) => ("allot_message", 0),
             Self::AppAward(points, _) => ("app_award", *points as usize),
             Self::Battle(v) => v.tag(),
             Self::SkillChange(v) => v.tag(),

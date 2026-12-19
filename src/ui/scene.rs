@@ -34,6 +34,11 @@ impl Ui {
         let end = (720 - h) / 2 + (115 * h + 120) / 240;
         [0, y, self.growth_width(), end - y]
     }
+    pub(super) fn review_band(&self) -> Box2 {
+        let h = self.viewport[1];
+        let y = |line: i32| (720 - h) / 2 + (line * h + 120) / 240;
+        [0, y(115), self.growth_width(), y(177) - y(115)]
+    }
     pub(super) fn growth_width(&self) -> i32 {
         1280 - (184 * self.viewport[1] + 120) / 240
     }
@@ -53,6 +58,13 @@ impl Ui {
                 add([0, 0, 216, 34], [0, top, w, y - top]);
                 add([0, 115, 216, 125], [0, y + dh, w, top + h - y - dh]);
                 add([0, 34, 190, 81], [0, y, 254, 108]);
+            }
+            View::Allot(..) => {
+                // The native question overlaps Luck. Retain the full portrait
+                // and caption, with the five final stats above the text.
+                let w = self.growth_width();
+                add([216, 0, 184, 240], [w, top, 1280 - w, h]);
+                add([0, 0, 216, 240], [0, top, w, h]);
             }
             View::Level(_) => {
                 // The level sheet extends 25 pixels beyond the usual stat

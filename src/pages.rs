@@ -222,12 +222,11 @@ pub fn level(m: &Memory) -> Option<View> {
     }
     let p = ptr(m, 0x43e2ac)?;
     let phase = m.plain_read32(r + 0x3534)?;
-    // The tutorial and the final question are normal message windows.
-    // Directional input edits a stat only while the editor owns the strip.
-    if phase != 3 {
-        return (matches!(phase, 2 | 4))
-            .then(|| crate::game::read_actions(m, true))
-            .flatten();
+    if phase == 2 {
+        return crate::game::choices(m).or_else(|| crate::game::read_actions(m, true));
+    }
+    if !matches!(phase, 3 | 4) {
+        return None;
     }
     let root = ptr(m, 0x43da2c)?;
     let help = [0x4d0, 0x510].map(|off| string(m, root + off, 64).unwrap_or_default());
@@ -246,7 +245,7 @@ pub fn level(m: &Memory) -> Option<View> {
         old[i] = half(m, record + 0x16 + 2 * i as u32)?;
         new[i] = half(m, p + 0xa2 + 2 * i as u32)?;
     }
-    Some(View::Level(Level {
+    let stats = Level {
         keys,
         help,
         row,
@@ -254,7 +253,18 @@ pub fn level(m: &Memory) -> Option<View> {
         total,
         old,
         new,
-    }))
+    };
+    if phase == 4 {
+        // The same question waits for Next before the answer cursor is live.
+        let answers = match crate::game::choices(m) {
+            Some(View::Choice { rows, row, .. }) if rows.len() == 2 => Some((rows, row)),
+            Some(other) => return Some(other),
+            None => None,
+        };
+        Some(View::Allot(stats, answers))
+    } else {
+        Some(View::Level(stats))
+    }
 }
 pub(crate) fn byte(m: &Memory, a: u32) -> Option<u8> {
     Some(m.plain_read32(a & !3)?.to_le_bytes()[(a & 3) as usize])

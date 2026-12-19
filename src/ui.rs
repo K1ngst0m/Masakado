@@ -61,6 +61,7 @@ pub struct Ui {
     feedback: crate::battle::FeedbackQueue,
     conditions: roster::Conditions,
     award: growth::Award,
+    allot_age: u8,
     card_pixels: Pixmap,
     number: Pixmap,
     animation: [bool; 2],
@@ -99,6 +100,7 @@ impl Ui {
             feedback: Default::default(),
             conditions: Default::default(),
             award: Default::default(),
+            allot_age: 0,
             card_pixels: Pixmap::new(77, 128).unwrap(),
             number: Pixmap::new(96, 44).unwrap(),
             animation: [false; 2],
@@ -255,6 +257,7 @@ impl Ui {
                 _ => (603, v.row),
             },
             View::Level(v) => (606, v.row),
+            View::Allot(_, Some((_, row))) => (607, *row),
             View::Lesson(v) => (800 + v.stage as u64 * 128 + v.phase as u64, view.tag().1),
             View::Skills(v) => (602, v.row),
             View::FilePrompt(v) => (602, v.answers.as_ref().map_or(usize::MAX, |(_, i)| *i)),
@@ -311,6 +314,14 @@ impl Ui {
         self.feedback.sample(view, m, frame);
         self.hints_changed |= self.conditions.sample(view, m, frame);
         self.hints_changed |= self.award.sample(view, frame);
+        // At the start of phase 4 the guest still displays all five rows.
+        // Wait for the caption to cover Luck before showing the compact table.
+        self.allot_age = match view {
+            View::Allot(_, Some(_)) => u8::MAX,
+            View::Allot(_, None) => self.allot_age.saturating_add(1),
+            _ => 0,
+        };
+        self.hints_changed |= self.allot_age == 18;
         self.terrain.prepare(title, m);
         let members = match view {
             View::Status(v) => {
@@ -624,6 +635,8 @@ impl Ui {
             View::Battle(b) => self.battle(b),
             View::ResultNext => self.actions_at(&[Action(Pad::A, "Next")], 795, 14),
             View::Level(v) => self.level(v),
+            View::Allot(v, None) if self.allot_age < 18 => self.actions(&v.keys),
+            View::Allot(v, answers) => self.review(v, answers.as_ref()),
             View::AppAward(_, keys) => self.app_award(keys),
             View::Hidden => (),
             View::Field(c, a) => self.chart(c, a),

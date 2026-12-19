@@ -61,6 +61,79 @@ impl Ui {
         self.actions(keys);
     }
 
+    pub(super) fn review(
+        &mut self,
+        v: &crate::pages::Level,
+        answers: Option<&(Vec<String>, usize)>,
+    ) {
+        let band @ [_, y, w, h] = self.review_band();
+        let side = w - 256;
+        self.rect(band, 0, 255);
+        for (i, label) in ["St", "Dx", "Ma", "Ag", "Lu"].into_iter().enumerate() {
+            let top = y + i as i32 * h / 5;
+            let bottom = y + (i as i32 + 1) * h / 5;
+            let cy = (top + bottom) / 2;
+            let changed = v.new[i] != v.old[i];
+            let color = if changed { 0xb2ff40 } else { 0x222222 };
+            if !changed {
+                self.rect([0, top, side, bottom - top - 2], 0xffffff, 233);
+            }
+            self.result_label(
+                if changed { 170 } else { 158 } + i as u16,
+                [14, cy - 14, 28, 28],
+                label,
+                color,
+            );
+            self.iv_number([62, cy - 12, 72, 24], color, &v.old[i].to_string(), 1.);
+            self.result_label(
+                if changed { 163 } else { 164 },
+                [151, cy - 8, 14, 16],
+                ">",
+                color,
+            );
+            self.iv_number([186, cy - 12, 72, 24], color, &v.new[i].to_string(), 1.);
+            if changed {
+                self.iv_name(
+                    [side - 117, cy - 11, 88, 22],
+                    color,
+                    &format!("+{}", v.new[i].saturating_sub(v.old[i])),
+                    1.,
+                );
+            }
+        }
+        self.rect([side + 2, y, 254, 42], 0xffa400, 255);
+        self.result_label(133, [side + 7, y + 10, 137, 22], "Remaining", 0);
+        self.iv_number(
+            [side + 150, y + 9, 94, 24],
+            0,
+            &format!("{} / {}", v.left, v.total),
+            0.5,
+        );
+        if let Some((rows, row)) = answers {
+            let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
+            self.answer_rows(&labels, *row, [side + 20, y + 53, 228, (h - 65) / 2], false);
+        } else {
+            for (j, label) in ["HP", "MP"].into_iter().enumerate() {
+                let base = y + 42 + (2 * j as i32 + 1) * (h - 42) / 4;
+                self.rect([side + 2, base - 20, 72, 40], 0x8cdd19, 255);
+                self.result_label(143 + j as u16, [side + 10, base - 14, 52, 28], label, 0);
+                self.iv_number(
+                    [side + 80, base - 12, 68, 24],
+                    0xffffff,
+                    &v.old[5 + j].to_string(),
+                    1.,
+                );
+                self.result_label(163, [side + 154, base - 8, 14, 16], ">", LIME);
+                self.iv_number(
+                    [side + 171, base - 12, 76, 24],
+                    LIME,
+                    &v.new[5 + j].to_string(),
+                    1.,
+                );
+            }
+        }
+        self.actions(&v.keys);
+    }
     pub(super) fn level(&mut self, v: &crate::pages::Level) {
         let width = self.growth_width();
         let center = width / 2;
@@ -331,6 +404,37 @@ mod tests {
     use super::*;
     use crate::controls::Controls;
     use zakuro_core::services::hid::InputState;
+    #[test]
+    fn allocation_only_accepts_live_answers_and_keeps_them_left_of_flynn() {
+        let stats = crate::pages::Level {
+            help: Default::default(),
+            keys: vec![],
+            row: 4,
+            left: 0,
+            total: 5,
+            old: [14; 7],
+            new: [14, 14, 14, 14, 19, 152, 86],
+        };
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let [_, y, w, h] = ui.review_band();
+            let x = (w - 100) as f32 / 1280.;
+            let first = (x, (y + 80) as f32 / 720.);
+            let second = (x, (y + h - 38) as f32 / 720.);
+            ui.allot_age = 40;
+            ui.update(&View::Allot(stats.clone(), None), 1, None);
+            assert_eq!(ui.hit(first, false), None);
+            assert_eq!(ui.hit(second, false), None);
+            let view = View::Allot(stats.clone(), Some((vec!["Yes".into(), "No".into()], 0)));
+            ui.update(&view, 2, None);
+            assert_eq!(ui.hit(first, false), Some(Intent::Choice(0)));
+            assert_eq!(ui.hit(second, false), Some(Intent::Choice(1)));
+            assert_eq!(ui.hit((0.9, 0.17), false), None);
+            let mut input = InputState::default();
+            Controls::default().apply(&view, &mut input, ui.hit(second, false));
+            assert_eq!(input.buttons, Pad::DOWN);
+        }
+    }
     #[test]
     fn stat_arrow_moves_before_edit_and_never_confirms() {
         let mut ui = Ui::new(None, 1.6).unwrap();
