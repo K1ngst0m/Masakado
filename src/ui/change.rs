@@ -33,6 +33,26 @@ impl Ui {
                 self.hits.push((b, Intent::Move(i)));
             }
         }
+        if !v.future.is_empty() {
+            // Keep the unanswered moves outside the Yes/No and skill click regions.
+            let y = bottom - step - 36 - 42;
+            self.silver_paper([898, y, 362, 42]);
+            let offset = if v.future.len() <= 4 {
+                self.iv_name([905, y + 10, 160, 22], 0, "Learnable Skills", 0.);
+                168
+            } else {
+                0
+            };
+            let width = ((362 - offset) / v.future.len() as i32).min(56);
+            for (i, icon) in v.future.iter().enumerate() {
+                let x = 901 + offset + i as i32 * width;
+                if let Some(icon) = icon {
+                    self.art
+                        .sprite(&mut self.canvas, "icon", 1, *icon, [x, y + 9, 24, 24], 1.);
+                }
+                self.iv_name([x + 24, y + 10, 16, 22], 0, "?", 0.5);
+            }
+        }
         if let Some(proposed) = &v.new {
             let b = [898, bottom - step, 362, step];
             self.mido_header(
@@ -120,6 +140,7 @@ mod tests {
         };
         let mut v = SkillChange {
             learning: false,
+            future: Vec::new(),
             old: vec![entry.clone(); 8],
             new: Some(entry),
             source: Some(2),
@@ -141,11 +162,13 @@ mod tests {
         ctl.apply(&view, &mut i, intent);
         assert_eq!(i.buttons, Pad::A);
         v.learning = true;
+        v.future = vec![Some(2), Some(10)];
         v.source = None;
         v.inspect = true;
         v.focus = 0;
         let browse = View::SkillChange(v.clone());
         ui.update(&browse, 2, None);
+        assert!(ui.hit(point(1090., 320.), false).is_none());
         let mut i = InputState::default();
         ctl.apply(&browse, &mut i, ui.hit(point(1080., 409.), false));
         assert_eq!(i.buttons, Pad::DOWN);

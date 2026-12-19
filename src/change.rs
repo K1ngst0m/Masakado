@@ -10,6 +10,8 @@ use zakuro_core::{memory::Memory, services::hid::PadState as Pad};
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkillChange {
     pub learning: bool,
+    /// Evolution discloses the affinities of subsequent offers, never their names.
+    pub future: Vec<Option<u16>>,
     pub old: Vec<Entry>,
     pub new: Option<Entry>,
     pub source: Option<usize>,
@@ -43,11 +45,15 @@ fn discard_cursor(
     row: usize,
     phase: u32,
     state: u32,
+    evolution: bool,
 ) -> Option<(usize, bool, bool)> {
     if !(1..=8).contains(&n) || row > n {
         return None;
     }
     match (phase, state) {
+        (0..=2, 3) if evolution && count == n && row < n => Some((row, false, false)),
+        // A new evolution skill is revealed before it becomes selectable.
+        (6, 6) if evolution && count == n => Some((row, true, false)),
         (6, 6 | 7) | (7 | 8, 7) | (3, 7 | 9) if count == n + 1 => {
             Some((row, true, phase == 6 && state == 6))
         }
@@ -66,11 +72,13 @@ impl SkillChange {
         let phase = m.plain_read32(l + 0x3534)?;
         let h = ptr(m, 0x44e190)?;
         let state = m.plain_read32(h + 0x400)?;
-        if byte(m, h + 0x3fc)? != 1 {
-            return None;
-        }
-        if stage == 14 {
-            return Self::discard(m, h, state, phase);
+        match (stage, byte(m, h + 0x3fc)?) {
+            // An evolved demon presents a queue of skills without opening
+            // the ordinary Skills tab. The proposed move is the queue head.
+            (14, 0) => return Self::discard(m, h, state, phase, true),
+            (14, 1) => return Self::discard(m, h, state, phase, false),
+            (15, 1) => {}
+            _ => return None,
         }
         if !matches!((state, phase), (11, _) | (14, 6 | 12) | (15, 12)) {
             return None;
@@ -138,6 +146,7 @@ impl SkillChange {
         };
         Some(View::SkillChange(Self {
             learning: false,
+            future: Vec::new(),
             old,
             new,
             source,
@@ -148,10 +157,7 @@ impl SkillChange {
             keys,
         }))
     }
-    fn discard(m: &Memory, h: u32, state: u32, phase: u32) -> Option<View> {
-        if !matches!(phase, 3 | 4 | 6..=8) {
-            return None;
-        }
+    fn discard(m: &Memory, h: u32, state: u32, phase: u32, evolution: bool) -> Option<View> {
         let mut n = 0;
         while n < 8 && matches!(half(m, h + 0x482 + 2 * n)?, 1..=500) {
             n += 1;
@@ -165,13 +171,28 @@ impl SkillChange {
             0x4f4
         };
         let row = m.plain_read32(h + selected)? as usize;
-        let (focus, pending, inspect) = discard_cursor(n as usize, count, row, phase, state)?;
+        let (focus, pending, inspect) =
+            discard_cursor(n as usize, count, row, phase, state, evolution)?;
         let old = moves(m, h + 0x482, n)?;
         let new = if pending {
-            Some(moves(m, h + 0x4b2, 1)?.pop()?)
+            let addr = h + if evolution { 0x4a2 } else { 0x4b2 };
+            Some(moves(m, addr, 1)?.pop().filter(|e| e.id.is_some())?)
         } else {
             None
         };
+        let mut future = Vec::new();
+        if evolution {
+            for i in 0..8 {
+                let id = u32::from(half(m, h + 0x4a2 + 2 * i)?);
+                if !(1..=500).contains(&id) {
+                    break;
+                }
+                if (pending && i == 0) || old.iter().any(|e| e.id == Some(id)) {
+                    continue;
+                }
+                future.push(crate::battle::skill_icon(m, id));
+            }
+        }
         let help = [description(m, old.get(focus)), description(m, new.as_ref())];
         let answers = match phase {
             8 => match choices(m) {
@@ -183,7 +204,7 @@ impl SkillChange {
         // After acceptance the game reinstates the old End strip while
         // animating the replacement. Only the next lesson can use input.
         let keys = match read_actions(m, true) {
-            Some(View::Actions(k)) if inspect || answers.is_some() => k,
+            Some(View::Actions(k)) if inspect || answers.is_some() || phase <= 2 => k,
             Some(View::Actions(k)) if phase == 8 => {
                 let mut hints: Vec<_> = k.into_iter().filter(|a| a.0 == Pad::R).collect();
                 if ptr(m, 0x43e190)
@@ -198,6 +219,7 @@ impl SkillChange {
         };
         Some(View::SkillChange(Self {
             learning: true,
+            future,
             old,
             new,
             source: None,
@@ -236,16 +258,45 @@ impl SkillChange {
 mod tests {
     use super::{discard_cursor, selection};
     #[test]
+    fn evolution_reveals_each_offer_before_enabling_its_row() {
+        assert_eq!(discard_cursor(6, 6, 0, 0, 3, true), Some((0, false, false)));
+        assert_eq!(discard_cursor(6, 6, 0, 6, 6, true), Some((0, true, false)));
+        assert_eq!(discard_cursor(6, 7, 0, 6, 6, true), Some((0, true, true)));
+        // End discards the offer even with the first retained skill highlighted.
+        assert_eq!(discard_cursor(6, 7, 6, 8, 7, true), Some((6, true, false)));
+        assert_eq!(discard_cursor(6, 6, 6, 6, 6, true), Some((6, true, false)));
+        assert_eq!(discard_cursor(6, 7, 5, 6, 6, true), Some((5, true, true)));
+        assert_eq!(discard_cursor(6, 6, 5, 3, 9, true), Some((5, false, false)));
+    }
+    #[test]
     fn full_slots_wait_for_reveal_and_release_before_whisper() {
         for n in 4..=8 {
-            assert_eq!(discard_cursor(n, n, 0, 6, 6), None);
-            assert_eq!(discard_cursor(n, n + 1, n, 6, 6), Some((n, true, true)));
-            assert_eq!(discard_cursor(n, n + 1, n, 6, 7), Some((n, true, false)));
-            assert_eq!(discard_cursor(n, n + 1, 2, 8, 7), Some((2, true, false)));
-            assert_eq!(discard_cursor(n, n + 1, 2, 3, 9), Some((2, true, false)));
-            assert_eq!(discard_cursor(n, n, 2, 3, 9), Some((2, false, false)));
-            assert_eq!(discard_cursor(n, n, n, 3, 10), Some((n, false, false)));
-            assert_eq!(discard_cursor(n, n + 1, n + 1, 6, 6), None);
+            assert_eq!(discard_cursor(n, n, 0, 6, 6, false), None);
+            assert_eq!(
+                discard_cursor(n, n + 1, n, 6, 6, false),
+                Some((n, true, true))
+            );
+            assert_eq!(
+                discard_cursor(n, n + 1, n, 6, 7, false),
+                Some((n, true, false))
+            );
+            assert_eq!(
+                discard_cursor(n, n + 1, 2, 8, 7, false),
+                Some((2, true, false))
+            );
+            assert_eq!(
+                discard_cursor(n, n + 1, 2, 3, 9, false),
+                Some((2, true, false))
+            );
+            assert_eq!(
+                discard_cursor(n, n, 2, 3, 9, false),
+                Some((2, false, false))
+            );
+            assert_eq!(
+                discard_cursor(n, n, n, 3, 10, false),
+                Some((n, false, false))
+            );
+            assert_eq!(discard_cursor(n, n + 1, n + 1, 6, 6, false), None);
         }
     }
     #[test]
