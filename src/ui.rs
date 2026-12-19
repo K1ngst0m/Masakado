@@ -1,3 +1,4 @@
+mod apps;
 mod book;
 mod camp;
 mod change;
@@ -190,6 +191,11 @@ impl Ui {
             self.target_since = None;
         }
         let (context, row) = match view {
+            View::Apps(v) => match (&v.confirm, v.sort) {
+                (Some((_, row)), _) => (605, *row),
+                (_, Some(row)) => (604, row),
+                _ => (603, v.row),
+            },
             View::Skills(v) => (602, v.row),
             View::Files { row, .. } => (601, *row),
             View::Title {
@@ -702,91 +708,7 @@ impl Ui {
             View::Book(v) => self.book(v),
             View::Mido(v) => self.mido(v),
             View::Skills(v) => self.skills(v),
-            View::Apps(v) => {
-                let locked = v.mode == 4;
-                let active = v.mode == 3;
-                let left = if v.sort.is_some() { 65 } else { 292 };
-                let n = if locked { 1 } else { v.rows.len() };
-                self.rect([left, 38, 696, 72 + n as i32 * 45], INK, 245);
-                self.text([left + 9, 42, 311, 54], GOLD, 37., "Burroughs App");
-                self.text(
-                    [left + 318, 42, 171, 54],
-                    PAPER,
-                    27.,
-                    &format!("{} / {}", v.start + v.row as u32 + 1, v.count),
-                );
-                self.text(
-                    [left + 480, 42, 199, 54],
-                    LIME,
-                    33.,
-                    &format!("{} AP", v.points),
-                );
-                for (i, (name, detail)) in v.rows.iter().enumerate() {
-                    if locked && i != v.row {
-                        continue;
-                    }
-                    let y = 100 + if locked { 0 } else { i as i32 * 45 };
-                    let on = active && i == v.row;
-                    let area = [left + 10, y, 676, 42];
-                    self.rect(area, if on { LIME } else { 0x18252c }, 255);
-                    self.text(
-                        [left + 14, y, 465, 42],
-                        if on { INK } else { PAPER },
-                        31.,
-                        name,
-                    );
-                    self.text(
-                        [left + 497, y, 180, 42],
-                        if on {
-                            INK
-                        } else if detail == "Bought" {
-                            LIME
-                        } else {
-                            GOLD
-                        },
-                        28.,
-                        detail,
-                    );
-                    if active {
-                        self.hits.push((area, Intent::Move(i)))
-                    }
-                }
-                if let Some(selected) = v.sort {
-                    self.rect([792, 80, 424, 284], INK, 246);
-                    self.text([800, 82, 408, 57], GOLD, 33., "Sort");
-                    for (i, label) in ["Type", "Obtained Points", "Obtained", "Alphabetic"]
-                        .iter()
-                        .enumerate()
-                    {
-                        self.row(
-                            [802, 143 + 54 * i as i32, 404, 50],
-                            label,
-                            i == selected,
-                            30.,
-                            Some(Intent::Move(i)),
-                        );
-                    }
-                }
-                if !locked {
-                    self.rect([113, 570, 1054, 77], INK, 241);
-                    for (i, line) in v.help.iter().enumerate() {
-                        self.text([124, 571 + 36 * i as i32, 1032, 36], PAPER, 30., line);
-                    }
-                    if active {
-                        self.actions_at(
-                            &[
-                                Action(Pad::X, "Sort"),
-                                Action(Pad::B, "Back"),
-                                Action(Pad::A, "Buy"),
-                            ],
-                            1167,
-                            656,
-                        )
-                    } else if v.sort.is_some() {
-                        self.actions_at(&[Action(Pad::B, "Back"), Action(Pad::A, "OK")], 1167, 656)
-                    }
-                }
-            }
+            View::Apps(v) => self.apps(v),
             View::SkillChange(v) => self.change_skill(v),
             View::Lesson(v) => {
                 for (x, name, skills, selected, enabled) in [

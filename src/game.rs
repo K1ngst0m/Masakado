@@ -228,11 +228,11 @@ impl View {
             .or_else(|| crate::shop::Shop::read(m).map(Self::Shop))
             .or_else(|| crate::book::Book::read(m).map(Self::Book))
             .or_else(|| crate::change::SkillChange::read(m))
+            .or_else(|| pages::apps(m))
             .or_else(|| choices(m))
             .or_else(|| pages::files(m))
             .or_else(|| pages::lesson(m))
             .or_else(|| pages::level(m))
-            .or_else(|| pages::apps(m))
             .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
             .or_else(|| crate::status::Status::read(m).map(Self::Status))
             .or_else(|| crate::camp::Camp::read(m))
@@ -290,10 +290,18 @@ impl View {
                 3 => ("replace", v.dest),
                 _ => ("learn", v.source),
             },
+            Self::Apps(pages::Apps {
+                confirm: Some((_, row)),
+                ..
+            }) => ("app_confirm", *row),
             Self::Apps(v) => match v.sort {
                 Some(row) => ("app_sort", row),
                 None => (
-                    if v.mode == 3 { "apps" } else { "app_wait" },
+                    match v.mode {
+                        3 => "apps",
+                        5 => "app_purchase",
+                        _ => "app_wait",
+                    },
                     v.start as usize + v.row,
                 ),
             },

@@ -33,6 +33,9 @@ impl Ui {
         );
         let mut dialogue_edge = None;
         match &self.previous {
+            View::Apps(v) if matches!(v.mode, 4 | 7) => {
+                add([0, 163, 400, 77], [0, 474, 1280, 246]);
+            }
             View::Files { .. } => {
                 // Retain the complete preview above two selectable files.
                 // Extend only the outermost background column in the margins.

@@ -38,7 +38,7 @@ impl Ui {
     pub fn layer(&self) -> &Pixmap {
         if matches!(
             self.previous,
-            View::Camp(_) | View::Inventory(_) | View::Challenges(_)
+            View::Camp(_) | View::Inventory(_) | View::Challenges(_) | View::Apps(_)
         ) {
             if let Some(bg) = &self.panel.full {
                 return bg;
@@ -66,7 +66,7 @@ impl Ui {
         let (w, h) = (full.width(), full.height());
         let (x, y) = ((w - 1280) / 2, (h - 720) / 2);
         let full = match view {
-            View::Camp(_) | View::Inventory(_) | View::Challenges(_) => full,
+            View::Camp(_) | View::Inventory(_) | View::Challenges(_) | View::Apps(_) => full,
             // Hide the original white prompt beneath the keyboard, including
             // the margin outside the common 16:9 control area.
             View::Name { phase: 2, .. } => self.panel.keyboard.get_or_insert_with(|| {
@@ -324,6 +324,9 @@ impl Ui {
         }
     }
     pub(super) fn heading(&mut self, parent: &str, macca: u32) {
+        self.balance(parent, "Macca", macca);
+    }
+    pub(super) fn balance(&mut self, parent: &str, label: &str, value: u32) {
         self.canvas
             .data_mut()
             .copy_from_slice(self.panel.backdrop.data());
@@ -335,8 +338,8 @@ impl Ui {
         }
         self.rect([878, 7, 360, 42], 0xaabfc1, 213);
         self.rect([880, 9, 117, 38], 0x020507, 255);
-        self.text([880, 8, 117, 40], GOLD, 29., "Macca");
-        self.align([997, 7, 228, 42], 0x05090b, 36., &macca.to_string(), 1.);
+        self.text([880, 8, 117, 40], GOLD, 29., label);
+        self.align([997, 7, 228, 42], 0x05090b, 36., &value.to_string(), 1.);
     }
     pub(super) fn camp_help(&mut self, help: &str, keys: &[Action]) {
         self.rect([0, 594, 1280, 126], 0x020507, 163);

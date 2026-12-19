@@ -224,7 +224,8 @@ pub(crate) fn party(m: &Memory) -> Option<Vec<(usize, Hero)>> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Apps {
     pub points: u32,
-    pub rows: Vec<(String, String)>,
+    pub rows: Vec<App>,
+    pub confirm: Option<(Vec<String>, usize)>,
     pub row: usize,
     pub start: u32,
     pub count: u32,
@@ -232,10 +233,17 @@ pub struct Apps {
     pub sort: Option<usize>,
     pub mode: u32,
 }
+#[derive(Debug, Clone, PartialEq)]
+pub struct App {
+    pub name: String,
+    pub icon: u16,
+    pub cost: u16,
+    pub owned: bool,
+}
 pub fn apps(m: &Memory) -> Option<View> {
     let u = ptr(m, 0x43dc88)?;
     let mode = m.plain_read32(u + 8)?;
-    if !matches!(mode, 3 | 4 | 6 | 7) {
+    if !matches!(mode, 3..=7) {
         return None;
     }
     let root = ptr(m, 0x43da2c)?;
@@ -269,17 +277,26 @@ pub fn apps(m: &Memory) -> Option<View> {
         let cost = half(m, record + 38)?;
         let name = string(m, record, 32)?;
         let owned = byte(m, state + 0x981e + id / 8)? & (1 << (id % 8)) != 0;
-        rows.push((
+        rows.push(App {
             name,
-            if owned {
-                "Bought".into()
-            } else {
-                format!("{cost} AP")
-            },
-        ));
+            owned,
+            cost,
+            icon: 41 + u16::from(byte(m, record + 0x23)?),
+        });
     }
+    // The confirmation text can wait for Next even with both answers
+    // preloaded. Only an active guest cursor owns the dialog.
+    let confirm = if mode == 4 {
+        match crate::game::choices(m) {
+            Some(View::Choice { rows, row, .. }) => Some((rows, row)),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let help = [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?];
     Some(View::Apps(Apps {
+        confirm,
         points,
         rows,
         row: row as usize,

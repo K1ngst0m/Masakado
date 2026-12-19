@@ -95,7 +95,21 @@ impl Controls {
         self.attempts += 1;
         let (from, to) = match (view, intent) {
             (View::Files { row, .. }, Intent::Files(to)) => (*row, to),
-            (View::Apps(v), Intent::Move(to)) if v.mode == 3 && to < v.rows.len() => (v.row, to),
+            (View::Apps(v), Intent::Move(to))
+                if v.mode == 3
+                    && (v.start as usize..v.start as usize + v.rows.len()).contains(&to) =>
+            {
+                (v.start as usize + v.row, to)
+            }
+            (View::Apps(v), Intent::Move(to)) if v.mode == 4 => {
+                let Some((rows, row)) = &v.confirm else {
+                    return;
+                };
+                if to >= rows.len() {
+                    return;
+                }
+                (*row, to)
+            }
             (View::Apps(v), Intent::Move(to)) if v.sort.is_some() && to < 4 => {
                 (v.sort.unwrap(), to)
             }
