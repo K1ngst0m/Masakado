@@ -28,6 +28,7 @@ pub enum View {
     Level(Level),
     ResultNext,
     Choice {
+        battle: bool,
         held: Option<(String, u32)>,
         help: [String; 2],
         keys: Vec<Action>,
@@ -176,6 +177,15 @@ impl View {
         if let (Self::Mido(previous), Self::Mido(incoming)) = (&*self, &mut next) {
             incoming.advance_reveal(previous);
         }
+        // After the final spoken line a disabled skill strip can briefly
+        // return before results. Wait for a live turn before restoring HUD.
+        if matches!(self, Self::Actions(_) | Self::Choice { .. })
+            && matches!(&next, Self::Battle(b) if matches!(b.mode,29|39) && !b.auto)
+            && ptr(m, 0x43da2c).and_then(|p| pages::byte(m, p + 0x10)) == Some(1)
+        {
+            *self = Self::Actions(Vec::new());
+            return;
+        }
         // The outgoing menu stops owning input before H publishes its tab.
         // Keep its artwork in place, with neither keys nor selectable rows.
         if matches!(&next, Self::Hidden | Self::Actions(_))
@@ -236,7 +246,7 @@ impl View {
             .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
             .or_else(|| crate::status::Status::read(m).map(Self::Status))
             .or_else(|| crate::camp::Camp::read(m))
-            .or_else(|| Battle::read(m).map(Self::Battle))
+            .or_else(|| Battle::read(m))
             .or_else(|| title(m))
             .or_else(|| name(m))
             .or_else(|| crate::quest::Challenges::read(m).map(Self::Challenges))
@@ -438,30 +448,10 @@ pub(crate) fn choices(m: &Memory) -> Option<View> {
     if !(1..=2048).contains(&len) {
         return None;
     }
-    let mut lines = vec![Vec::new(); count];
-    let mut n = 0;
-    for i in 0..len {
-        let code = m.plain_read32(chars + i * 32)? as u16;
-        match code {
-            0xf802 | 0xffff => break,
-            0xf801 => {
-                n += 1;
-                if n >= count {
-                    break;
-                }
-            }
-            0x20..=0x7e => lines[n].push(code as u8),
-            0x8100..=0xf7ff => lines[n].extend(code.to_be_bytes()),
-            _ => (),
-        }
-    }
-    let rows = lines
-        .iter()
-        .map(|b| decode(b).trim().to_owned())
-        .collect::<Vec<_>>();
-    if rows.iter().any(String::is_empty) {
-        return None;
-    }
+    let rows = answer_lines(
+        count,
+        (0..len).map(|i| m.plain_read32(chars + i * 32).map(|a| a as u16)),
+    )?;
     let keys = match actions(m) {
         Some(View::Actions(keys)) => keys,
         _ => Vec::new(),
@@ -473,10 +463,67 @@ pub(crate) fn choices(m: &Memory) -> Option<View> {
         }
     }
     Some(View::Choice {
+        battle: ptr(m, 0x439ca8).is_some(),
         held: crate::quest::held_item(m, window),
         rows,
         row,
         keys,
         help,
     })
+}
+
+fn answer_lines(count: usize, codes: impl Iterator<Item = Option<u16>>) -> Option<Vec<String>> {
+    let mut lines = vec![Vec::new(); count];
+    let mut n = 0;
+    let mut speaker = false;
+    for (i, code) in codes.enumerate() {
+        let code = code?;
+        // Negotiations may prefix the first answer with a terminated
+        // speaker name. It belongs to the caption, never to an answer.
+        if i == 0 && code == 0xf812 {
+            speaker = true;
+            continue;
+        }
+        if speaker {
+            speaker = code != 0;
+            continue;
+        }
+        match code {
+            0xf802 | 0xffff => break,
+            0xf801 => {
+                n += 1;
+                if n >= count {
+                    break;
+                }
+            }
+            0x20..=0x7e => lines[n].push(code as u8),
+            0x8168 if lines[n].is_empty() => lines[n].extend(0x8167u16.to_be_bytes()),
+            0x8100..=0xf7ff => lines[n].extend(code.to_be_bytes()),
+            _ => (),
+        }
+    }
+    let rows = lines
+        .iter()
+        .map(|b| decode(b).trim().to_owned())
+        .collect::<Vec<_>>();
+    if rows.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(rows)
+}
+
+#[test]
+fn separate_negotiation_speaker_and_open_quotes() {
+    let codes = [
+        0xf812, 0x826c, 0x8285, 0, 0x8168, 0x41, 0x8168, 0xf801, 0x8168, 0x42, 0x8168, 0xf802,
+    ];
+    assert_eq!(
+        answer_lines(2, codes.into_iter().map(Some)).unwrap(),
+        ["“A”", "“B”"]
+    );
+    assert_eq!(
+        answer_lines(1, [Some(65), Some(66)].into_iter()).unwrap(),
+        ["AB"]
+    );
+    assert_eq!(answer_lines(1, [Some(0xf812), Some(65)].into_iter()), None);
 }

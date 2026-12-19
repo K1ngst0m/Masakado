@@ -192,12 +192,25 @@ impl Battle {
             _ => ("combat", 0),
         }
     }
-    pub fn read(m: &Memory) -> Option<Self> {
+    pub fn read(m: &Memory) -> Option<View> {
         let q = ptr(m, 0x439ca8)? + 0x54a0;
         if ptr(m, q)? != ptr(m, 0x435d90)? {
             return None;
         }
         let mode = m.plain_read32(q + 8)?;
+        // The dialogue strip persists between negotiations and partner
+        // lines. Hide text is valid even during an OK-only handoff.
+        if let Some(r) = ptr(m, 0x43da2c) {
+            if m.plain_read32(r + 0x498) == Some(0x003b0006) {
+                if let Some(View::Actions(keys)) = crate::game::read_actions(m, true) {
+                    return Some(View::Actions(keys));
+                }
+            }
+        }
+        Self::panel(m, q, mode).map(View::Battle)
+    }
+
+    fn panel(m: &Memory, q: u32, mode: u32) -> Option<Self> {
         let actor = m.plain_read32(q + 0x1c)?;
         let members = party(m)?;
         let order = turn_order(std::array::from_fn(|i| {

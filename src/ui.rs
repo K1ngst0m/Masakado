@@ -550,10 +550,48 @@ impl Ui {
             self.actions_at(chunk, CX + 150, CY + 111 + 50 * i as i32)
         }
     }
-    fn choice(&mut self, rows: &[String], row: usize, held: Option<&(String, u32)>) {
+    fn wrap<'a>(&self, text: &'a str, size: f32, width: i32) -> Vec<&'a str> {
+        let font = self.font.as_scaled(size);
+        let measure = |s: &str| {
+            s.chars()
+                .map(|c| font.h_advance(font.glyph_id(c)))
+                .sum::<f32>()
+        };
+        let limit = width as f32;
+        let mut remaining = text;
+        let mut lines = Vec::new();
+        loop {
+            let total = measure(remaining);
+            if total <= limit {
+                break;
+            }
+            // Balance two-line replies instead of leaving a single word
+            // at the bottom of a wide selected row.
+            let mut split: Option<(usize, f32)> = None;
+            for (at, _) in remaining.match_indices(' ') {
+                let left = measure(&remaining[..at]);
+                if left > limit {
+                    break;
+                }
+                let right = total - left - measure(" ");
+                if right > limit
+                    || left < right
+                    || split.is_none_or(|(_, old)| (left - right).abs() < old)
+                {
+                    split = Some((at, (left - right).abs()));
+                }
+            }
+            let Some((at, _)) = split else { break };
+            lines.push(&remaining[..at]);
+            remaining = remaining[at..].trim_start();
+        }
+        lines.push(remaining);
+        lines
+    }
+    fn choice(&mut self, rows: &[String], row: usize, held: Option<&(String, u32)>, battle: bool) {
         // The guest story caption starts at the bottom quarter. Keep short
         // prompts at the upper edge, clear of the speaker and name banner.
-        let step = (410 / rows.len() as i32).min(56);
+        let mut step = (410 / rows.len() as i32).min(56);
         let font = self.font.as_scaled(34.);
         let width = rows
             .iter()
@@ -565,7 +603,27 @@ impl Ui {
             })
             .max()
             .unwrap_or(0);
-        let w = (width + 92).clamp(270, 880);
+        let mut w = (width + 92).clamp(270, if battle { 409 } else { 880 });
+        let mut labels = rows
+            .iter()
+            .map(|label| {
+                if battle {
+                    self.wrap(label, 30., w - 56)
+                } else {
+                    vec![label.as_str()]
+                }
+            })
+            .collect::<Vec<_>>();
+        let lines = labels.iter().map(Vec::len).max().unwrap_or(1) as i32;
+        if lines > 1 {
+            let needed = lines * 32 + 12;
+            if needed * rows.len() as i32 <= 395 {
+                step = needed;
+            } else {
+                w = (width + 92).clamp(270, 600);
+                labels = rows.iter().map(|s| vec![s.as_str()]).collect();
+            }
+        }
         let h = step * rows.len() as i32;
         let x = 1258 - w;
         let y = if let Some((name, count)) = held {
@@ -583,7 +641,7 @@ impl Ui {
         for yy in (y..y + h).step_by(4) {
             self.rect([x, yy, w, 1], 0x60626b, 20);
         }
-        for (i, label) in rows.iter().enumerate() {
+        for (i, label) in labels.iter().enumerate() {
             let top = y + step * i as i32;
             let selected = i == row;
             let extra = (16. * self.motion.lift(i)).round() as i32;
@@ -596,13 +654,16 @@ impl Ui {
                     self.rect([x + 18 - extra + k, mid - 12 + k, 1, 25 - 2 * k], LIME, 255);
                 }
             }
-            self.align(
-                [x + 36, top, w - 42, step],
-                if selected { 0xbaff28 } else { 0x101014 },
-                34.,
-                label,
-                0.,
-            );
+            let line_h = step / label.len() as i32;
+            for (j, line) in label.iter().enumerate() {
+                self.align(
+                    [x + 36, top + j as i32 * line_h, w - 42, line_h],
+                    if selected { 0xbaff28 } else { 0x101014 },
+                    if battle { 30. } else { 34. },
+                    line,
+                    0.,
+                );
+            }
             self.hits.push((bounds, Intent::Choice(i)));
         }
     }
@@ -812,6 +873,7 @@ impl Ui {
                 }
             }
             View::Choice {
+                battle,
                 held,
                 rows,
                 row,
@@ -822,7 +884,7 @@ impl Ui {
                     self.travel_help([44, 338, 560, 90], help);
                 }
                 self.actions(keys);
-                self.choice(rows, *row, held.as_ref());
+                self.choice(rows, *row, held.as_ref(), *battle);
             }
             View::Title {
                 row,

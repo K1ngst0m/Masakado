@@ -109,20 +109,13 @@ impl Ui {
             self.rect([x, 72, w, 48], 0x040608, 239);
             self.align([x + 5, 72, w - 10, 48], LIME, 33., &selected.name, 0.);
             self.rect([x, 120, w, 3], 0xffa400, 255);
-            let mut line = String::new();
-            let mut top = 131;
-            for word in v.help.iter().flat_map(|s| s.split_whitespace()) {
-                if line.chars().count() + 1 + word.chars().count() > 29 && !line.is_empty() {
-                    self.align([x, top, w, 34], PAPER, 28., &line, 0.);
-                    top += 34;
-                    line.clear();
-                }
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(word);
+            for (i, line) in self
+                .wrap(v.help.join(" ").trim(), 28., w - 12)
+                .iter()
+                .enumerate()
+            {
+                self.align([x, 131 + i as i32 * 34, w, 34], PAPER, 28., line, 0.);
             }
-            self.align([x, top, w, 34], PAPER, 28., &line, 0.);
             if let Some((rows, row)) = &v.confirm {
                 for (i, label) in rows.iter().enumerate() {
                     self.destination([x, 327 + 53 * i as i32, w, 53], label, i, i == *row, true);

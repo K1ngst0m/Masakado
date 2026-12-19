@@ -56,7 +56,7 @@ impl Ui {
         }
         self.actions_at(&v.keys, 1258, 18);
         if let Some((rows, row)) = &v.answers {
-            self.choice(rows, *row, None);
+            self.choice(rows, *row, None, false);
         }
     }
 }
