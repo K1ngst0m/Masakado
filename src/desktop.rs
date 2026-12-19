@@ -23,16 +23,20 @@ use zakuro_core::{
     AUDIO_SAMPLE_RATE, CYCLES_PER_FRAME,
 };
 include!("pacing.rs");
-fn sound(sdl: &sdl3::Sdl) -> Result<AudioStreamOwner> {
+fn sound(sdl: &sdl3::Sdl, playback: &mut Playback) -> Result<AudioStreamOwner> {
     let spec = AudioSpec {
         freq: Some(AUDIO_SAMPLE_RATE.round() as i32),
         channels: Some(2),
         format: Some(AudioFormat::s16_sys()),
     };
     let audio = sdl.audio()?;
-    let stream = audio
-        .open_playback_device(&spec)?
-        .open_device_stream(Some(&spec))?;
+    let device = audio.open_playback_device(&spec)?;
+    if let Ok((actual, Some(frames))) = device.format() {
+        log::debug!("Playback device {actual:?}, {frames} frames per callback");
+        playback.callback_frames = actual.freq.map_or(0, |hz| callback_frames(hz, frames));
+    }
+    let stream = device.open_device_stream(Some(&spec))?;
+    log::debug!("Playback stream input/output: {:?}", stream.get_format());
     stream.pause()?;
     println!("audio_driver={}", audio.current_audio_driver());
     Ok(stream)
@@ -114,7 +118,8 @@ impl Desktop {
         };
         let events = sdl.event_pump()?;
         let pads = sdl.gamepad().ok();
-        let audio = sound(&sdl)
+        let mut playback = Playback::default();
+        let audio = sound(&sdl, &mut playback)
             .map_err(|e| log::warn!("Audio unavailable: {e}"))
             .ok();
         let mut host = Self {
@@ -128,7 +133,7 @@ impl Desktop {
             pad: None,
             pads,
             audio,
-            playback: Playback::default(),
+            playback,
             deadline: Instant::now(),
             fifo: false,
             cadence: Cadence::default(),

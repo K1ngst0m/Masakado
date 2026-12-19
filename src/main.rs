@@ -100,9 +100,10 @@ fn run() -> Result<()> {
     let mut view = game::View::read(&s.memory);
     let mut controls = controls::Controls::default();
     let mut mapper = mapper::Mapper::default();
+    let mut last_audio = None;
     let mut timing = if desktop.is_some() && developer_env("TIMING").is_some() {
         let mut f = BufWriter::new(fs::File::create(o.data.join("timing.tsv"))?);
-        writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate\tinput_us\tcompose_us\tsdl_copy_us\textra\tui_revision")?;
+        writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate\tinput_us\tcompose_us\tsdl_copy_us\textra\tui_revision\taudio_gap_us\taudio_frames\tavailable_bytes\tratio_ppm")?;
         Some(f)
     } else {
         None
@@ -332,11 +333,19 @@ fn run() -> Result<()> {
                 let [compose, copy, extra, revision] = d.stages.unwrap_or_default();
                 let guest = (guest_end - started).as_micros().saturating_sub(input_us);
                 let view_audio = (audio_end - guest_end).as_micros();
+                let gap = if samples.is_empty() {
+                    0
+                } else {
+                    last_audio
+                        .replace(audio_end)
+                        .map_or(0, |prev| audio_end.duration_since(prev).as_micros())
+                };
+                let (available, ratio) = d.audio_timing();
                 writeln!(
                     f,
                     concat!(
                         "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                        "\t{}\t{}\t{}\t{}\t{}"
+                        "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}"
                     ),
                     frame,
                     view.tag().0,
@@ -355,7 +364,11 @@ fn run() -> Result<()> {
                     compose,
                     copy,
                     extra,
-                    revision
+                    revision,
+                    gap,
+                    samples.len(),
+                    available,
+                    ratio
                 )?;
             }
             d.pace(matches!(view, game::View::Hidden))

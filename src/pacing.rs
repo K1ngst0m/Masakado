@@ -7,6 +7,15 @@ const STEREO_BYTES: usize = std::mem::size_of::<[i16; 2]>();
 const PREBUFFER: usize = (AUDIO_SAMPLE_RATE * 0.064) as usize;
 const MAX_BUFFER: usize = (AUDIO_SAMPLE_RATE * 0.14) as usize;
 
+// The SDL device reports frames at its output rate. The stream's
+// queue, on the other hand, is measured in guest stereo frames.
+fn callback_frames(hz: i32, frames: i32) -> usize {
+    if hz <= 0 || frames <= 0 {
+        return 0;
+    }
+    (AUDIO_SAMPLE_RATE as f64 * f64::from(frames) / f64::from(hz)).ceil() as usize
+}
+
 fn set_frequency(stream: &AudioStreamOwner, ratio: f32) -> Result<()> {
     // SDL synchronizes with its device thread. The owner outlives this call.
     if !unsafe { sdl3::sys::audio::SDL_SetAudioStreamFrequencyRatio(stream.raw(), ratio) } {
@@ -31,16 +40,28 @@ struct Playback {
     low: bool,
     adjustment: f32,
     drift: f32,
+    callback_frames: usize,
+    available: i32,
+    ratio_ppm: i32,
 }
 
 impl Playback {
+    // Three callback periods cover a two-refresh present stall even if
+    // the first callback is already due. Bound extra latency on devices
+    // requesting unusually large blocks.
+    fn target(&self) -> usize {
+        self.callback_frames
+            .saturating_mul(3)
+            .clamp(PREBUFFER, (AUDIO_SAMPLE_RATE * 0.080) as usize)
+    }
+
     // Device and guest clocks run independently. Smooth over callback-sized
     // steps in the queue and limit the resampler correction to one percent.
     fn ratio(&mut self, queued: usize) -> f32 {
         // Measure before appending the next tick. Maintain the same reserve
         // we required at startup, including room for a device callback while
         // a new scene is being prepared.
-        let error = (queued as f32 - PREBUFFER as f32) / AUDIO_SAMPLE_RATE as f32;
+        let error = (queued as f32 - self.target() as f32) / AUDIO_SAMPLE_RATE as f32;
         self.adjustment += (error - self.adjustment) / 32.;
         self.adjustment = self.adjustment.clamp(-0.01, 0.01);
         // A proportional correction alone consumes part of the reserve
@@ -181,11 +202,10 @@ impl Cadence {
         period
     }
 
-    // A FIFO cannot reduce its backlog when we keep submitting exactly
-    // at refresh rate. Retire the remaining latency gradually, only while
-    // the audio reserve is above the two-tick low-water mark.
+    // Slow submissions can leave an extra picture in the FIFO. Pay back
+    // its latency only out of audio above the normal prebuffer.
     fn recover(&mut self, reserve: Option<Duration>) -> Duration {
-        let available = reserve.map_or(STEP, |time| time.saturating_sub(STEP * 2));
+        let available = spare_time(reserve);
         let amount = self.recovery.min(available).min(Duration::from_micros(250));
         self.recovery -= amount;
         amount
@@ -208,6 +228,14 @@ impl Cadence {
     }
 }
 
+// A queue sample precedes the current audio write and the blocking
+// present. One device callback can consume more than one guest tick.
+// Budget for the next stall before spending time on display phase.
+fn spare_time(reserve: Option<Duration>) -> Duration {
+    let target = Duration::from_secs_f64(PREBUFFER as f64 / AUDIO_SAMPLE_RATE as f64);
+    reserve.map_or(Duration::MAX, |available| available.saturating_sub(target))
+}
+
 // Once a FIFO present has blocked for two refreshes, a burst of
 // submissions queues stale input for hundreds of frames. Let the next
 // picture start immediately, then resume at the native interval. Keep
@@ -219,13 +247,8 @@ fn after_present(
     reserve: Option<Duration>,
 ) -> Instant {
     if done.saturating_duration_since(submit) >= STEP * 2 {
-        // Giving up elapsed time also forgoes queued PCM. Preserve at
-        // least the low-water mark for a second heavy frame or callback.
         let debt = done.saturating_duration_since(deadline + STEP);
-        deadline
-            + reserve.map_or(debt, |available| {
-                debt.min(available.saturating_sub(STEP * 2))
-            })
+        deadline + debt.min(spare_time(reserve))
     } else {
         deadline
     }
@@ -310,6 +333,7 @@ impl Desktop {
     }
 
     pub fn push_audio(&mut self, samples: &[[i16; 2]]) -> Result<()> {
+        self.playback.available = -1;
         let Some(stream) = &self.audio else {
             return Ok(());
         };
@@ -324,21 +348,26 @@ impl Desktop {
             .then(|| Duration::from_secs_f64(queued as f64 / AUDIO_SAMPLE_RATE as f64));
         // The resampler retains a handful of input samples even when the
         // device has run out of playable output.
-        if self.playback.playing && queued < PREBUFFER && stream.available_bytes()? == 0 {
+        if self.stages.is_some() || (self.playback.playing && queued < PREBUFFER) {
+            self.playback.available = stream.available_bytes()?;
+        }
+        if self.playback.playing && queued < PREBUFFER && self.playback.available == 0 {
             self.playback.starved += 1;
             log::debug!("Playback starved after {} pictures", self.presented);
             stream.pause()?;
             self.playback.playing = false;
         }
         if self.playback.playing {
-            set_frequency(stream, self.playback.ratio(queued))?;
+            let ratio = self.playback.ratio(queued);
+            self.playback.ratio_ppm = ((ratio - 1.) * 1e6).round() as i32;
+            set_frequency(stream, ratio)?;
         }
         if queued < MAX_BUFFER {
             stream.put_data_i16(samples.as_flattened())?;
         } else {
             self.playback.discarded += samples.len() as u64;
         }
-        if !self.playback.playing && queued + samples.len() >= PREBUFFER {
+        if !self.playback.playing && queued + samples.len() >= self.playback.target() {
             stream.resume()?;
             self.playback.playing = true;
         }
@@ -381,9 +410,18 @@ impl Desktop {
                     0,
                 )
             };
+            let mut aligned = self.deadline;
             self.cadence
                 .scanout
-                .align(&mut self.deadline, lag, self.presented < 24);
+                .align(&mut aligned, lag, self.presented < 24);
+            // Negative corrections refill the queue. Positive ones cost
+            // audio even if SDL_RenderPresent itself returns immediately.
+            if aligned <= self.deadline
+                || self.presented < 24
+                || aligned - self.deadline <= spare_time(self.playback.reserve)
+            {
+                self.deadline = aligned;
+            }
         }
         if let Some(started) = self.playback.started.take() {
             let done = Instant::now();
@@ -441,6 +479,9 @@ impl Desktop {
                 std::thread::sleep(poll - now);
             }
         }
+    }
+    pub fn audio_timing(&self) -> (i32, i32) {
+        (self.playback.available, self.playback.ratio_ppm)
     }
     pub fn timing(&self) -> (u128, u128, u128, u64, u64) {
         let p = &self.playback;
@@ -523,7 +564,7 @@ mod clock_tests {
         assert_eq!(cadence.recover(Some(STEP * 2)), Duration::ZERO);
         let mut recovered = Duration::ZERO;
         for _ in 0..100 {
-            let amount = cadence.recover(Some(STEP * 3));
+            let amount = cadence.recover(Some(STEP * 5));
             assert!(amount <= Duration::from_micros(250));
             recovered += amount;
         }
@@ -532,13 +573,34 @@ mod clock_tests {
     }
 
     #[test]
+    fn repeated_present_stalls_preserve_the_next_audio_callback() {
+        let due = Instant::now();
+        let target = Duration::from_secs_f64(PREBUFFER as f64 / AUDIO_SAMPLE_RATE as f64);
+        let mut cadence = Cadence::new(60.);
+        cadence.recovery = STEP;
+        // A callback can leave a short reserve even if the previous
+        // frame had a full queue. Neither correction may spend it.
+        for ms in [22, 36, 33, 39, 43, 56, 26, 60] {
+            let reserve = Some(Duration::from_millis(ms));
+            assert_eq!(cadence.recover(reserve), Duration::ZERO);
+            assert_eq!(after_present(due, due, due + STEP * 3, reserve), due);
+        }
+        let surplus = Duration::from_micros(110);
+        assert_eq!(cadence.recover(Some(target + surplus)), surplus);
+        assert_eq!(cadence.recovery, STEP - surplus);
+    }
+    #[test]
     fn fifo_stall_does_not_build_a_queue_of_late_input() {
         let due = Instant::now();
         let late = due + STEP * 3;
         assert_eq!(after_present(due, late, late + STEP, None), due);
         assert_eq!(after_present(due, due, due + STEP, None), due);
         assert_eq!(after_present(due, due, late, None) + STEP, late);
-        assert_eq!(after_present(due, due, late, Some(STEP * 3)), due + STEP);
+        assert_eq!(after_present(due, due, late, Some(STEP * 3)), due);
+        assert_eq!(
+            after_present(due, due, late, Some(STEP * 5)),
+            due + STEP * 5 - Duration::from_secs_f64(PREBUFFER as f64 / AUDIO_SAMPLE_RATE as f64)
+        );
         assert_eq!(after_present(due, due, late, Some(STEP)), due);
     }
     #[test]
@@ -569,6 +631,20 @@ mod clock_tests {
         }
         assert_eq!(p.lead, Duration::from_millis(5));
         assert_eq!(p.work, Duration::ZERO);
+    }
+    #[test]
+    fn callback_budget_is_in_guest_frames_and_has_a_latency_cap() {
+        let mut p = Playback::default();
+        for (hz, frames) in [(48000, 512), (48000, 256), (0, 512), (48000, -1)] {
+            p.callback_frames = callback_frames(hz, frames);
+            assert_eq!(p.target(), PREBUFFER);
+        }
+        p.callback_frames = callback_frames(44100, 1024);
+        assert_eq!(p.target(), 3 * 760);
+        assert_eq!(p.ratio(p.target()), 1.);
+        assert!(p.ratio(PREBUFFER) < 1.);
+        p.callback_frames = callback_frames(44100, 4096);
+        assert_eq!(p.target(), (AUDIO_SAMPLE_RATE * 0.080) as usize);
     }
     #[test]
     fn audio_clock_tracks_drift_without_matching_individual_callback_jumps() {
