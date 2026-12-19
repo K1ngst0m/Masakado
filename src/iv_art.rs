@@ -498,6 +498,13 @@ impl Atlas {
                             };
                             pic = tint(pic, tone);
                         }
+                        if bank == "messagewindow" && g == 0 {
+                            match index {
+                                259 | 296 | 297 => pic = tint(pic, [255, 170, 0]),
+                                260 => pic = tint(pic, [0; 3]),
+                                _ => (),
+                            }
+                        }
                         if bank == "mapnavi" && g == 3 {
                             pic = tint(
                                 pic,

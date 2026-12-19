@@ -277,20 +277,3 @@ mod tests {
         assert_eq!(status(true, false, false, 0x1d), "Done");
     }
 }
-
-// By the time the NPC requests a delivery the list task has been freed.
-// The choice window publishes both the required item and the live count.
-pub(crate) fn held_item(m: &Memory, w: u32) -> Option<(String, u32)> {
-    if m.plain_read32(w + 0x64)? != 1 {
-        return None;
-    }
-    let id = u16::try_from(m.plain_read32(w + 0x68)?).ok()?;
-    if id == 0 {
-        return None;
-    }
-    let (base, count) = table(m, 8, 0, 88)?;
-    let item = (0..count.min(120))
-        .map(|i| base + i * 88)
-        .find(|&at| half(m, at + 80) == Some(id))?;
-    Some((string(m, item, 32)?, m.plain_read32(w + 0x6c)?))
-}

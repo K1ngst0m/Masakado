@@ -31,7 +31,7 @@ pub enum View {
     ResultNext,
     Choice {
         battle: bool,
-        held: Option<(String, u32)>,
+        held: Option<Balance>,
         help: [String; 2],
         keys: Vec<Action>,
         rows: Vec<String>,
@@ -540,6 +540,72 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
     (!commands.is_empty()).then_some(View::Actions(commands))
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Balance {
+    Macca {
+        amount: u32,
+        change: i32,
+    },
+    Coins(u16),
+    Item {
+        name: String,
+        icon: Option<u16>,
+        count: u32,
+    },
+}
+impl Balance {
+    fn read(m: &Memory, w: u32) -> Option<Self> {
+        // The same answer window is reused by deliveries, negotiation and
+        // Charon. Amounts and item IDs survive after their panels close.
+        // Each panel enters phase 1 before reaching its steady phase 2.
+        if matches!(m.plain_read32(w + 0x88)?, 1 | 2) && m.plain_read32(w + 0x8c)? == 1 {
+            return Some(Self::Coins(pages::half(m, w + 0x90)?));
+        }
+        let [phase, money, item, _] = m.plain_read32(w + 0x7c)?.to_le_bytes();
+        if !matches!(phase, 1 | 2) {
+            return None;
+        }
+        let count = m.plain_read32(w + 0x6c)?;
+        match (money, item) {
+            (1, 0) => Some(Self::Macca {
+                amount: count,
+                change: if pages::byte(m, w + 0x80)? == 1 {
+                    m.plain_read32(w + 0x70)? as i32
+                } else {
+                    0
+                },
+            }),
+            (0, 1) => {
+                let id = m.plain_read32(w + 0x68)?;
+                let (at, icon) = match id {
+                    1..=60 => {
+                        let (base, n) = pages::table(m, 8, 1, 128)?;
+                        let record = base + (id - 1) * 128;
+                        if id > n || u32::from(pages::half(m, record + 96)?) != id {
+                            return None;
+                        }
+                        (record, pages::byte(m, record + 108).map(u16::from))
+                    }
+                    831..=950 => {
+                        let (base, n) = pages::table(m, 8, 0, 88)?;
+                        let record = (0..n.min(120))
+                            .map(|i| base + i * 88)
+                            .find(|&at| pages::half(m, at + 80) == Some(id as u16))?;
+                        (record, None)
+                    }
+                    _ => return None,
+                };
+                Some(Self::Item {
+                    name: string(m, at, 32)?,
+                    icon,
+                    count,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn choices(m: &Memory) -> Option<View> {
     let window = ptr(m, 0x43e190)?;
     if m.plain_read32(window + 8)? & 0xffff != 0x0b01 {
@@ -572,7 +638,7 @@ pub(crate) fn choices(m: &Memory) -> Option<View> {
     }
     Some(View::Choice {
         battle: ptr(m, 0x439ca8).is_some(),
-        held: crate::quest::held_item(m, window),
+        held: Balance::read(m, window),
         rows,
         row,
         keys,
