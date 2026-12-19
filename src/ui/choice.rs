@@ -53,6 +53,9 @@ impl Ui {
             ui.rect([x + split, top + 3, w - split - 4, 40], 0xe1e0e4, 255);
         };
         match balance {
+            // Leave the top two guest rows and their hit area untouched,
+            // including when changing the selection hides the Total.
+            Balance::OnScene => return 139,
             Balance::Coins(n) => {
                 line(self, y, 212, 0);
                 self.art.sprite(
@@ -225,6 +228,7 @@ mod tests {
         for (balance, top) in [
             (None, 81),
             (Some(Balance::Coins(42)), 139),
+            (Some(Balance::OnScene), 139),
             (
                 Some(Balance::Macca {
                     amount: 342,

@@ -567,6 +567,8 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Balance {
+    // IV draws the quote directly over the scene in facilities.
+    OnScene,
     Macca {
         amount: u32,
         change: i32,
@@ -592,6 +594,9 @@ impl Balance {
         }
         let count = m.plain_read32(w + 0x6c)?;
         match (money, item) {
+            // The facility keeps the balance on the upper screen before
+            // and after charging. W+64 is the payment animation counter.
+            (1, 0) if pages::byte(m, w + 0x2f)? == 1 => Some(Self::OnScene),
             (1, 0) => Some(Self::Macca {
                 amount: count,
                 change: if pages::byte(m, w + 0x80)? == 1 {
@@ -656,14 +661,20 @@ pub(crate) fn choices(m: &Memory) -> Option<View> {
         _ => Vec::new(),
     };
     let mut help = Default::default();
+    let mut held = Balance::read(m, window);
     if keys.contains(&Action(Pad::Y, "Quest")) {
+        // Moving off Heal hides the price. Keep the same list origin
+        // and pointer targets throughout this facility menu.
+        if held.is_none() && pages::byte(m, window + 0x2f) == Some(1) {
+            held = Some(Balance::OnScene);
+        }
         if let Some(p) = ptr(m, 0x43da2c) {
             help = [0x4d0, 0x510].map(|o| string(m, p + o, 64).unwrap_or_default());
         }
     }
     Some(View::Choice {
         battle: ptr(m, 0x439ca8).is_some(),
-        held: Balance::read(m, window),
+        held,
         rows,
         row,
         keys,

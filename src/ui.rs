@@ -633,7 +633,11 @@ impl Ui {
                 if help.iter().any(|s| !s.is_empty()) {
                     self.travel_help([44, 338, 560, 90], help);
                 }
-                self.actions(keys);
+                if keys.iter().any(|a| a.1 == "Quest") {
+                    self.actions_at(keys, 604, 435);
+                } else {
+                    self.actions(keys);
+                }
                 self.choice(rows, *row, held.as_ref(), *battle);
             }
             View::Title {
