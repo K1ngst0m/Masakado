@@ -14,6 +14,12 @@ pub struct Page {
     pub phase: u32,
     pub horizontal: bool,
     pub row: usize,
+    pub start: usize,
+    pub total: usize,
+    pub values: Vec<String>,
+    pub parent: Option<(Vec<String>, usize)>,
+    pub unregistered: Vec<bool>,
+    pub limit: u8,
     pub rows: Vec<String>,
     pub species: Vec<u16>,
     pub results: Vec<Demon>,
@@ -56,6 +62,154 @@ impl Demon {
         })
     }
 }
+const FIELDS: [&str; 14] = [
+    "Demon to Include",
+    "Demon to Exclude",
+    "More",
+    "Top 10",
+    "New Demons Only",
+    "Even More",
+    "Race",
+    "Demon",
+    "Skill Type",
+    "Skill Name",
+    "Affinities",
+    "Additional Options",
+    "Include Compendium",
+    "Exclude Element Race",
+];
+const TYPES: [&str; 20] = [
+    "Phys",
+    "Gun",
+    "Fire",
+    "Ice",
+    "Elec",
+    "Force",
+    "Almighty",
+    "Light",
+    "Dark",
+    "Healing",
+    "Special",
+    "Status Ailment",
+    "Strengthen",
+    "Weaken",
+    "Other",
+    "Affinity",
+    "Pleroma",
+    "Auto-Life Aid",
+    "Auto-Mana Aid",
+    "Auto-Item",
+];
+const AFFINITIES: [&str; 8] = [
+    "Phys", "Gun", "Fire", "Ice", "Elec", "Force", "Light", "Dark",
+];
+const ANY: &str = "Don't specify";
+
+fn filter_name(m: &Memory, field: usize, id: u16) -> Option<String> {
+    if matches!(field, 0 | 1 | 6 | 7 | 9) && id == 0 {
+        return Some(ANY.into());
+    }
+    Some(match field {
+        0 | 1 | 7 => Demon::read(m, id)?.name,
+        6 => {
+            let (r, n) = table(m, 1, 0, 40)?;
+            let i = u32::from(id);
+            if i >= n {
+                return None;
+            }
+            string(m, r + i * 40, 16)?
+        }
+        8 if id == 255 => ANY.into(),
+        8 => TYPES.get(id as usize)?.to_string(),
+        9 => skill(m, id.into())?.0,
+        10 if id == 65535 => ANY.into(),
+        10 => AFFINITIES.get(id as usize)?.to_string(),
+        _ => return None,
+    })
+}
+
+// Field values are committed separately from the moving dropdown cursor.
+fn applied(m: &Memory, s: u32, field: usize) -> Option<String> {
+    let b = |offset| byte(m, s + 0x1ec34 + offset);
+    let h = |offset| half(m, s + 0x1ec34 + offset);
+    let flag = |offset| Some(if b(offset)? != 0 { "On" } else { "Off" }.into());
+    let section = |offset| Some(if b(offset)? != 0 { "-" } else { "+" }.into());
+    match field {
+        0 | 1 => {
+            let offset = 2 * field as u32;
+            let slot = h(offset)?;
+            let id = h(4 + offset)?;
+            if id == 0 {
+                return Some(ANY.into());
+            }
+            unit(m, s, u8::try_from(slot).ok()?)
+                .filter(|u| u.species == id)
+                .map(|u| u.name)
+        }
+        2 => section(16),
+        3 => flag(23),
+        4 => flag(22),
+        5 => section(17),
+        6 | 7 => filter_name(m, field, h(8 + 2 * (field as u32 - 6))?),
+        8 => filter_name(m, field, b(21)?.into()),
+        9 => filter_name(m, field, h(12)?),
+        10 => filter_name(m, field, h(14)?),
+        11 => section(18),
+        12 => flag(19),
+        13 => flag(20),
+        _ => None,
+    }
+}
+
+fn dropdown(
+    m: &Memory,
+    f: u32,
+    s: u32,
+    field: usize,
+    range: std::ops::Range<usize>,
+    n: usize,
+) -> Option<Vec<String>> {
+    if field <= 1 {
+        let mut choices = vec![ANY.into()];
+        // Camp may be sorted differently from the fusion stock order.
+        for index in 0..24 {
+            let slot = byte(m, s + 0x917c + index)?;
+            if slot != 255 {
+                choices.push(unit(m, s, slot)?.name);
+            }
+        }
+        if choices.len() != n {
+            return None;
+        }
+        return Some(choices.get(range)?.to_vec());
+    }
+    let (at, count) = match field {
+        6 => (0xf22, m.plain_read32(f + 0x1380)? as usize),
+        7 => (0x5c0, m.plain_read32(f + 0x137c)? as usize),
+        8 => (0, TYPES.len()),
+        9 => (0xf92, m.plain_read32(f + 0x1384)? as usize),
+        10 => (0, AFFINITIES.len()),
+        _ => return None,
+    };
+    if count != n - 1 || (field == 6 && count > 56) {
+        return None;
+    }
+    range
+        .map(|i| {
+            if i == 0 {
+                return Some(ANY.into());
+            }
+            let k = (i - 1) as u32;
+            let id = if at == 0 {
+                k as u16
+            } else {
+                half(m, f + at + 2 * k)?
+            };
+            filter_name(m, field, id)
+        })
+        .collect()
+}
+
 impl Page {
     pub fn read(m: &Memory) -> Option<Self> {
         let f = ptr(m, 0x43dd68)?;
@@ -68,7 +222,8 @@ impl Page {
         let Some(View::Actions(keys)) = read_actions(m, true) else {
             return None;
         };
-        if keys.iter().any(|k| k.1 == "Next") {
+        let notice = keys.iter().any(|k| k.1 == "Next");
+        if notice && !matches!(current, Fusion::Pairs { sort: false, .. }) {
             return None;
         }
         let mut v = Self {
@@ -77,6 +232,12 @@ impl Page {
             horizontal: false,
             row: 0,
             heading: "Cathedral of Shadows".to_owned(),
+            start: 0,
+            total: 0,
+            values: vec![],
+            parent: None,
+            unregistered: vec![],
+            limit: byte(m, s + 0x106)?,
             rows: vec![],
             species: vec![],
             pairs: vec![],
@@ -99,7 +260,17 @@ impl Page {
             }
             Some(result)
         };
-        let parents = |r: &Recipe| Some([demon(r.parents[0], true)?, demon(r.parents[1], true)?]);
+        let parents = |r: &Recipe| {
+            let parent = |i: usize| {
+                let id = r.parents[i];
+                let mut d = demon(id, !r.from_book[i])?;
+                if r.from_book[i] {
+                    d.level = byte(m, s + 0xc1f8 + 52 * u32::from(id))?;
+                }
+                Some(d)
+            };
+            Some([parent(0)?, parent(1)?])
+        };
         let entry = |id: u16| -> Option<Entry> {
             let id = u32::from(id);
             let (name, cost) = skill(m, id)?;
@@ -143,107 +314,116 @@ impl Page {
                     v.pairs.push(parents(&r)?);
                 }
             }
-            Fusion::Conditions {
-                row,
-                child,
-                ways: _,
-            } => {
+            Fusion::Conditions { row, child } => {
                 v.tag = "fusion_conditions";
                 v.heading = "Fusion Search".into();
                 v.row = row;
-                let fields = [
-                    "Demon to Include",
-                    "Demon to Exclude",
-                    "More",
-                    "Top 10",
-                    "New Demons Only",
-                    "Even More",
-                    "Race",
-                    "Demon",
-                    "Skill Type",
-                    "Skill Name",
-                    "Affinities",
-                    "Additional Options",
-                    "Include Compendium",
-                    "Exclude Element Race",
-                ];
-                let start = w(0x50c)? as usize;
-                let total = w(0x504)? as usize;
+                v.start = w(0x50c)? as usize;
+                v.total = w(0x504)? as usize;
                 let visible = w(0x4f8)? as usize;
-                if visible > 8 || total > fields.len() {
+                if visible > 8 || v.start + visible > v.total || v.total > FIELDS.len() {
                     return None;
                 }
-                v.rows = fields
-                    .get(start..start + visible)?
+                v.rows = FIELDS[v.start..v.start + visible]
                     .iter()
                     .map(|x| x.to_string())
                     .collect();
-                // The dropdown cursor can move independently of the applied
-                // parent. Validate the saved slot against the selected species.
-                for (i, label) in v
-                    .rows
-                    .iter_mut()
-                    .enumerate()
-                    .take(2usize.saturating_sub(start))
-                {
-                    let off = 2 * (i + start) as u32;
-                    let slot = half(m, s + 0x1ec34 + off)?;
-                    let id = half(m, s + 0x1ec38 + off)?;
-                    if slot < 24 && id != 0 {
-                        if let Some(h) = unit(m, s, slot as u8).filter(|h| h.species == id) {
-                            label.push_str("    /    ");
-                            label.push_str(&h.name);
-                        }
-                    }
-                }
                 if let Some((i, n)) = child {
-                    if start + row > 1 || n > 25 {
-                        return None;
-                    }
+                    let field = v.start + row;
+                    v.heading = FIELDS[field].into();
                     v.tag = "fusion_filter";
-                    v.row = i;
-                    v.heading = fields[start + row].into();
-                    v.rows = vec!["Don't specify".into()];
-                    for slot in 0..24 {
-                        if let Some(u) = unit(m, s, slot) {
-                            v.rows.push(u.name)
-                        }
-                    }
-                    if n != v.rows.len() {
+                    v.parent = Some((std::mem::take(&mut v.rows), row));
+                    v.total = n;
+                    v.start = w(0x570)? as usize;
+                    v.row = i.checked_sub(v.start)?;
+                    let visible = w(0x55c)? as usize;
+                    if visible > 8 || v.start + visible > n {
                         return None;
                     }
+                    v.rows = dropdown(m, f, s, field, v.start..v.start + visible, n)?;
+                } else {
+                    v.values = (v.start..v.start + visible)
+                        .map(|field| applied(m, s, field))
+                        .collect::<Option<_>>()?;
                 }
             }
-            Fusion::Result { species, ways } => {
-                v.tag = "fusion_result";
-                v.heading = "Search Results".into();
-                let d = demon(species, false)?;
-                v.rows.push(d.name.clone());
-                v.results.push(d);
-                v.help[1] = if ways == 1 {
-                    "1 available combination".into()
+            Fusion::Result {
+                species,
+                row,
+                sort: modal,
+            } => {
+                if modal {
+                    v.tag = "fusion_sort";
+                    v.heading = "Sort".into();
+                    v.row = sort(4)?;
+                    v.rows = ["Race", "Level", "Unregistered", "Alphabetic"]
+                        .map(String::from)
+                        .to_vec();
                 } else {
-                    format!("{} available combinations", ways)
-                };
+                    v.tag = "fusion_result";
+                    v.heading = "Search Results".into();
+                    v.horizontal = byte(m, s + 0x1ec4c)? == 0;
+                    v.total = species.len();
+                    let limit = if v.horizontal { 4 } else { 8 };
+                    let scroll = if v.horizontal { w(0x61d4)? } else { w(0x6260)? } as usize;
+                    v.start = scroll.min(row).max(row.saturating_sub(limit - 1));
+                    v.row = row - v.start;
+                    for &id in species.iter().skip(v.start).take(limit) {
+                        let d = demon(id, false)?;
+                        v.rows.push(d.name.clone());
+                        v.unregistered
+                            .push(byte(m, s + 0xc20e + 52 * u32::from(id))? & 2 == 0);
+                        v.results.push(d);
+                    }
+                }
             }
             Fusion::Pairs {
                 options,
                 row,
                 sort: modal,
             } => {
-                v.tag = "fusion_pairs";
+                v.tag = if notice {
+                    "fusion_notice"
+                } else {
+                    "fusion_pairs"
+                };
                 v.heading = "Combination".into();
                 v.row = row;
                 let first = options.first()?;
                 v.results.push(demon(first.result, false)?);
+                let selected = options.get(row)?;
+                if selected.from_book.contains(&true) {
+                    // 0x183478 publishes the active recipe's quote only.
+                    let price = w(0x418)?;
+                    let money = m.plain_read32(s + 0x8c)?;
+                    v.help = [
+                        format!(
+                            "Compendium cost   {price} Macca      /      Balance   {money} Macca"
+                        ),
+                        if price > money {
+                            "Not enough Macca.".into()
+                        } else {
+                            String::new()
+                        },
+                    ];
+                } else {
+                    v.help = [
+                        format!("Select two demons to create {}.", v.results[0].name),
+                        String::new(),
+                    ];
+                }
                 for r in options {
                     v.pairs.push(parents(&r)?);
-                    v.rows.push(String::new())
+                    v.rows.push(
+                        match r.from_book {
+                            [false, false] => "",
+                            [true, true] => "Both from Compendium",
+                            [false, true] => "Right from Compendium",
+                            [true, false] => "Left from Compendium",
+                        }
+                        .to_owned(),
+                    )
                 }
-                v.help = [
-                    format!("Select two demons to create {}.", v.results[0].name),
-                    String::new(),
-                ];
                 if modal {
                     v.tag = "fusion_sort";
                     v.heading = "Sort".into();

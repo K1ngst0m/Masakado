@@ -2,6 +2,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recipe {
     pub parents: [u16; 2],
+    pub from_book: [bool; 2],
     pub result: u16,
 }
 impl Recipe {
@@ -12,6 +13,8 @@ impl Recipe {
         }
         Some(Self {
             parents: [a, b],
+            // 0x29e990 charges only sources whose two-bit type is 3.
+            from_book: [30, 32].map(|k| (raw >> k) & 3u64 == 3),
             result,
         })
     }
@@ -22,11 +25,11 @@ pub enum Fusion {
     Conditions {
         row: usize,
         child: Option<(usize, usize)>,
-        ways: usize,
     },
     Result {
-        species: u16,
-        ways: usize,
+        species: Vec<u16>,
+        row: usize,
+        sort: bool,
     },
     Pairs {
         options: Vec<Recipe>,
@@ -59,17 +62,26 @@ impl Fusion {
             if !matches!(w(at)?, 6 | 7) {
                 return None;
             }
-            let count = w(at + 16)?;
+            // +16 is the visible extent. +28 includes rows outside the viewport.
+            let count = w(at + 28)?;
             let index = w(at + 32)?.checked_add(w(at + 36)?)?;
             (index < count && count <= limit).then_some((index as usize, count as usize))
         };
+        // 0x6660 is pre-sort order. Both layouts publish the ordered IDs
+        // here and retain the selected result throughout pair selection.
+        let selection = || {
+            let count = w(0x6264)?;
+            let row = w(0x625c)?.checked_add(w(0x6260)?)?;
+            (row < count && count <= 500).then_some((row, count))
+        };
+        let result = |i| h(0x6278 + 2 * i).filter(|&id| id != 0);
         let pair = |row: usize| {
             let i = u32::from(h(0x6ce2 + 2 * row as u32)?);
             if i >= 2500 {
                 return None;
             }
             let r = Recipe::read(raw(0x1390 + 8 * i)?)?;
-            (r.result == h(0x6660)?).then_some(r)
+            (r.result == result(selection()?.0)?).then_some(r)
         };
         Some(match phase {
             2 => Self::Recommended(
@@ -83,24 +95,18 @@ impl Fusion {
                     return None;
                 }
                 let child = if phase == 6 {
-                    Some(cursor(0x54c, 128)?)
+                    Some(cursor(0x54c, 501)?)
                 } else {
                     None
                 };
-                Self::Conditions {
-                    row,
-                    child,
-                    ways: w(0x5b4)? as usize,
-                }
+                Self::Conditions { row, child }
             }
-            11 => {
-                let species = h(0x6660)?;
-                if species == 0 {
-                    return None;
-                }
+            11 | 12 => {
+                let (row, count) = selection()?;
                 Self::Result {
-                    species,
-                    ways: w(0x5b4)? as usize,
+                    species: (0..count).map(result).collect::<Option<_>>()?,
+                    row: row as usize,
+                    sort: phase == 12,
                 }
             }
             13 | 14 => {
@@ -151,11 +157,11 @@ mod tests {
                     0x400 => phase,
                     0x408 => 13,
                     0x6c7c => 7,
-                    0x6c8c | 0x789c => 1,
+                    0x6c98 | 0x789c | 0x6264 => 1,
                     0x6ce0 => 2 << 16,
                     0x13a0 => encoded as u32,
                     0x13a4 => (encoded >> 32) as u32,
-                    0x6660 => 78,
+                    0x6278 => 78,
                     _ => 0,
                 })
             })
@@ -165,6 +171,7 @@ mod tests {
             Some(Fusion::Pairs {
                 options: vec![Recipe {
                     parents: [109, 474],
+                    from_book: [false; 2],
                     result: 78
                 }],
                 row: 0,
@@ -173,5 +180,70 @@ mod tests {
         );
         assert_eq!(read(33), read(13));
         assert_eq!(read(0), None);
+    }
+
+    #[test]
+    fn sorted_result_selects_its_own_parents() {
+        let recipe = 78u64 | (249u64 << 15) | (109u64 << 34);
+        let read = |phase, target: u32| {
+            Fusion::read(0x1000, |a| {
+                Some(match a - 0x1000 {
+                    0x400 => phase,
+                    0x6264 => 3,
+                    0x625c => 1,
+                    0x6278 => 78 | (target << 16),
+                    0x627c => 92,
+                    0x6660 => 78 | (92 << 16),
+                    0x6c7c => 7,
+                    0x6c98 | 0x789c => 1,
+                    0x1390 => recipe as u32,
+                    0x1394 => (recipe >> 32) as u32,
+                    _ => 0,
+                })
+            })
+        };
+        assert_eq!(
+            read(11, 109),
+            Some(Fusion::Result {
+                species: vec![78, 109, 92],
+                row: 1,
+                sort: false
+            })
+        );
+        assert!(matches!(read(13, 109), Some(Fusion::Pairs { .. })));
+        assert_eq!(read(13, 92), None);
+    }
+    #[test]
+    fn dropdown_wrap_uses_scroll_offset() {
+        let current = Fusion::read(0x1000, |a| {
+            Some(match a - 0x1000 {
+                0x400 => 6,
+                0x4f8 | 0x55c => 8,
+                0x508 => 6,
+                0x54c => 7,
+                0x568 => 21,
+                0x56c => 7,
+                0x570 => 13,
+                _ => 0,
+            })
+        });
+        assert_eq!(
+            current,
+            Some(Fusion::Conditions {
+                row: 6,
+                child: Some((20, 21))
+            })
+        );
+    }
+
+    #[test]
+    fn book_sources_are_independent() {
+        for (raw, expected) in [
+            (0x13b407c806du64, [false, true]),
+            (0x13bc0ed00f9, [true, true]),
+            (0x139407c806d, [false, false]),
+        ] {
+            assert_eq!(Recipe::read(raw).unwrap().from_book, expected)
+        }
     }
 }

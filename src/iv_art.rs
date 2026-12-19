@@ -582,6 +582,19 @@ impl Atlas {
             .and_then(Option::as_ref)
             .is_some_and(|p| blit(dst, p, rect, opacity))
     }
+    /// Fill the narrow fusion card, keeping the original bust proportions.
+    pub fn fusion_portrait(&self, dst: &mut Pixmap, id: u16, b: Box2, opacity: f32) {
+        let Some(Some(pic)) = self.portraits.get(&id) else {
+            return;
+        };
+        let [x, y, w, h] = b;
+        let scale = (w as f32 / pic.width() as f32).max(h as f32 / pic.height() as f32);
+        let left = x as f32 + (w as f32 - scale * pic.width() as f32) * 0.5;
+        let transform = Transform::from_row(scale, 0., 0., scale, left, y as f32);
+        if !scaled(dst, pic, transform, opacity, b) {
+            blit(dst, pic, b, opacity);
+        }
+    }
     pub fn portrait(&self, dst: &mut Pixmap, species: u16, rect: Box2, opacity: f32) -> bool {
         self.portraits
             .get(&species)
