@@ -36,12 +36,40 @@ fn number(m: &Memory, at: u32) -> Option<i32> {
     let n = f32::from_bits(m.plain_read32(at)?);
     (n.is_finite() && n.abs() < 32768.).then(|| n.round() as i32)
 }
-fn crop(m: &Memory, bank: u32, sprite: u16) -> Option<[u16; 4]> {
+// Automap sprite groups are not map numbers. Naraku uses group 9
+// (am010), Kiccigiorgi Forest group 10 (am013). Follow the relocated
+// TTD directory and verify the active sheet during area changes.
+fn map_sheet(name: [u8; 6], atlas: u32) -> bool {
+    matches!(&name[..2], b"am")
+        && name[5] == 0
+        && name[2..5].iter().all(u8::is_ascii_digit)
+        && name[2..5]
+            .iter()
+            .fold(0u32, |v, c| v * 10 + u32::from(c - b'0'))
+            == atlas
+}
+fn crop(m: &Memory, atlas: u32, sprite: u16) -> Option<[u16; 4]> {
     let root = ptr(m, 0x44ea28)?;
-    let archive = ptr(m, root + bank * 24)?;
-    let group = ptr(m, archive)?;
-    let array = ptr(m, group + u32::from(sprite / 1000) * 32 + 4)?;
-    let uv = ptr(m, array)? + u32::from(sprite % 1000) * 20;
+    let archive = ptr(m, root + 51 * 24)?;
+    let header = ptr(m, archive + 4)?;
+    let group = u32::from(sprite / 1000);
+    let index = sprite % 1000;
+    if group >= m.plain_read32(header + 40)? {
+        return None;
+    }
+    let array = ptr(m, ptr(m, archive)? + group * 32 + 4)?;
+    if index >= u16::from(byte(m, array + 12)?) {
+        return None;
+    }
+    let name = m.plain_read32(array + 8)?;
+    let mut bytes = [0; 6];
+    for (i, c) in bytes.iter_mut().enumerate() {
+        *c = byte(m, name.checked_add(i as u32)?)?;
+    }
+    if !map_sheet(bytes, atlas) {
+        return None;
+    }
+    let uv = ptr(m, array)? + u32::from(index) * 20;
     Some([
         half(m, uv)?,
         half(m, uv + 2)?,
@@ -88,10 +116,7 @@ impl Chart {
             // Positions and sprite IDs belong to the displayed layer. The
             // unscaled room origin remains the basis for discovery.
             let sprite = half(m, r + 54)?;
-            if !(9000..10000).contains(&sprite) {
-                continue;
-            }
-            let Some(uv) = crop(m, 51, sprite) else {
+            let Some(uv) = crop(m, atlas, sprite) else {
                 continue;
             };
             rooms.push(Room {
@@ -318,6 +343,14 @@ pub(crate) fn facing(heading: i32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn relocated_sheets_follow_the_displayed_map() {
+        assert!(map_sheet(*b"am010\0", 10));
+        assert!(map_sheet(*b"am013\0", 13));
+        assert!(map_sheet(*b"am009\0", 9));
+        assert!(!map_sheet(*b"am013\0", 10));
+        assert!(!map_sheet(*b"am_dum", 1));
+    }
     #[test]
     fn map_retains_outline_and_doors() {
         let tone = [181, 255, 132];
