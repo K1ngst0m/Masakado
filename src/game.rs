@@ -15,6 +15,7 @@ pub enum View {
     },
     Town(crate::town::Town),
     Terminal(crate::town::Terminal),
+    Transit(String, Vec<Action>),
     Challenges(crate::quest::Challenges),
     Shop(crate::shop::Shop),
     Status(crate::status::Status),
@@ -371,7 +372,7 @@ impl View {
             .or_else(|| title(m))
             .or_else(|| name(m))
             .or_else(|| crate::quest::Challenges::read(m).map(Self::Challenges))
-            .or_else(|| crate::town::Terminal::read(m).map(Self::Terminal))
+            .or_else(|| crate::town::Terminal::read(m))
             .or_else(|| crate::town::Town::read(m).map(Self::Town))
             .or_else(|| actions(m))
             .unwrap_or_default()
@@ -383,6 +384,7 @@ impl View {
                 None => ("file_message", v.slot),
             },
             Self::Files { row, saving, .. } => (if *saving { "save" } else { "load" }, *row),
+            Self::Transit(..) => ("transit", 0),
             Self::Terminal(t) => ("terminal", t.first + t.row),
             Self::Town(t) => ("town", t.row),
             Self::Challenges(q) => match q.sort {

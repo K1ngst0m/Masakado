@@ -620,6 +620,7 @@ impl Ui {
             }
             View::Town(v) => self.town(v),
             View::Terminal(v) => self.terminal(v),
+            View::Transit(to, keys) => self.transit(to, keys),
             View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
             View::PlayLog(v) => self.play_log(v),

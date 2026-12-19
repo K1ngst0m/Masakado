@@ -108,16 +108,21 @@ fn terminal_window(count: usize, first: usize, row: usize) -> Option<std::ops::R
 }
 
 impl Terminal {
-    pub fn read(m: &Memory) -> Option<Self> {
+    pub fn read(m: &Memory) -> Option<View> {
         use crate::pages::byte;
         // The terminal task survives travel. The grid remains populated
         // under Burroughs's dialogue and is also used by sort menus.
         let t = ptr(m, 0x432ce0)?;
-        if m.plain_read32(t + 0x10)? != 6 {
-            return None;
-        }
         let g = ptr(m, 0x43dd24)?;
-        if m.plain_read32(g + 0x744)? != 2 || byte(m, g + 0x74e)? != 2 {
+        let phase = m.plain_read32(t + 0x10)?;
+        let confirmed = match (phase, m.plain_read32(g + 0x744)?) {
+            (6, 2) => false,
+            // A locks the grid several ticks before Burroughs speaks.
+            // B closes it via state 4 and must not show a destination.
+            (6 | 98, 3) => true,
+            _ => return None,
+        };
+        if byte(m, g + 0x74e)? != 2 {
             return None;
         }
         let count = m.plain_read32(g + 0x754)? as usize;
@@ -153,6 +158,13 @@ impl Terminal {
             }
             rows.push(station(record, key == 61)?);
         }
+        if confirmed {
+            let keys = match actions(m) {
+                Some(View::Actions(keys)) if phase == 98 => keys,
+                _ => Vec::new(),
+            };
+            return Some(View::Transit(rows.swap_remove(row), keys));
+        }
         let root = ptr(m, 0x43da2c)?;
         let View::Actions(keys) = crate::game::read_actions(m, true)? else {
             return None;
@@ -161,7 +173,7 @@ impl Terminal {
             return None;
         }
         let help = [0x4d0, 0x510].map(|off| string(m, root + off, 64).unwrap_or_default());
-        Some(Self {
+        Some(View::Terminal(Self {
             origin,
             rows,
             first,
@@ -169,7 +181,7 @@ impl Terminal {
             row,
             keys,
             help,
-        })
+        }))
     }
 }
 

@@ -332,6 +332,13 @@ impl Ui {
 }
 
 impl Ui {
+    pub(super) fn transit(&mut self, destination: &str, keys: &[Action]) {
+        self.actions(keys);
+        self.rect([901, 6, 338, 44], 0, 243);
+        self.rect([901, 47, 338, 3], 0x83ce22, 255);
+        self.iv_text([911, 12, 318, 30], 0xabff3a, destination, 0.5);
+    }
+
     pub(super) fn terminal(&mut self, t: &crate::town::Terminal) {
         let x = 813;
         let w = 426;
@@ -406,8 +413,15 @@ fn terminal_confirm_and_dialogue_do_not_share_a_destination_hit() {
     controls.apply(&view, &mut press, hit);
     assert_eq!(press.buttons, Pad::A);
 
-    let next = View::Actions(vec![Action(Pad::A, "Next")]);
-    ui.update(&next, 2, None);
+    let locked = View::Transit("Mikado".into(), Vec::new());
+    ui.update(&locked, 2, None);
+    assert_eq!(ui.hit(location, false), None);
+    let mut release = InputState::default();
+    controls.apply(&locked, &mut release, hit);
+    assert!(release.buttons.is_empty());
+
+    let next = View::Transit("Mikado".into(), vec![Action(Pad::A, "Next")]);
+    ui.update(&next, 3, None);
     assert_eq!(ui.hit(location, false), None);
     let mut release = InputState::default();
     controls.apply(&next, &mut release, hit);
