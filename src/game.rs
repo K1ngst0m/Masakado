@@ -172,6 +172,34 @@ fn name(m: &Memory) -> Option<View> {
 impl View {
     pub fn refresh(&mut self, m: &Memory) {
         let next = Self::read(m);
+        // The outgoing menu stops owning input before H publishes its tab.
+        // Keep its artwork in place, with neither keys nor selectable rows.
+        if matches!(&next, Self::Hidden | Self::Actions(_))
+            || matches!(&next, Self::Status(v) if v.tag == "status_transition")
+        {
+            match self {
+                Self::Mido(page)
+                    if ptr(m, 0x43dd68)
+                        .and_then(|f| m.plain_read32(f + 0x400))
+                        .is_some_and(|p| matches!(p, 31 | 32)) =>
+                {
+                    page.phase = 31;
+                    page.keys.clear();
+                    return;
+                }
+                Self::Book(page) if matches!(&next, Self::Status(_)) => {
+                    page.tag = "book_return";
+                    page.keys.clear();
+                    return;
+                }
+                Self::Status(sheet) if matches!(&next, Self::Status(_)) => {
+                    sheet.tag = "status_transition";
+                    sheet.keys.clear();
+                    return;
+                }
+                _ => (),
+            }
+        }
         // The grid relinquishes its rows before the incoming status tab
         // publishes them. Keep the last valid sheet without its controls.
         if let (Self::Status(sheet), Self::Hidden | Self::Actions(_) | Self::Status(_)) =

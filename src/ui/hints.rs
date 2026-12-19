@@ -49,6 +49,7 @@ impl Ui {
         label: &str,
         paired: Option<Pad>,
         clickable: bool,
+        limit: i32,
     ) -> i32 {
         let pair;
         let mut legend = self.key(key);
@@ -56,13 +57,13 @@ impl Ui {
             pair = format!("{legend}/{}", self.key(second));
             legend = &pair;
         }
-        let cap = 36.max(14 * legend.len() as i32 + 12);
+        let cap = 32.max(12 * legend.len() as i32 + 10);
         let label = if label == "Fast-forward" {
             "FFWD"
         } else {
             label
         };
-        let w = cap + (14 * label.len() as i32 + 24).clamp(54, 170);
+        let w = (cap + (12 * label.len() as i32 + 17).clamp(45, 154)).min(limit.max(cap + 34));
         let x = right - w;
         self.rect([x, y, w, 40], 0x050608, 231);
         self.art.sprite(
@@ -92,6 +93,12 @@ impl Ui {
     }
 
     pub(super) fn actions_at(&mut self, a: &[Action], mut right: i32, y: i32) {
+        let unique = a
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| !secondary(s.1) && !a[..*i].iter().any(|k| k.1 == s.1))
+            .count();
+        let limit = right / unique.max(1) as i32 - 4;
         for (i, Action(key, label)) in a.iter().enumerate().rev() {
             if secondary(label) {
                 if self.hints.alpha != 0 && !self.secondary.contains(&a[i]) {
@@ -103,7 +110,7 @@ impl Ui {
                 continue;
             }
             let pair = a[i + 1..].iter().find(|s| s.1 == *label).map(|s| s.0);
-            right = self.keycap(right, y, *key, label, pair, true);
+            right = self.keycap(right, y, *key, label, pair, true, limit);
         }
     }
 
@@ -121,7 +128,7 @@ impl Ui {
         let mut right = 875;
         for i in 0..self.secondary.len() {
             let Action(key, label) = self.secondary[i];
-            right = self.keycap(right, 8, key, label, None, self.hints.held);
+            right = self.keycap(right, 8, key, label, None, self.hints.held, 250);
         }
         if let Some(base) = base {
             let a = u32::from(self.hints.alpha);

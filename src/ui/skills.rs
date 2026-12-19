@@ -1,16 +1,37 @@
 use super::*;
 impl Ui {
+    pub(super) fn sheet_label(&mut self, title: &str, right: &str) {
+        self.rect([0, 216, 520, 504], 0x09080a, 255);
+        self.rect([0, 216, 520, 31], 0xffa400, 255);
+        self.align([6, 215, 283, 32], INK, 25., title, 0.);
+        self.align([287, 215, 226, 32], INK, 24., right, 1.);
+    }
+    pub(super) fn sheet_sort(&mut self, labels: &[&str], row: usize) {
+        self.rect([0, 247, 520, 367], INK, 168);
+        let top = 442 - labels.len() as i32 * 24;
+        self.rect([60, top - 35, 400, 35], 0xffa400, 255);
+        self.text([60, top - 35, 400, 35], INK, 27., "Sort");
+        for (i, label) in labels.iter().enumerate() {
+            self.destination([60, top + 48 * i as i32, 400, 48], label, i, i == row, true);
+        }
+    }
+    pub(super) fn sheet_footer(&mut self, lines: &[String; 2], keys: &[Action]) {
+        for (i, s) in lines.iter().enumerate() {
+            self.align(
+                [6, 615 + 29 * i as i32, 508, 29],
+                if i == 0 { PAPER } else { GOLD },
+                25.,
+                s,
+                0.,
+            );
+        }
+        self.actions_at(keys, 515, 676);
+    }
     pub(super) fn skills(&mut self, v: &crate::camp::Skills) {
-        self.heading("Skill", v.macca);
-        self.detail_window();
         let (caster, _) = &v.list[v.row];
-        self.align([22, 548, 490, 40], PAPER, 30., &caster.name, 0.);
-        self.align(
-            [525, 548, 214, 40],
-            GOLD,
-            28.,
+        self.sheet_label(
+            &format!("Skill    /    {}", caster.name),
             &format!("{} / {}", v.start + v.row + 1, v.count),
-            1.,
         );
         for active in [false, true] {
             for (i, (owner, entry)) in v
@@ -19,48 +40,44 @@ impl Ui {
                 .enumerate()
                 .filter(|(i, _)| (*i == v.row) == active)
             {
-                let dy = if active { 4 } else { 0 };
-                let x = 762 - dy * 3;
-                let y = 80 + 46 * i as i32 - dy;
-                let h = 42 + 2 * dy;
-                self.plate([x, y, 78, h], active);
+                let grow = (self.motion.lift(i) * 3.).round() as i32;
+                let y = 249 + 33 * i as i32 - grow;
+                let h = 32 + 2 * grow;
+                let x = 11 - 3 * grow;
+                self.rect([x, y, 67, h], if active { LIME } else { INK }, 255);
                 self.art.eye(
                     &mut self.canvas,
                     owner.species,
-                    [x + 6, y + h / 2 - 16, 64, 32],
+                    [x + 3, y + h / 2 - 15, 60, 30],
                     1.,
                 );
-                self.move_row(entry, [x + 80, y, 409 + 3 * dy, h], active);
+                self.move_row(entry, [x + 67, y, 520 - x - 67, h], active);
                 if v.sort.is_none() {
                     self.hits
-                        .push(([x, y, 489 + 3 * dy, h], Intent::Move(v.start + i)));
+                        .push(([x, y, 520 - x, h], Intent::Move(v.start + i)));
                 }
             }
         }
         if let Some(row) = v.sort {
-            self.rect([744, 64, 514, 528], INK, 145);
-            self.plate([819, 131, 370, 394], false);
-            self.text([820, 132, 368, 46], GOLD, 33., "Sort");
-            for (i, label) in [
-                "Skill Type",
-                "Owner",
-                "MP Cost",
-                "Effect",
-                "Range",
-                "Alphabetic",
-            ]
-            .iter()
-            .enumerate()
-            {
-                self.row(
-                    [825, 181 + 56 * i as i32, 358, 53],
-                    label,
-                    i == row,
-                    31.,
-                    Some(Intent::Move(i)),
-                );
-            }
+            self.sheet_sort(
+                &[
+                    "Skill Type",
+                    "Owner",
+                    "MP Cost",
+                    "Effect",
+                    "Range",
+                    "Alphabetic",
+                ],
+                row,
+            );
         }
-        self.camp_help(&v.help, &v.keys);
+        let mut lines = v.help.lines();
+        self.sheet_footer(
+            &[
+                lines.next().unwrap_or_default().into(),
+                lines.next().unwrap_or_default().into(),
+            ],
+            &v.keys,
+        );
     }
 }

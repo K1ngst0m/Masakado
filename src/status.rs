@@ -93,7 +93,7 @@ impl Status {
     pub fn read(m: &Memory) -> Option<Self> {
         let c = ptr(m, 0x43da90)?;
         let mode = m.plain_read32(c + 0x18)?;
-        if !matches!(mode, 20 | 33 | 24) {
+        if !matches!(mode, 20 | 29 | 33 | 24) {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
@@ -103,6 +103,16 @@ impl Status {
             Some(View::Actions(k)) => k,
             _ => Vec::new(),
         };
+        // Fusion owns H independently of the camp roster. During phase 31
+        // the parent is sliding out and the incoming tab may still be empty.
+        if mode == 29 {
+            let fusion = ptr(m, 0x43dd68)?;
+            if m.plain_read32(fusion + 0x400)? != 32 {
+                return None;
+            }
+            let name = crate::mido::Demon::read(m, half(m, h + 0x47e)?)?.name;
+            return Self::detail(m, s, h, name, keys);
+        }
         // Book has its own phase and can retain a different stock selection.
         if mode == 33 {
             let book = ptr(m, ptr(m, 0x43da10)? + 0x18)?;

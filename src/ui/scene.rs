@@ -14,6 +14,20 @@ impl Ui {
         let (top, left) = ((720 - h) / 2, (1280 - w) / 2);
         let mut out = Vec::new();
         let mut add = |source, dest| out.push(Region { source, dest });
+        let talking = matches!(
+            self.previous.tag().0,
+            "book_prompt" | "book_confirm" | "book_notice" | "fusion_notice"
+        );
+        let sheet = match &self.previous {
+            View::Status(_) | View::Skills(_) | View::Book(_) => true,
+            View::Mido(v) => {
+                matches!(
+                    v.tag,
+                    "fusion_pairs" | "fusion_notice" | "fusion_inherit" | "fusion_confirm"
+                ) || v.tag == "fusion_sort" && !v.pairs.is_empty()
+            }
+            _ => false,
+        };
         match &self.previous {
             View::Files { .. } => {
                 // Retain the complete preview above two selectable files.
@@ -23,25 +37,40 @@ impl Ui {
                 let x = (1280 - width) / 2;
                 add([399, 0, 1, 224], [left, top, x - left, height]);
                 add([0, 0, 400, 224], [x, top, width, height]);
-                add([399, 0, 1, 224], [x + width, top, 1280 - left - (x + width), height]);
+                add(
+                    [399, 0, 1, 224],
+                    [x + width, top, 1280 - left - (x + width), height],
+                );
             }
-            View::Status(_) | View::Skills(_) => {
+            _ if sheet => {
                 // Keep the portrait at native height including the original
                 // overlapping wings and header. Reflow vitals beside attributes.
+                // Keep the overlap at the name band, then start just
+                // beyond the native MP readout to avoid duplicating digits.
                 let right = 1280 - left;
-                let width = (226 * h + 120) / 240;
-                let x = right - width;
-                if x > 520 {
-                    add([174, 0, 1, 240], [520, top, x - 520, h]);
-                }
-                add([174, 0, 226, 240], [x, top, width, h]);
+                let width = (209 * h + 120) / 240;
+                let seam = right - width;
+                let cutoff = if talking { 163 } else { 240 };
+                let edge = (cutoff * h + 120) / 240;
+                add([191, 0, 209, cutoff], [seam, top, width, edge]);
+                let wing = (17 * h + 120) / 240;
+                add(
+                    [174, 0, 17, 36],
+                    [seam - wing, top, wing, (36 * h + 120) / 240],
+                );
                 add([0, 11, 174, 23], [0, 0, 520, 69]);
                 add([0, 35, 190, 80], [0, 76, 266, 112]);
-                add([0, 115, 180, 104], [268, 70, 252, 146]);
+                let rows = if talking { 48 } else { 104 };
+                add([0, 115, 180, rows], [268, 70, 252, (rows * 7 + 2) / 5]);
+                if talking {
+                    let dw = (h * 400 / 240).min(w);
+                    add(
+                        [0, 163, 400, 77],
+                        [(1280 - dw) / 2, top + edge, dw, h - edge],
+                    );
+                }
             }
-            View::Book(_) | View::Mido(_) | View::Shop(_) => {
-                add([0, 0, 400, 240], [20, 110, 720, 432])
-            }
+            View::Shop(_) => add([0, 0, 400, 240], [20, 110, 720, 432]),
             _ => (),
         }
         out

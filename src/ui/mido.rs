@@ -2,259 +2,312 @@ use super::*;
 use crate::mido::{Demon, Page};
 
 impl Ui {
-    fn demon_line(&mut self, x: i32, y: i32, d: &Demon, active: bool) {
+    pub(super) fn mido_header(&mut self, x: i32, y: i32, w: i32, title: &str, tail: &str) {
+        self.rect([x, y, w, 36], 0x040507, 255);
+        self.rect([x, y + 34, w, 2], 0xffa800, 255);
+        let extra = if tail.is_empty() {
+            0
+        } else {
+            (tail.chars().count() as i32 * 14 + 20).min(w / 2)
+        };
+        self.align([x + 5, y, w - extra - 10, 34], GOLD, 29., title, 0.);
+        if extra > 0 {
+            self.align([x + w - extra - 4, y, extra, 34], PAPER, 24., tail, 1.);
+        }
+    }
+    pub(super) fn mido_row(&mut self, b: Box2, on: bool) {
+        let [x, y, w, h] = b;
+        self.rect(b, if on { 0x030406 } else { 0xe9e8eb }, 255);
+        if on {
+            self.rect([x, y, 4, h], LIME, 255);
+        } else {
+            self.art
+                .sprite(&mut self.canvas, "partypanel", 2, 0, b, 0.15);
+            self.rect([x, y + h - 1, w, 1], 0x767578, 255);
+        }
+    }
+    pub(super) fn mido_help(&mut self, x: i32, y: i32, w: i32, lines: &[String; 2]) {
+        if lines.iter().all(String::is_empty) {
+            return;
+        }
+        let h = if lines[1].is_empty() { 32 } else { 58 };
+        self.rect([x, y, w, h], 0x0b0b0d, 250);
+        for (i, line) in lines.iter().enumerate() {
+            self.align([x + 5, y + 29 * i as i32, w - 10, 30], PAPER, 24., line, 0.);
+        }
+    }
+    fn component(&mut self, x: i32, y: i32, d: &Demon, on: bool, book: bool) {
         self.art
-            .eye(&mut self.canvas, d.id, [x + 5, y + 13, 64, 32], 1.);
+            .eye(&mut self.canvas, d.id, [x, y + 10, 64, 32], 1.);
         self.align(
-            [x + 73, y + 1, 155, 31],
-            if active { LIME } else { PAPER },
-            28.,
+            [x + 65, y, 157, 27],
+            if on { LIME } else { INK },
+            27.,
             &d.name,
             0.,
         );
+        let info = format!("Lv.{}  {}", d.level, d.race);
         self.align(
-            [x + 73, y + 30, 155, 25],
-            GOLD,
+            [x + 65, y + 25, if book { 105 } else { 161 }, 24],
+            if on { PAPER } else { 0x383238 },
             22.,
-            &format!("Lv.{}  {}", d.level, d.race),
+            &info,
             0.,
         );
-    }
-    fn mido_button(&mut self, b: Box2, index: usize, active: bool, horizontal: bool) {
-        self.plate(b, active);
-        self.hits.push((
-            b,
-            if horizontal {
-                Intent::Camp(index)
-            } else {
-                Intent::Move(index)
-            },
-        ))
-    }
-    pub(super) fn mido(&mut self, v: &Page) {
-        self.canvas
-            .data_mut()
-            .copy_from_slice(self.panel.backdrop.data());
-        self.detail_window();
-        self.rect([20, 48, 1238, 45], 0x090b0e, 235);
-        self.rect([20, 92, 1238, 3], 0xffa800, 255);
-        self.align([35, 48, 690, 44], GOLD, 35., &v.heading, 0.);
-        let first_hit = self.hits.len();
-        let rows = v.rows.len();
-        let focus = v.row;
-        let first = focus.saturating_sub(6).min(rows.saturating_sub(8));
-        if matches!(
-            v.tag,
-            "fusion_conditions" | "fusion_filter" | "fusion_result"
-        ) {
-            self.align(
-                [729, 50, 348, 38],
-                GOLD,
-                27.,
-                &format!("Fusion Possible    Lv. {}", v.limit),
-                1.,
-            );
+        if book {
+            self.rect([x + 170, y + 26, 50, 22], 0x57266f, 255);
+            self.text([x + 170, y + 26, 50, 22], PAPER, 19., "Book");
         }
-        let total = v.total.max(rows);
-        if (total > 8 || v.tag == "fusion_result") && v.tag != "fusion_inherit" {
-            self.align(
-                [1090, 50, 158, 38],
-                PAPER,
-                27.,
-                &format!("{} / {}", v.start + focus + 1, total),
-                1.,
+    }
+    fn combinations(&mut self, v: &Page) {
+        let notice = v.tag == "fusion_notice";
+        let count = if notice { 4 } else { 7 };
+        let first = v
+            .row
+            .saturating_sub(count / 2)
+            .min(v.pairs.len().saturating_sub(count));
+        self.mido_header(
+            0,
+            216,
+            520,
+            "Combination",
+            &format!("{} / {}", v.row + 1, v.pairs.len()),
+        );
+        for (i, pair) in v.pairs.iter().enumerate().skip(first).take(count) {
+            let on = i == v.row;
+            let x = 12 - (12. * self.motion.lift(i)).round() as i32;
+            let y = 252 + 51 * (i - first) as i32;
+            let b = [x, y, 520 - x, 51];
+            self.mido_row(b, on);
+            let from = &v.rows[i];
+            self.component(
+                x + 8,
+                y,
+                &pair[0],
+                on,
+                from.starts_with("Left") || from.starts_with("Both"),
             );
-        }
-        if v.horizontal && v.tag != "fusion_result" {
-            self.text([769, 110, 486, 43], GOLD, 29., "Recommended");
-            for (i, (pair, result)) in v.pairs.iter().zip(&v.results).take(3).enumerate() {
-                let y = 158 + i as i32 * 72;
-                self.plate([769, y, 486, 65], false);
-                for (k, d) in pair.iter().enumerate() {
-                    self.art.eye(
-                        &mut self.canvas,
-                        d.id,
-                        [781 + k as i32 * 102, y + 12, 80, 40],
-                        1.,
-                    );
-                }
-                self.text([860, y, 25, 63], GOLD, 27., "+");
-                self.text([963, y, 30, 63], GOLD, 27., "=");
-                self.demon_line(1004, y + 3, result, false);
-            }
-            for (i, label) in v.rows.iter().enumerate() {
-                let x = 1012 - 61 * rows as i32 + 122 * i as i32;
-                let y = 426 - (15. * self.motion.lift(i)).round() as i32;
-                let on = focus == i;
-                self.mido_button([x, y, 115, 108], i, on, true);
-                self.art.command(
-                    &mut self.canvas,
-                    label,
-                    false,
-                    [x + 30, y + 8, 55, 55],
-                    false,
-                );
-                self.text(
-                    [x, y + 68, 115, 35],
-                    if on { LIME } else { PAPER },
-                    29.,
-                    label,
-                );
-            }
-        } else if matches!(v.tag, "fusion_pairs" | "fusion_notice") {
-            if let Some(d) = v.results.first() {
-                self.demon_line(775, 106, d, true);
-                self.align([1005, 108, 246, 50], GOLD, 24., &v.rows[focus], 1.);
-            }
-            let from = focus.saturating_sub(4).min(rows.saturating_sub(6));
-            for (i, pair) in v.pairs.iter().enumerate().skip(from).take(6) {
-                let y = 169 + (i - from) as i32 * 63;
-                let on = i == focus;
-                self.mido_button([766, y, 491, 58], i, on, false);
-                self.demon_line(774, y, &pair[0], on);
-                self.text([997, y, 27, 56], GOLD, 26., "+");
-                self.demon_line(1026, y, &pair[1], on);
-            }
-        } else if v.tag == "fusion_result" {
-            for (i, d) in v.results.iter().enumerate() {
-                let on = i == focus;
-                let color = if d.level > v.limit { 0xff8073 } else { GOLD };
-                let name = if on { LIME } else { PAPER };
-                if v.horizontal {
-                    let step = (492 / rows as i32).min(430);
-                    let x = 1012 - rows as i32 * step / 2 + step * i as i32;
-                    let y = 143 - (self.motion.lift(i) * 16.).round() as i32;
-                    let width = step - 6;
-                    self.mido_button([x, y, width, 389], v.start + i, on, true);
-                    self.text([x, y + 3, width, 43], name, 31., &d.name);
-                    let w = (width - 6).min(160);
-                    self.art.fusion_portrait(
-                        &mut self.canvas,
-                        d.id,
-                        [x + (width - w) / 2, y + 48, w, 258],
-                        if d.level > v.limit { 0.66 } else { 1. },
-                    );
-                    if v.unregistered[i] {
-                        self.rect([x + 4, y + 273, 72, 30], 0xab190b, 240);
-                        self.text([x + 4, y + 273, 72, 30], PAPER, 24., "NEW");
-                    }
-                    self.text(
-                        [x, y + 307, width, 35],
-                        color,
-                        28.,
-                        &format!("Lv.{}", d.level),
-                    );
-                    self.text([x, y + 342, width, 38], PAPER, 27., &d.race);
-                } else {
-                    let y = 116 + i as i32 * 53;
-                    let x = 780 - (self.motion.lift(i) * 14.).round() as i32;
-                    self.mido_button([x, y, 1255 - x, 48], v.start + i, on, false);
-                    self.art
-                        .eye(&mut self.canvas, d.id, [x + 7, y + 8, 64, 32], 1.);
-                    self.text([x + 74, y, 76, 48], color, 25., &format!("Lv.{}", d.level));
-                    self.align([x + 150, y, 113, 48], GOLD, 25., &d.race, 0.);
-                    self.align([x + 263, y, 144, 48], name, 29., &d.name, 0.);
-                    if v.unregistered[i] {
-                        self.rect([1186, y + 9, 63, 30], 0xab190b, 240);
-                        self.text([1186, y + 9, 63, 30], PAPER, 22., "NEW");
-                    }
-                }
-            }
-        } else if let Some((labels, parent)) = &v.parent {
-            for (i, label) in labels.iter().enumerate() {
-                let y = 116 + i as i32 * 53;
-                self.plate([766, y, 242, 48], false);
-                self.align(
-                    [771, y, 234, 48],
-                    if i == *parent { LIME } else { PAPER },
-                    26.,
-                    label,
-                    0.,
-                );
-            }
-            for (i, label) in v.rows.iter().enumerate() {
-                let y = 116 + i as i32 * 53;
-                let on = i == focus;
-                self.mido_button([1013, y, 242, 48], v.start + i, on, false);
-                self.align(
-                    [1018, y, 232, 48],
-                    if on { LIME } else { PAPER },
-                    29.,
-                    label,
-                    0.,
-                );
-            }
-        } else if matches!(v.tag, "fusion_inherit" | "fusion_confirm") {
-            let choices = if v.tag == "fusion_confirm" {
-                &v.staged
-            } else {
-                &v.candidates
-            };
-            let active = if v.tag == "fusion_confirm" {
-                "Skills"
-            } else {
-                "Parent Skills"
-            };
-            self.text([765, 102, 490, 42], GOLD, 30., active);
-            for (i, e) in choices.iter().enumerate().skip(first).take(8) {
-                let y = 147 + (i - first) as i32 * 48;
-                let on = focus == i;
-                let x = 779 - (self.motion.lift(i) * 13.).round() as i32;
-                let b = [x, y, 1255 - x, 43];
-                self.move_row(e, b, on);
-                if v.staged.contains(e) && v.tag == "fusion_inherit" {
-                    self.rect([x + 4, y + 2, 4, 39], LIME, 255);
-                }
+            self.text([239, y, 38, 51], if on { GOLD } else { INK }, 28., "+");
+            self.component(
+                282,
+                y,
+                &pair[1],
+                on,
+                from.starts_with("Right") || from.starts_with("Both"),
+            );
+            if !notice {
                 self.hits.push((b, Intent::Move(i)));
             }
-            if v.tag == "fusion_inherit" {
-                let names = v
-                    .staged
-                    .iter()
-                    .map(|e| e.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("   /   ");
-                self.align([731, 48, 514, 44], LIME, 27., &names, 0.);
+        }
+    }
+    fn inheritance(&mut self, v: &Page) {
+        let confirm = v.tag == "fusion_confirm";
+        let entries = if confirm { &v.staged } else { &v.candidates };
+        let first = v.row.saturating_sub(6).min(entries.len().saturating_sub(8));
+        let right = if confirm { 0 } else { 246 };
+        if !confirm {
+            self.mido_header(0, 216, 242, "Inheriting", &v.staged.len().to_string());
+            for (i, e) in v.staged.iter().enumerate().take(8) {
+                self.move_row(e, [0, 252 + 44 * i as i32, 242, 43], false);
             }
+            if v.staged.len() < 8 {
+                let y = 252 + 44 * v.staged.len() as i32;
+                self.rect([0, y, 242, 43], LIME, 255);
+                self.text([0, y, 242, 43], INK, 28., "···");
+            }
+        }
+        self.mido_header(
+            right,
+            216,
+            520 - right,
+            if confirm { "Skills" } else { "Parent Skills" },
+            &format!("{} / {}", v.row + 1, entries.len()),
+        );
+        for (i, e) in entries.iter().enumerate().skip(first).take(8) {
+            let y = 252 + 44 * (i - first) as i32;
+            let x = right + 10 - (10. * self.motion.lift(i)).round() as i32;
+            let b = [x, y, 520 - x, 43];
+            self.move_row(e, b, i == v.row);
+            if !confirm && v.staged.contains(e) {
+                self.rect([x + 1, y + 1, 5, 41], 0xffad00, 255);
+            }
+            self.hits.push((b, Intent::Move(i)));
+        }
+        self.mido_help(0, 609, 520, &v.help);
+    }
+    fn recommended(&mut self, v: &Page) {
+        self.mido_header(
+            20,
+            20,
+            430,
+            "Recommended",
+            &format!("Fusion Lv. {}", v.limit),
+        );
+        for (i, (pair, d)) in v.pairs.iter().zip(&v.results).take(3).enumerate() {
+            let y = 56 + 54 * i as i32;
+            self.mido_row([20, y, 430, 54], false);
+            for (j, source) in pair.iter().enumerate() {
+                self.art.eye(
+                    &mut self.canvas,
+                    source.id,
+                    [30 + 86 * j as i32, y + 12, 60, 30],
+                    1.,
+                );
+            }
+            self.text([89, y, 27, 54], INK, 24., "+");
+            self.text([177, y, 29, 54], INK, 24., "=");
+            self.component(215, y, d, false, false);
+        }
+        let n = v.rows.len() as i32;
+        for (i, label) in v.rows.iter().enumerate() {
+            let x = 235 - 53 * n + 106 * i as i32;
+            let y = 250 - (self.motion.lift(i) * 14.).round() as i32;
+            let b = [x, y, 103, 102];
+            let on = i == v.row;
+            self.rect(b, if on { LIME } else { 0x0b0d0e }, 245);
+            self.art
+                .command(&mut self.canvas, label, false, [x + 23, y + 7, 57, 57], on);
+            self.text(
+                [x, y + 64, 103, 36],
+                if on { INK } else { PAPER },
+                28.,
+                label,
+            );
+            self.hits.push((b, Intent::Camp(i)));
+        }
+        self.mido_help(20, 356, 430, &v.help);
+    }
+    fn result_cards(&mut self, v: &Page) {
+        let n = v.results.len() as i32;
+        // Split four candidates around Mido, leaving his face and speech clear.
+        for (i, d) in v.results.iter().enumerate() {
+            let x = match (n, i) {
+                (1, _) | (2, 0) => 116,
+                (2, 1) => 967,
+                (_, 0) => 19,
+                (_, 1) => 225,
+                (_, 2) => 855,
+                _ => 1061,
+            };
+            let y = 75 - (14. * self.motion.lift(i)).round() as i32;
+            let b = [x, y, 199, 311];
+            let on = i == v.row;
+            self.rect(b, if on { LIME } else { 0xf2a000 }, 255);
+            self.rect([x + 3, y + 3, 193, 305], 0x070709, 255);
+            self.text(
+                [x + 3, y + 2, 193, 35],
+                if on { LIME } else { PAPER },
+                30.,
+                &d.name,
+            );
+            self.mido_row([x + 4, y + 38, 191, 228], false);
+            self.art.fusion_portrait(
+                &mut self.canvas,
+                d.id,
+                [x + 4, y + 38, 191, 228],
+                if d.level > v.limit { 0.66 } else { 1. },
+            );
+            if v.unregistered[i] {
+                self.rect([x + 4, y + 236, 66, 30], 0xa71305, 255);
+                self.text([x + 4, y + 236, 66, 30], PAPER, 24., "NEW");
+            }
+            self.text(
+                [x + 3, y + 267, 78, 41],
+                if d.level > v.limit { 0xff725b } else { GOLD },
+                26.,
+                &format!("Lv.{}", d.level),
+            );
+            self.text([x + 81, y + 267, 115, 41], PAPER, 25., &d.race);
+            self.hits.push((b, Intent::Camp(v.start + i)));
+        }
+    }
+    fn search_mido(&mut self, v: &Page) {
+        let sheet = v.tag == "fusion_sort" && !v.pairs.is_empty();
+        let (x, y, w) = if sheet { (16, 225, 504) } else { (20, 20, 426) };
+        let total = v.total.max(v.rows.len());
+        let tail = if v.tag == "fusion_sort" {
+            String::new()
         } else {
-            for (i, label) in v.rows.iter().enumerate().skip(first).take(8) {
-                let x = 780 - (self.motion.lift(i) * 14.).round() as i32;
-                let y = 116 + (i - first) as i32 * 53;
-                let on = i == focus;
-                self.mido_button([x, y, 1255 - x, 48], v.start + i, on, false);
-                let mut right = 1250;
-                if let Some(value) = v.values.get(i) {
-                    right = 1040;
+            format!("Lv. {}    {}/{}", v.limit, v.start + v.row + 1, total)
+        };
+        self.mido_header(x, y, w, &v.heading, &tail);
+        let cards = v.horizontal && v.tag == "fusion_result";
+        if cards {
+            self.result_cards(v);
+        } else {
+            if let Some((labels, parent)) = &v.parent {
+                self.mido_header(834, 20, 426, "Conditions", "");
+                for (i, label) in labels.iter().enumerate() {
+                    let b = [834, 56 + 40 * i as i32, 426, 40];
+                    self.mido_row(b, false);
+                    self.align(b, if i == *parent { 0x81390a } else { INK }, 26., label, 0.);
+                }
+            }
+            for (i, label) in v.rows.iter().enumerate() {
+                let on = i == v.row;
+                let xx = x - (self.motion.lift(i) * 12.).round() as i32;
+                let yy = y + 36 + 40 * i as i32;
+                let b = [xx, yy, w + x - xx, 40];
+                let fg = if on { LIME } else { INK };
+                self.mido_row(b, on);
+                self.hits.push((b, Intent::Move(v.start + i)));
+                if v.tag == "fusion_result" {
+                    let d = &v.results[i];
+                    self.art
+                        .eye(&mut self.canvas, d.id, [xx + 6, yy + 5, 60, 30], 1.);
+                    self.text(
+                        [x + 68, yy, 54, 40],
+                        if d.level > v.limit { 0xdb4729 } else { fg },
+                        27.,
+                        &d.level.to_string(),
+                    );
+                    self.align([x + 122, yy, 101, 40], fg, 24., &d.race, 0.);
+                    self.align([x + 223, yy, 141, 40], fg, 27., label, 0.);
+                    if v.unregistered[i] {
+                        self.rect([x + 365, yy + 5, 60, 30], 0xab190b, 255);
+                        self.text([x + 365, yy + 5, 60, 30], PAPER, 23., "NEW");
+                    }
+                } else if let Some(value) = v.values.get(i).filter(|s| !s.is_empty()) {
+                    self.align([xx + 5, yy, x + 226 - xx, 40], fg, 26., label, 0.);
+                    self.rect([x + 232, yy + 2, 191, 36], 0x272528, 255);
                     self.align(
-                        [right, y, 204, 48],
-                        if value == "Don't specify" || value == "Off" {
-                            0xadb3ba
-                        } else {
-                            GOLD
-                        },
-                        28.,
+                        [x + 232, yy + 2, 191, 36],
+                        if on { LIME } else { PAPER },
+                        25.,
                         value,
                         1.,
                     );
+                } else {
+                    self.align([xx + 5, yy, w - 10, 40], fg, 27., label, 0.);
                 }
-                self.align(
-                    [x + 12, y, right - 12 - x, 48],
-                    if on { LIME } else { PAPER },
-                    31.,
-                    label,
-                    0.,
-                )
             }
         }
-        self.travel_help([20, 563, 1238, 76], &v.help);
-        if v.tag == "fusion_notice" {
-            self.hits.truncate(first_hit);
+        let foot = if cards {
+            392
+        } else {
+            y + 36 + v.rows.len() as i32 * 40
+        };
+        self.mido_help(x, foot, w, &v.help);
+    }
+    pub(super) fn mido(&mut self, v: &Page) {
+        let start = self.hits.len();
+        let sheet = matches!(
+            v.tag,
+            "fusion_pairs" | "fusion_notice" | "fusion_inherit" | "fusion_confirm"
+        ) || v.tag == "fusion_sort" && !v.pairs.is_empty();
+        match v.tag {
+            "fusion_pairs" | "fusion_notice" => self.combinations(v),
+            "fusion_inherit" | "fusion_confirm" => self.inheritance(v),
+            "mido" | "fusion_method" | "compendium_method" => self.recommended(v),
+            _ => self.search_mido(v),
         }
-        self.actions_at(&v.keys, 1258, 654);
-        // Keep the sheet throughout the skill transfer and page handoff.
-        // The outgoing cells cannot own clicks on the incoming page.
-        if matches!(v.phase, 16 | 33) {
-            self.hits.truncate(first_hit);
+        if sheet {
+            self.actions_at(&v.keys, 660, 674);
+        } else {
+            self.actions_at(&v.keys, 1258, 438);
+        }
+        if matches!(v.phase, 16 | 31 | 33) || v.tag == "fusion_notice" {
+            self.hits.truncate(start);
         }
     }
 }

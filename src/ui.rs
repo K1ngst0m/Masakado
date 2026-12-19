@@ -160,6 +160,7 @@ impl Ui {
             self.target_since = None;
         }
         let (context, row) = match view {
+            View::Skills(v) => (602, v.row),
             View::Files { row, .. } => (601, *row),
             View::Title {
                 row, audio: false, ..
