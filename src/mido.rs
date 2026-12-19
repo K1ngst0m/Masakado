@@ -473,6 +473,7 @@ impl Page {
             let id = u32::from(id);
             let (name, cost) = skill(m, id)?;
             Some(Entry {
+                rank: 0,
                 name,
                 icon: fusion_icon(m, id),
                 detail: format!("{cost} MP"),

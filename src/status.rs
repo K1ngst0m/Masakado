@@ -341,11 +341,17 @@ impl Status {
                 if count > 8 || (row != 0 && row >= count as usize) {
                     return None;
                 }
+                let hero = species == 0xffff;
                 let mut entries = vec![];
                 for i in 0..count {
                     let id = u32::from(half(m, h + 0x482 + 2 * i)?);
                     let (name, cost) = skill(m, id)?;
                     entries.push(Entry {
+                        rank: if hero {
+                            crate::battle::hero_rank(m, s, id)
+                        } else {
+                            0
+                        },
                         id: Some(id),
                         name,
                         icon: skill_icon(m, id),
@@ -355,7 +361,6 @@ impl Status {
                         help = split(&skill_help(m, id).unwrap_or_default());
                     }
                 }
-                let hero = species == 0xffff;
                 let mut future = vec![];
                 if !hero {
                     // Only affinity icons are public before the lesson.
@@ -390,6 +395,7 @@ impl Status {
                         help = split(&item.description(m));
                     }
                     entries.push(Entry {
+                        rank: 0,
                         name: item.name,
                         detail: crate::shop::GEAR[k].to_string(),
                         id: None,

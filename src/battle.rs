@@ -27,6 +27,7 @@ pub struct Battle {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
+    pub rank: u8,
     pub name: String,
     pub icon: Option<u16>,
     pub detail: String,
@@ -36,6 +37,7 @@ impl Entry {
     fn basic(name: &str, icon: u16) -> Self {
         Self {
             name: name.into(),
+            rank: 0,
             icon: Some(icon),
             detail: "0 MP".into(),
             id: None,
@@ -141,6 +143,16 @@ fn commands(m: &Memory, q: u32, actor: u32, count: u32) -> Option<Vec<&'static s
     }
     command_labels(mask, count)
 }
+// Flynn’s permanent table includes passives. Active lists are filtered and
+// sorted independently, so match by skill ID, never by displayed row.
+pub(crate) fn hero_rank(m: &Memory, s: u32, id: u32) -> u8 {
+    (0..8)
+        .find(|i| half(m, s + 0xc4 + 2 * i).map(u32::from) == Some(id))
+        .and_then(|i| byte(m, s + 0xd4 + i))
+        .unwrap_or(0)
+        .saturating_sub(1)
+}
+
 // Slot numbers can have holes after a knockout. MP belongs to the
 // acting slot, not the matching index in the compact member list.
 fn unavailable_skill(mp: Option<u16>, cost: u32, row: usize) -> u16 {
@@ -153,6 +165,7 @@ fn unavailable_skill(mp: Option<u16>, cost: u32, row: usize) -> u16 {
 
 fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<Entry>, usize)> {
     let actor = battle.actor as u32;
+    let hero = (actor == 0).then(|| ptr(m, 0x43e2ac)).flatten();
     let mp = battle
         .members
         .iter()
@@ -190,6 +203,7 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
         dimmed |= unavailable_skill(mp, cost, labels.len());
         let flags = skill_flags(m, id)?;
         labels.push(Entry {
+            rank: hero.map_or(0, |s| hero_rank(m, s, id)),
             name,
             icon: Some((flags & 31) as u16),
             detail: format!("{cost} MP"),
@@ -325,6 +339,7 @@ fn items(m: &Memory, q: u32, battle: &mut Battle) -> Option<(Vec<Entry>, usize)>
             dimmed |= 1 << (i - start);
         }
         rows.push(Entry {
+            rank: 0,
             name,
             icon: byte(m, record + 108).map(u16::from),
             detail: format!("×{owned}"),
@@ -477,6 +492,7 @@ impl Battle {
             {
                 Some((
                     vec![Entry {
+                        rank: 0,
                         name: "Scout".into(),
                         icon: Some(14),
                         detail: String::new(),

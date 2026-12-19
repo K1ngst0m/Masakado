@@ -70,6 +70,7 @@ mod tests {
     fn modal_owns_clicks_and_releases_confirm() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let entry = Entry {
+            rank: 0,
             name: "A".into(),
             detail: "5 MP".into(),
             icon: None,

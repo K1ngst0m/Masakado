@@ -49,11 +49,6 @@ impl Ui {
                 if active {
                     self.rect([x, y + h - 3, 67, 3], 0xc3080a, 255);
                 }
-                if skill.rank > 0 {
-                    let plate = [x + 89, y + h / 2, 22, 15];
-                    self.rect(plate, 0, 212);
-                    self.iv_number(plate, 0xa6ff00, &format!("+{}", skill.rank), 0.);
-                }
                 if v.sort.is_none() && !v.keys.is_empty() {
                     self.hits
                         .push(([x, y, 490 - x, h], Intent::Move(v.start + i)));

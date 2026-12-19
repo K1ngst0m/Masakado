@@ -172,9 +172,34 @@ pub struct Level {
     pub old: [u16; 7],
     pub new: [u16; 7],
 }
+// A single victory can advance Flynn and several demons. The results
+// controller keeps one record per recipient, followed by count and cursor.
+fn reward_offset(count: u32, cursor: u32) -> Option<u32> {
+    (count <= 25 && cursor < count).then(|| 0x3654 + cursor * 0x620)
+}
+
+fn reward(m: &Memory, r: u32) -> Option<u32> {
+    let offset = reward_offset(m.plain_read32(r + 0xcf74)?, m.plain_read32(r + 0xcf78)?)?;
+    r.checked_add(offset)
+}
+
+#[test]
+fn consecutive_level_ups_use_distinct_rewards() {
+    assert_eq!(reward_offset(1, 0), Some(0x3654));
+    assert_eq!(reward_offset(2, 1), Some(0x3c74));
+    assert_eq!(reward_offset(25, 24).unwrap() + 0x620, 0xcf74);
+    assert_eq!(reward_offset(2, 2), None);
+    assert_eq!(reward_offset(0, 0), None);
+    assert_eq!(reward_offset(u32::MAX, u32::MAX - 1), None);
+}
+
 pub fn level(m: &Memory) -> Option<View> {
     let r = ptr(m, 0x44dc20)?;
-    if m.plain_read32(r + 0x352c)? != 10 || m.plain_read32(r + 0x3654)? & 255 != 255 {
+    if m.plain_read32(r + 0x352c)? != 10 {
+        return None;
+    }
+    let record = reward(m, r)?;
+    if byte(m, record)? != 255 {
         return None;
     }
     let p = ptr(m, 0x43e2ac)?;
@@ -200,7 +225,7 @@ pub fn level(m: &Memory) -> Option<View> {
     }
     let (mut old, mut new) = ([0; 7], [0; 7]);
     for i in 0..7 {
-        old[i] = half(m, r + 0x366a + 2 * i as u32)?;
+        old[i] = half(m, record + 0x16 + 2 * i as u32)?;
         new[i] = half(m, p + 0xa2 + 2 * i as u32)?;
     }
     Some(View::Level(Level {
@@ -437,6 +462,7 @@ fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::battle::Entry>>
             let id = u32::from(half(m, addr + 2 * i)?);
             if matches!(id, 0 | 65535) {
                 return Some(Entry {
+                    rank: 0,
                     name: "---".into(),
                     icon: None,
                     detail: String::new(),
@@ -445,6 +471,7 @@ fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::battle::Entry>>
             }
             let (name, cost) = skill(m, id)?;
             Some(Entry {
+                rank: 0,
                 name,
                 icon: lesson_icon(m, id),
                 detail: format!("{cost} MP"),
@@ -504,7 +531,7 @@ pub fn lesson(m: &Memory) -> Option<View> {
     {
         return None;
     }
-    let stock = byte(m, l + 0x3654)?;
+    let stock = byte(m, reward(m, l)?)?;
     if stock >= 24 {
         return None;
     }
@@ -522,7 +549,7 @@ pub fn lesson(m: &Memory) -> Option<View> {
     let mut learning = false;
     let mut pending = false;
     let mut marks = (0, 0, 0);
-    let (offered, staged, source, dest) = if stage != 17 {
+    let (offered, mut staged, source, dest) = if stage != 17 {
         let h = ptr(m, 0x44e190)?;
         if byte(m, h + 0x3fc)? != 1 || u32::from(half(m, h + 0x47e)?) != id {
             return None;
@@ -576,6 +603,11 @@ pub fn lesson(m: &Memory) -> Option<View> {
             m.plain_read32(w + 0x20)? as usize,
         )
     };
+    for (i, entry) in staged.iter_mut().enumerate() {
+        if let Some(id) = entry.id {
+            entry.rank = crate::battle::hero_rank(m, s, id).saturating_add((marks.1 >> i) & 1);
+        }
+    }
     if source >= offered.len() || (!staged.is_empty() && dest >= staged.len()) {
         return None;
     }
@@ -637,6 +669,7 @@ mod lesson_tests {
     fn entries(ids: &[u32]) -> Vec<Entry> {
         ids.iter()
             .map(|id| Entry {
+                rank: 0,
                 name: String::new(),
                 icon: None,
                 detail: String::new(),

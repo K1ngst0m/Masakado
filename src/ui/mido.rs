@@ -179,6 +179,7 @@ impl Ui {
                 1.,
             );
         }
+        self.skill_rank(x + 30, mid, e.rank);
         let colour = match (staged, focus) {
             (true, true) => 0x6eff00,
             (true, false) => 0x168400,

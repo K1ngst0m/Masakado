@@ -380,6 +380,7 @@ mod tests {
             dimmed: 0b011000,
             list: (0..6)
                 .map(|i| crate::battle::Entry {
+                    rank: 0,
                     name: i.to_string(),
                     detail: "×1".to_string(),
                     id: None,

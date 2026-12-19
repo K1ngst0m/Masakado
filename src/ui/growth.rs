@@ -328,6 +328,7 @@ mod tests {
 
     fn sample() -> Lesson {
         let e = crate::battle::Entry {
+            rank: 0,
             id: Some(1),
             icon: None,
             name: "Agi".to_owned(),

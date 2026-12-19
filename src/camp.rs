@@ -466,6 +466,7 @@ impl Inventory {
                 }
             }
             list.push(crate::battle::Entry {
+                rank: 0,
                 name,
                 detail,
                 icon: Some(icon),
@@ -524,7 +525,6 @@ pub struct Skills {
 pub struct FieldSkill {
     pub caster: Hero,
     pub entry: crate::battle::Entry,
-    pub rank: u8,
     pub cost: u32,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -586,20 +586,14 @@ fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
         i @ 0..24 => unit(m, s, i as u8)?,
         _ => return None,
     };
-    let mut rank = 0;
-    if owner.species == 0 {
-        for i in 0..8 {
-            if u32::from(half(m, s + 0xc4 + i * 2)?) == id {
-                rank = byte(m, s + 0xd4 + i)?.saturating_sub(1);
-                break;
-            }
-        }
-    }
     Some(FieldSkill {
-        caster: owner,
         cost,
-        rank,
         entry: crate::battle::Entry {
+            rank: if owner.species == 0 {
+                crate::battle::hero_rank(m, s, id)
+            } else {
+                0
+            },
             name,
             icon: if id >= 401 {
                 Some(49)
@@ -609,6 +603,7 @@ fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
             detail: format!("{cost} MP"),
             id: Some(id),
         },
+        caster: owner,
     })
 }
 impl Skills {

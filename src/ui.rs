@@ -426,6 +426,13 @@ impl Ui {
             }
         }
     }
+    fn skill_rank(&mut self, right: i32, mid: i32, rank: u8) {
+        if rank > 0 {
+            let plate = [right - 22, mid, 22, 15];
+            self.rect(plate, 0, 228);
+            self.iv_number(plate, 0xa6ff00, &format!("+{rank}"), 0.);
+        }
+    }
     fn move_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool) {
         self.move_ink(entry, area, on, false);
     }
@@ -451,6 +458,7 @@ impl Ui {
                 1.,
             );
         }
+        self.skill_rank(x + 44, mid, entry.rank);
         let right = x + w - 7;
         let cost = entry.detail.strip_suffix(" MP");
         let label_width = w - if cost.is_some() {

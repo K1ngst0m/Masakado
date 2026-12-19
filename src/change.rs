@@ -71,6 +71,7 @@ impl SkillChange {
             let id = u32::from(half(m, addr)?);
             let (name, mp) = skill(m, id)?;
             Some(Entry {
+                rank: 0,
                 name,
                 detail: format!("{mp} MP"),
                 id: Some(id),
