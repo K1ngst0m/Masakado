@@ -42,6 +42,9 @@ pub struct Desktop {
     // Keep the Vulkan queue alive until the SDL renderer is gone.
     pub shared: Option<std::sync::Arc<zakuro_gpu::SharedDevice>>,
     pub direct: u64,
+    // Optional host timings. They include queue and swapchain waits, not
+    // device timestamps. Extra cadence samples are counted on the same tick.
+    pub stages: Option<[u128; 4]>,
     pub capture: Option<std::path::PathBuf>,
     pub host_copy: u64,
     events: sdl3::EventPump,
@@ -115,6 +118,7 @@ impl Desktop {
             canvas,
             shared,
             direct: 0,
+            stages: crate::developer_env("TIMING").map(|_| [0; 4]),
             capture: None,
             host_copy: 0,
             events,
@@ -233,6 +237,7 @@ impl Desktop {
         let Some(path) = self.capture.take() else {
             return Ok(());
         };
+        let began = Instant::now();
         let image = self
             .canvas
             .read_pixels(None)?
@@ -244,7 +249,12 @@ impl Desktop {
                 .flat_map(|row| row[..w as usize * 4].iter().copied())
                 .collect()
         });
-        crate::save(&path, &(std::sync::Arc::new(rgba), w, h))
+        crate::save(&path, &(std::sync::Arc::new(rgba), w, h))?;
+        // Readback and encoding must not raise the adaptive render budget.
+        if let Some(started) = &mut self.playback.started {
+            *started += began.elapsed();
+        }
+        Ok(())
     }
     fn make_surface<'a>(
         &self,
@@ -270,6 +280,7 @@ impl Desktop {
         }
         let (w, h) = crate::ui::extent(aspect);
         let detail = ui.and_then(crate::ui::Ui::detail_rect);
+        let begin = self.stages.map(|_| Instant::now());
         let pixels = {
             let ui = if detail.is_some() { None } else { ui };
             let target = self.target(creator, pictures, (w, h))?;
@@ -292,6 +303,7 @@ impl Desktop {
             };
             s.display_top(&params)?
         };
+        let copied = begin.map(|_| Instant::now());
         let Some(rgba) = pixels else { return Ok(false) };
         let frame = pictures.composed.as_mut().ok_or("Missing Vulkan texture")?;
         if rgba.is_empty() {
@@ -311,6 +323,12 @@ impl Desktop {
             let res = self.draw_layer(creator, &mut pictures.details, ui, dst);
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
             res?;
+        }
+        if let (Some(t), Some(begin), Some(copied)) = (&mut self.stages, begin, copied) {
+            t[0] += copied.duration_since(begin).as_micros();
+            t[1] += copied.elapsed().as_micros();
+            t[2] += u128::from(extra);
+            t[3] = ui.map_or(0, |u| u.revision.into());
         }
         if extra {
             self.deadline += self.cadence.consume();

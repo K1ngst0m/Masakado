@@ -94,7 +94,7 @@ fn run() -> Result<()> {
     let mut controls = controls::Controls::default();
     let mut timing = if desktop.is_some() && developer_env("TIMING").is_some() {
         let mut f = BufWriter::new(fs::File::create(o.data.join("timing.tsv"))?);
-        writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate")?;
+        writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate\tinput_us\tcompose_us\tsdl_copy_us\textra\tui_revision")?;
         Some(f)
     } else {
         None
@@ -114,6 +114,9 @@ fn run() -> Result<()> {
     for frame in scene.start + 1..=o.frames {
         let started = std::time::Instant::now();
         let live = if let Some(d) = &mut desktop {
+            if let Some(t) = &mut d.stages {
+                *t = [0; 4];
+            }
             d.request_sample(&mut s.gpu);
             let Some(i) = d.poll(layout)? else { break };
             i
@@ -144,6 +147,7 @@ fn run() -> Result<()> {
                 u64::from(aspect.to_bits());
         }
         s.set_input(input);
+        let input_us = timing.as_ref().map_or(0, |_| started.elapsed().as_micros());
         let outcome = s.run_frame();
         let guest_end = std::time::Instant::now();
         if outcome != FrameOutcome::Completed {
@@ -290,7 +294,34 @@ fn run() -> Result<()> {
         if let Some(d) = desktop.as_mut() {
             if let Some(f) = &mut timing {
                 let (work, submit, reserve, starved, skipped) = d.timing();
-                writeln!(f,"{frame}\t{}\t{}\t{}\t{}\t{}\t{ui_us}\t{work}\t{submit}\t{reserve}\t{starved}\t{skipped}\t{}",view.tag().0,s.shows_between() as u8,dump as u8,(guest_end-started).as_micros(),(audio_end-guest_end).as_micros(),d.late)?;
+                let [compose, copy, extra, revision] = d.stages.unwrap_or_default();
+                let guest = (guest_end - started).as_micros().saturating_sub(input_us);
+                let view_audio = (audio_end - guest_end).as_micros();
+                writeln!(
+                    f,
+                    concat!(
+                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        "\t{}\t{}\t{}\t{}\t{}"
+                    ),
+                    frame,
+                    view.tag().0,
+                    s.shows_between() as u8,
+                    dump as u8,
+                    guest,
+                    view_audio,
+                    ui_us,
+                    work,
+                    submit,
+                    reserve,
+                    starved,
+                    skipped,
+                    d.late,
+                    input_us,
+                    compose,
+                    copy,
+                    extra,
+                    revision
+                )?;
             }
             d.pace(matches!(view, game::View::Hidden))
         }
