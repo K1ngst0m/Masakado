@@ -135,7 +135,7 @@ impl Ui {
         for (i, h) in &b.members {
             let i = *i;
             let actor = focus == Some(i);
-            let target = b.target == Some(i);
+            let target = b.target.is_some_and(|t| t.marked(i));
             let lift = (self.actor_motion.lift(i) * 8.).round() as i32;
             let area @ [x, y, w, height] = formation.bounds(i, lift);
             if actor {
@@ -165,8 +165,16 @@ impl Ui {
                 &h.level.to_string(),
                 1.,
             );
-            if b.target.is_some() {
-                self.hits.push((area, Intent::Ally(i)));
+            match b.target {
+                Some(crate::battle::AllyTarget::Single(_)) => {
+                    self.hits.push((area, Intent::Ally(i)))
+                }
+                Some(crate::battle::AllyTarget::Group(_))
+                    if target && b.keys.iter().any(|k| k.0 == Pad::A) =>
+                {
+                    self.hits.push((area, Intent::Key(Pad::A)))
+                }
+                _ => {}
             }
             let anchor = x + (w - 128) / 2;
             if let Some(pose) = self.feedback.visible.smirks[i] {
@@ -230,6 +238,46 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn group_healing_has_no_movable_cursor_or_hit_on_an_unmarked_card() {
+        use crate::battle::AllyTarget;
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let h = Hero {
+            species: 0,
+            smirk: false,
+            ailments: 0,
+            unit: 0,
+            name: "Flynn".into(),
+            hp: 65,
+            max_hp: 138,
+            mp: 25,
+            max_mp: 80,
+            level: 11,
+        };
+        let mut battle = Battle {
+            members: (0..4).map(|slot| (slot, h.clone())).collect(),
+            mode: 35,
+            target: Some(AllyTarget::Group([1, 1, 0, 1])),
+            keys: vec![Action(Pad::A, "OK")],
+            ..Default::default()
+        };
+        let formation = Formation::new(708, true);
+        let mut hits = |b: &Battle| {
+            ui.hits.clear();
+            ui.battle_cards(b, formation);
+            std::array::from_fn(|i| {
+                let [x, y, _, _] = formation.bounds(i, 0);
+                ui.hit(((x + 50) as f32 / 1280., (y + 90) as f32 / 720.), false)
+            })
+        };
+        let ok = Some(Intent::Key(Pad::A));
+        assert_eq!(hits(&battle), [ok, ok, None, ok]);
+        battle.keys.clear();
+        assert_eq!(hits(&battle), [None; 4]);
+        battle.mode = 34;
+        battle.target = Some(AllyTarget::Single(1));
+        assert_eq!(hits(&battle), [0, 1, 2, 3].map(|i| Some(Intent::Ally(i))));
+    }
     #[test]
     fn vitals_stay_inside_native_cutout() {
         assert_eq!(

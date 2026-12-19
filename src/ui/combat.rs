@@ -133,9 +133,9 @@ impl Clearance {
 
 // Some localized messages put the range after an effect in the
 // middle of the second line. Keep trailing status effects with it.
-fn target_help(help: &str, basic: bool) -> Option<(&str, &str)> {
+fn target_help(help: &str, show_effect: bool) -> Option<(&str, &str)> {
     let (detail, range) = help.split_at(help.find("Target:")?);
-    let header = if basic {
+    let header = if show_effect {
         detail.lines().next()?.trim()
     } else {
         ""
@@ -265,14 +265,14 @@ impl Ui {
         let lift = self.clearance.info_lift();
         if b.auto {
             self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, FOOT - 40 - lift);
-        } else if matches!(b.mode, 18 | 19 | 34) {
+        } else if matches!(b.mode, 18 | 19 | 34 | 35) {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
             }
             let mut keys_y = 450;
             if let Some(entry) = b.list.get(b.selected) {
                 let basic = matches!(entry.name.as_str(), "Attack" | "Shoot");
-                if let Some((detail, range)) = target_help(&b.help, basic) {
+                if let Some((detail, range)) = target_help(&b.help, basic || b.target.is_some()) {
                     if !detail.is_empty() {
                         keys_y -= 26;
                         self.rect([925, 468, 305, 26], INK, 241);
@@ -283,7 +283,9 @@ impl Ui {
                 }
                 let area = [925, 526, 305, 46];
                 self.move_row(entry, area, true);
-                if b.mode == 19 && b.enemies.is_some() {
+                if b.mode == 19 && b.enemies.is_some()
+                    || b.mode == 35 && b.keys.iter().any(|k| k.0 == Pad::A)
+                {
                     self.hits.push((area, Intent::Key(Pad::A)));
                 }
             }

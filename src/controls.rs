@@ -181,11 +181,12 @@ impl Controls {
                 (from, to)
             }
             (View::Battle(b), Intent::Ally(to))
-                if b.mode == 34
-                    && b.target.is_some()
-                    && b.members.iter().any(|(i, _)| *i == to) =>
+                if b.mode == 34 && b.members.iter().any(|(i, _)| *i == to) =>
             {
-                (b.target.unwrap(), to)
+                let Some(crate::battle::AllyTarget::Single(from)) = b.target else {
+                    return;
+                };
+                (from, to)
             }
             (View::Status(v), Intent::History(to)) => {
                 let crate::status::Content::History {

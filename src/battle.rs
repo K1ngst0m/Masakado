@@ -4,6 +4,23 @@ use crate::game::{actions, ptr, string, Action, View};
 use crate::pages::{byte, half, party, table, Hero};
 use zakuro_core::memory::Memory;
 
+// Group effects have no movable cursor. Q+3b0 retains the last single
+// recipient while the guest lights only the cards that will benefit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AllyTarget {
+    Single(usize),
+    Group([u8; 4]),
+}
+
+impl AllyTarget {
+    pub fn marked(self, slot: usize) -> bool {
+        match self {
+            Self::Single(i) => i == slot,
+            Self::Group(flags) => flags.get(slot) == Some(&1),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(test, derive(Default))]
 pub struct Battle {
@@ -20,7 +37,7 @@ pub struct Battle {
     pub dimmed: u16,
     pub help: String,
     pub selected: usize,
-    pub target: Option<usize>,
+    pub target: Option<AllyTarget>,
     pub enemies: Option<crate::targets::Targets>,
     pub order: [Option<u16>; 4],
     pub keys: Vec<Action>,
@@ -394,8 +411,10 @@ impl Battle {
     pub(crate) fn command_actor(&self) -> Option<usize> {
         // Next leaves the outgoing actor lit through phase 23. Its menu
         // already closed, so this phase must stay out of the input path.
-        (!self.auto && self.actor < 4 && matches!(self.mode, 1 | 8 | 10 | 12 | 18 | 19 | 23 | 34))
-            .then_some(self.actor)
+        (!self.auto
+            && self.actor < 4
+            && matches!(self.mode, 1 | 8 | 10 | 12 | 18 | 19 | 23 | 34 | 35))
+        .then_some(self.actor)
     }
 
     pub fn tag(&self) -> (&'static str, usize) {
@@ -409,7 +428,14 @@ impl Battle {
             10 => ("items", self.first + self.selected),
             12 => ("talk", self.selected),
             19 => ("target", self.first + self.selected),
-            34 => ("ally", self.target.unwrap_or(0)),
+            34 => (
+                "ally",
+                match self.target {
+                    Some(AllyTarget::Single(slot)) => slot,
+                    _ => 0,
+                },
+            ),
+            35 => ("allies", self.first + self.selected),
             _ => ("combat", 0),
         }
     }
@@ -473,7 +499,7 @@ impl Battle {
             }
             return Some(b);
         }
-        if b.auto || actor >= 4 || !matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) {
+        if b.auto || actor >= 4 || !matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34 | 35) {
             return Some(b);
         }
         let rail = q + actor * 0x64;
@@ -490,22 +516,26 @@ impl Battle {
             b.keys = keys
         }
         // Phase 18 is the twenty-tick lead-in. Keep the pending action but retire all list hits.
-        let target = matches!(mode, 18 | 19 | 34);
+        let target = matches!(mode, 18 | 19 | 34 | 35);
         if mode == 18 {
             b.keys.clear();
         }
         if !target {
             b.commands = commands.iter().map(|s| s.to_string()).collect()
         }
-        if mode == 34 {
-            b.target = m
+        b.target = match mode {
+            34 => m
                 .plain_read32(q + 0x3b0)
                 .filter(|&x| x < 4)
-                .map(|x| x as usize)
-        }
+                .map(|x| AllyTarget::Single(x as usize)),
+            35 => m
+                .plain_read32(q + 0x41c)
+                .map(|marks| AllyTarget::Group(marks.to_le_bytes())),
+            _ => None,
+        };
         let grid = match (command, mode) {
-            ("Skill", 8 | 18 | 19 | 34) => skills(m, q, &mut b, target),
-            ("Item", 10 | 18 | 19 | 34) => items(m, q, &mut b),
+            ("Skill", 8 | 18 | 19 | 34 | 35) => skills(m, q, &mut b, target),
+            ("Item", 10 | 18 | 19 | 34 | 35) => items(m, q, &mut b),
             ("Talk", 12 | 18 | 19)
                 if m.plain_read32(q + 0x320) == Some(1) && m.plain_read32(q + 0x324) == Some(0) =>
             {
