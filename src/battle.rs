@@ -141,7 +141,24 @@ fn commands(m: &Memory, q: u32, actor: u32, count: u32) -> Option<Vec<&'static s
     }
     command_labels(mask, count)
 }
-fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<Entry>, usize)> {
+// Slot numbers can have holes after a knockout. MP belongs to the
+// acting slot, not the matching index in the compact member list.
+fn unavailable_skill(mp: Option<u16>, cost: u32, row: usize) -> u16 {
+    if mp.is_some_and(|value| u32::from(value) < cost) {
+        1 << row
+    } else {
+        0
+    }
+}
+
+fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<Entry>, usize)> {
+    let actor = battle.actor as u32;
+    let mp = battle
+        .members
+        .iter()
+        .find(|(slot, _)| *slot == battle.actor)
+        .map(|(_, h)| h.mp);
+    let mut dimmed = 0;
     let count = m.plain_read32(q + 0x1f4)? as usize;
     let row = m.plain_read32(q + 0x1f8)? as usize;
     if row >= count || count > 10 {
@@ -170,6 +187,7 @@ fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<Entry>, u
                 cost = delta.unsigned_abs()
             }
         }
+        dimmed |= unavailable_skill(mp, cost, labels.len());
         let flags = skill_flags(m, id)?;
         labels.push(Entry {
             name,
@@ -178,6 +196,7 @@ fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<Entry>, u
             id: Some(id),
         });
     }
+    battle.dimmed = dimmed;
     Some((labels, row))
 }
 // The guest fights independently. Never include this slot in party navigation.
@@ -451,7 +470,7 @@ impl Battle {
                 .map(|x| x as usize)
         }
         let grid = match (command, mode) {
-            ("Skill", 8 | 18 | 19 | 34) => skills(m, q, actor, target),
+            ("Skill", 8 | 18 | 19 | 34) => skills(m, q, &mut b, target),
             ("Item", 10 | 18 | 19 | 34) => items(m, q, &mut b),
             ("Talk", 12 | 18 | 19)
                 if m.plain_read32(q + 0x320) == Some(1) && m.plain_read32(q + 0x324) == Some(0) =>
@@ -580,6 +599,14 @@ mod tests {
         assert!(can_restore(unit, true, false, 0));
         unit.condition = 2;
         assert!(!can_restore(unit, true, false, 0));
+    }
+    #[test]
+    fn low_mp_dims_only_unaffordable_rows_after_basic_attacks() {
+        assert_eq!(unavailable_skill(Some(0), 5, 1), 2);
+        assert_eq!(unavailable_skill(Some(5), 5, 2), 0);
+        assert_eq!(unavailable_skill(Some(5), 9, 9), 1 << 9);
+        assert_eq!(unavailable_skill(Some(0), 0, 1), 0);
+        assert_eq!(unavailable_skill(None, 5, 2), 0);
     }
     #[test]
     fn actor_and_passives_change_the_four_command_strip() {
