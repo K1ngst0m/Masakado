@@ -8,10 +8,10 @@ use zakuro_core::memory::Memory;
 use zakuro_fs::Title;
 
 #[derive(Debug, PartialEq, Clone)]
-pub struct Room {
-    category: u8,
-    x: i32,
-    y: i32,
+struct Tile {
+    // Room origins are in full-sized map space even at half zoom.
+    // Connectors are individual markers with no discovery grid.
+    origin: Option<(u8, i32, i32)>,
     display: [i32; 2],
     tint: [u8; 4],
     uv: [u16; 4],
@@ -28,7 +28,7 @@ pub struct Chart {
     pub zoomed_out: bool,
     pub open: bool,
     pub heading: i32,
-    rooms: Vec<Room>,
+    tiles: Vec<Tile>,
     pub markers: Vec<(u16, [i32; 4], [u8; 4])>,
     cells: BTreeSet<(u8, i32, i32)>,
 }
@@ -107,45 +107,43 @@ impl Chart {
         if !(1..100).contains(&atlas) || count > 24 || marks > 256 || coverage > 1024 {
             return None;
         }
-        let mut rooms = Vec::new();
-        for i in 0..count {
-            let r = p + 0x5ad0 + i * 76;
-            if half(m, r + 52)? == 0 || m.plain_read32(r)? != 51 {
-                continue;
-            }
-            // Positions and sprite IDs belong to the displayed layer. The
-            // unscaled room origin remains the basis for discovery.
-            let sprite = half(m, r + 54)?;
-            let Some(uv) = crop(m, atlas, sprite) else {
-                continue;
-            };
-            rooms.push(Room {
-                category: byte(m, r + 4)?,
-                x: number(m, r + 12)?,
-                y: number(m, r + 16)?,
-                display: [screen(m, r + 56)?, screen(m, r + 60)?],
-                tint: m.plain_read32(r + 72)?.to_be_bytes(),
-                uv,
-            })
-        }
         // Panning beyond the explored terrain must leave Center available.
         if count == 0 {
             return None;
         }
+        let mut tiles = Vec::new();
         let mut markers = Vec::new();
-        for i in 0..marks {
-            let t = p + 0xec8 + 76 * i;
-            if half(m, t + 52)? == 0 || m.plain_read32(t)? != 19 {
+        // Draw active atlas markers above the masked rooms. Forest links
+        // sit between two room grids and belong to neither of them.
+        let rooms = (0..count).map(|i| (p + 0x5ad0 + i * 76, true));
+        let marks = (0..marks).map(|i| (p + 0xec8 + i * 76, false));
+        for (t, room) in rooms.chain(marks) {
+            if half(m, t + 52)? == 0 {
                 continue;
             }
+            let bank = m.plain_read32(t)?;
             let id = half(m, t + 54)?;
-            let (w, h) = (screen(m, t + 64)?, screen(m, t + 68)?);
-            if (7000..8000).contains(&id) && (1..=64).contains(&w) && (1..=64).contains(&h) {
-                markers.push((
-                    id,
-                    [screen(m, t + 56)?, screen(m, t + 60)?, w, h],
-                    m.plain_read32(t + 72)?.to_be_bytes(),
-                ));
+            let tint = m.plain_read32(t + 72)?.to_be_bytes();
+            if bank == 51 {
+                let Some(uv) = crop(m, atlas, id) else {
+                    continue;
+                };
+                let origin = if room {
+                    Some((byte(m, t + 4)?, number(m, t + 12)?, number(m, t + 16)?))
+                } else {
+                    None
+                };
+                tiles.push(Tile {
+                    origin,
+                    display: [screen(m, t + 56)?, screen(m, t + 60)?],
+                    tint,
+                    uv,
+                });
+            } else if !room && bank == 19 && (7000..8000).contains(&id) {
+                let (w, h) = (screen(m, t + 64)?, screen(m, t + 68)?);
+                if (1..=64).contains(&w) && (1..=64).contains(&h) {
+                    markers.push((id, [screen(m, t + 56)?, screen(m, t + 60)?, w, h], tint));
+                }
             }
         }
         let mut cells = BTreeSet::new();
@@ -171,7 +169,7 @@ impl Chart {
             zoomed_out,
             open: false,
             heading,
-            rooms,
+            tiles,
             markers,
             cells,
         })
@@ -208,7 +206,7 @@ impl Terrain {
         let [cx, cy] = pane.center;
         let [rx, ry] = pane.half;
         let scale = pane.scale;
-        for r in &c.rooms {
+        for r in &c.tiles {
             let [u, v, sw, sh] = r.uv;
             let w = i32::from(sw & 0x7fff);
             let h = i32::from(sh & 0x7fff);
@@ -229,11 +227,10 @@ impl Terrain {
                 for dx in (-rx - left).max(0)..(rx - left).min(w) {
                     if dx / unit != cell {
                         cell = dx / unit;
-                        visible = c.cells.contains(&(
-                            r.category,
-                            r.x + 24 * cell,
-                            r.y + 24 * (dy / unit),
-                        ));
+                        visible = r.origin.is_none_or(|(category, x, y)| {
+                            c.cells
+                                .contains(&(category, x + 24 * cell, y + 24 * (dy / unit)))
+                        });
                     }
                     if !visible {
                         continue;
@@ -327,7 +324,7 @@ impl Pane {
 }
 
 // RGBA5551 carries the passage outline and doorway colors in RGB. Alpha
-// alone describes visibility. Tint only samples inside the discovery mask.
+// alone describes visibility. Rooms also apply the discovery mask.
 fn modulate(texel: [u8; 4], tint: [u8; 3]) -> [u8; 4] {
     let mut out = [255; 4];
     for i in 0..3 {
@@ -350,6 +347,60 @@ mod tests {
         assert!(map_sheet(*b"am009\0", 9));
         assert!(!map_sheet(*b"am013\0", 10));
         assert!(!map_sheet(*b"am_dum", 1));
+    }
+    #[test]
+    fn active_links_fill_gaps_without_revealing_unexplored_rooms() {
+        let mut texture = Pixmap::new(3, 1).unwrap();
+        texture.fill(tiny_skia::Color::WHITE);
+        let terrain = Terrain {
+            id: 13,
+            texture: Some(texture),
+        };
+        let chart = Chart {
+            atlas: 13,
+            title: String::new(),
+            category: 81,
+            player: None,
+            floor: 1,
+            buttons: [false; 4],
+            pressed: [0; 4],
+            zoomed_out: false,
+            open: false,
+            heading: 0,
+            tiles: vec![
+                Tile {
+                    origin: Some((81, 0, 0)),
+                    display: [160, 120],
+                    tint: [0, 255, 0, 255],
+                    uv: [0, 0, 3, 1],
+                },
+                Tile {
+                    origin: Some((80, 0, 0)),
+                    display: [158, 120],
+                    tint: [255; 4],
+                    uv: [0, 0, 2, 1],
+                },
+                Tile {
+                    origin: None,
+                    display: [159, 120],
+                    tint: [255, 0, 0, 255],
+                    uv: [0, 0, 2, 1],
+                },
+            ],
+            cells: BTreeSet::from([(81, 0, 0)]),
+            markers: Vec::new(),
+        };
+        let pane = Pane {
+            center: [2, 1],
+            half: [2, 1],
+            scale: 1,
+        };
+        let mut out = Pixmap::new(4, 2).unwrap();
+        terrain.draw(&chart, &mut out, pane);
+        assert_eq!(
+            &out.data()[16..],
+            &[0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255]
+        );
     }
     #[test]
     fn map_retains_outline_and_doors() {
