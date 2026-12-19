@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc, time::Instant};
 use zakuro_core::{loader, recompiled::Library, Config, System};
 
-const TITLE: u64 = 0x0004_0000_000E_5C00;
+pub(crate) const TITLE: u64 = 0x0004_0000_000E_5C00;
 const CODE: &str = "1f98884fe997af22e032a14c51a46c872b05b0e079a0f29e307b0e059cfaa558";
 const _: () = assert!(recomp_abi::ABI == 8);
 

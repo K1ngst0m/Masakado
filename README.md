@@ -39,6 +39,20 @@ target/release/masakado --game "$ROM" --data "$RUN" --console --headless \
 
 Captures are in `$RUN/captures`. Console mode disables custom projection and interpolation. The native UI is under development. Use the diagnostic mode for original screen comparisons. Saves live in `$RUN/user`. Local replay checkpoints require the same input and a separate copy of the matching user tree.
 
+## Save backups
+
+At the start of live play Masakado backs up the current `user` directory under `backups` in the same profile. Both cartridge slots and ExtData stay together. Unchanged files reuse an existing verified backup. Automated replays and headless tests skip the startup backup. Settings are independent of saves.
+
+Close the game before managing a profile. Supply the same data directory you use to play.
+
+```sh
+target/release/masakado --data "$PROFILE" --backup
+target/release/masakado --data "$PROFILE" --list-backups
+target/release/masakado --data "$PROFILE" --restore "$ID"
+```
+
+Use the full ID in the first column of the backup list. Restoring replaces the complete `user` directory. Masakado verifies the selected copy and backs up the current one before the swap. Backups remain on the same drive. Copy the profile elsewhere for protection against drive failure.
+
 ## Steam Deck
 
 Build a portable x86-64 binary with `./scripts/build-linux.sh` on a Linux host with Podman and rustup stable. The Ubuntu 22.04 container writes `target/linux/release/masakado`. Use that executable in place of the workstation build on Steam Deck. Supply the game locally and keep the data directory across upgrades.

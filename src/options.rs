@@ -7,7 +7,8 @@ use std::{collections::BTreeSet, env, path::PathBuf};
 pub const HELP: &str = "masakado --game FILE [--verify] [--data DIR] [--console]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
-    [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]";
+    [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
+masakado --data DIR [--backup | --list-backups | --restore ID]";
 pub struct Options {
     pub prefs: Settings,
     pub game: PathBuf,
@@ -27,8 +28,11 @@ pub struct Options {
     pub fullscreen: bool,
 }
 impl Options {
-    pub fn parse() -> Result<Self> {
+    pub fn parse() -> Result<Option<Self>> {
+        use crate::saves::Operation;
         let mut args = env::args_os().skip(1);
+        let mut manage = None;
+        let mut launch = false;
         let mut game = None;
         let mut data = None;
         let mut headless = false;
@@ -49,7 +53,25 @@ impl Options {
                 args.next()
                     .ok_or_else(|| format!("Missing value for {}", key.to_string_lossy()))
             };
+            if !matches!(
+                key.to_str(),
+                Some("--backup" | "--list-backups" | "--restore" | "--data")
+            ) {
+                launch = true;
+            }
             match key.to_str() {
+                Some("--backup" | "--list-backups" | "--restore") => {
+                    if manage.is_some() {
+                        return Err("Select one save operation".into());
+                    }
+                    manage = Some(if key == "--backup" {
+                        Operation::Backup
+                    } else if key == "--list-backups" {
+                        Operation::List
+                    } else {
+                        Operation::Restore(value()?.to_string_lossy().into_owned())
+                    });
+                }
                 Some("--game") => game = Some(PathBuf::from(value()?)),
                 Some("--data") => data = Some(PathBuf::from(value()?)),
                 Some("--verify") => verify = true,
@@ -90,6 +112,13 @@ impl Options {
                 _ => return Err(format!("Unexpected argument {key:?}\n{HELP}").into()),
             }
         }
+        if let Some(operation) = manage {
+            if launch {
+                return Err("Use save operations separately from game options".into());
+            }
+            crate::saves::manage(&data.ok_or("Choose a profile with --data DIR")?, operation)?;
+            return Ok(None);
+        }
         if headless && frames.is_none() {
             return Err("Headless runs require --frames".into());
         }
@@ -128,7 +157,7 @@ impl Options {
             aspect = projection::BASE;
             interpolate = false;
         }
-        Ok(Self {
+        Ok(Some(Self {
             prefs,
             game: game.ok_or(HELP)?,
             data,
@@ -145,6 +174,6 @@ impl Options {
             dump,
             trace,
             fullscreen,
-        })
+        }))
     }
 }

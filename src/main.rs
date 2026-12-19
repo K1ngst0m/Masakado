@@ -17,6 +17,7 @@ mod pages;
 mod play_log;
 mod projection;
 mod quest;
+mod saves;
 #[path = "../engine/src/scene.rs"]
 mod scene;
 mod settings;
@@ -50,10 +51,19 @@ fn save(path: &Path, (pixels, w, h): &zakuro_core::Screen) -> Result<()> {
     Ok(())
 }
 fn run() -> Result<()> {
-    let o = Options::parse()?;
+    let Some(o) = Options::parse()? else {
+        return Ok(());
+    };
     let code = iv::verify(&o.game)?;
     if o.verify {
         return Ok(());
+    }
+    // Keep the lock until guest archives and their remaining file handles close.
+    let _session = saves::Session::acquire(&o.data)?;
+    if !o.headless && o.replay.is_none() && !o.console {
+        if let Some(id) = saves::backup(&o.data)? {
+            println!("startup_backup={id}");
+        }
     }
     let mut desktop = if o.headless {
         None
