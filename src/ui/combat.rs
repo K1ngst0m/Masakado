@@ -8,6 +8,7 @@ impl Ui {
     pub(super) fn show_targets(&self, t: &Targets) -> bool {
         self.gamepad.is_none()
             || self.hints.held
+            || t.horde.is_some()
             || t.species
                 .iter()
                 .enumerate()
@@ -16,6 +17,10 @@ impl Ui {
     pub(super) fn target_strip(&mut self, targets: &Targets) {
         let step = (650 / targets.cells() as i32).min(80);
         let w = step - 12;
+        if targets.horde.is_some() {
+            self.rect([340, 674, 98, 42], INK, 235);
+            self.text([340, 674, 98, 42], GOLD, 26., "Horde");
+        }
         for cell in 0..targets.cells() {
             let Some(slot) = targets.draw(&self.art, &mut self.eye, cell, self.glow) else {
                 continue;
@@ -132,14 +137,32 @@ impl Ui {
         for (i, h) in &b.members {
             self.battle_card(b, *i, h);
         }
+        if let Some(p) = &b.partner {
+            // Leave the original target nameplate below the party unobstructed.
+            let y = 680;
+            self.rect([48, y, 264, 30], INK, 239);
+            self.align([54, y, 106, 30], PAPER, 25., &p.name, 0.);
+            self.text([160, y, 32, 30], GOLD, 21., "HP");
+            self.rect([196, y + 10, 60, 10], 0x484646, 255);
+            let pixels = 60 * i32::from(p.hp) / i32::from(p.max_hp);
+            if pixels > 0 {
+                self.rect([196, y + 10, pixels, 10], GOLD, 255);
+                self.rect([196, y + 10, pixels, 2], PAPER, 165);
+            }
+            self.align([258, y, 50, 30], PAPER, 24., &p.hp.to_string(), 1.);
+        }
         if matches!(b.mode, 18 | 19 | 34) {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
             }
             if let Some(entry) = b.list.get(b.selected) {
+                if let Some(range) = b.help.lines().find(|line| line.starts_with("Target:")) {
+                    self.rect([925, 494, 305, 32], INK, 241);
+                    self.align([932, 494, 292, 32], GOLD, 24., range, 0.);
+                }
                 self.move_row(entry, [925, 526, 305, 46], true);
             }
-            self.actions_at(&b.keys, EDGE, 459);
+            self.actions_at(&b.keys, EDGE, 450);
         } else if !b.commands.is_empty() {
             let root = b.mode == 1;
             if root {

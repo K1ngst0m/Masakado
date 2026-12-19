@@ -7,6 +7,7 @@ use zakuro_core::memory::Memory;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Battle {
     pub members: Vec<(usize, Hero)>,
+    pub partner: Option<Partner>,
     pub actor: usize,
     pub mode: u32,
     pub row: usize,
@@ -84,7 +85,33 @@ fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<Entry>, u
     }
     Some((labels, row))
 }
-fn items(m: &Memory, q: u32) -> Option<(Vec<Entry>, usize)> {
+// The guest fights independently. Never include this slot in party navigation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Partner {
+    pub name: String,
+    pub hp: u16,
+    pub max_hp: u16,
+}
+impl Partner {
+    fn read(m: &Memory) -> Option<Self> {
+        let guest = ptr(m, 0x43e2ac)? + 0x9198;
+        // Partner names live in the event character table, outside the species list.
+        let index = match half(m, guest + 0x46)? {
+            1201 => 1,
+            _ => return None,
+        };
+        let max_hp = half(m, guest + 0x1c)?;
+        let hp = half(m, guest + 0x2a)?;
+        let (names, count) = table(m, 25, 0, 44)?;
+        if max_hp == 0 || hp > max_hp || index >= count {
+            return None;
+        }
+        let name = string(m, names + 44 * index, 32)?;
+        (!name.is_empty()).then_some(Self { name, hp, max_hp })
+    }
+}
+
+fn items(m: &Memory, q: u32, help: &mut String) -> Option<(Vec<Entry>, usize)> {
     let start = m.plain_read32(q + 0x2c4)?;
     let count = m.plain_read32(q + 0x2bc)?;
     let row = m.plain_read32(q + 0x2c0)?;
@@ -98,20 +125,30 @@ fn items(m: &Memory, q: u32) -> Option<(Vec<Entry>, usize)> {
     let s = ptr(m, 0x43e2ac)?;
     let (base, n) = table(m, 8, 1, 128)?;
     let mut rows = Vec::new();
+    let mut selected = None;
     for i in start..start + visible {
         let id = half(m, q + 0x440 + 2 * i)? as u32;
         if id == 0 || id > n {
             return None;
         }
-        let name = string(m, base + (id - 1) * 128, 32)?;
+        let record = base + (id - 1) * 128;
+        if u32::from(half(m, record + 96)?) != id {
+            return None;
+        }
+        if i == start + row {
+            selected = Some((id, record));
+        }
+        let name = string(m, record, 32)?;
         let owned = half(m, s + 0x9962 + 2 * id)?;
         rows.push(Entry {
             name,
-            icon: None,
+            icon: byte(m, record + 108).map(u16::from),
             detail: format!("×{owned}"),
             id: None,
         });
     }
+    let (id, record) = selected?;
+    *help = crate::camp::description(m, id, record).unwrap_or_default();
     Some((rows, row as usize))
 }
 fn turn_order(ranks: [u16; 4]) -> [Option<u16>; 4] {
@@ -156,6 +193,7 @@ impl Battle {
             enemies,
             order,
             members,
+            partner: Partner::read(m),
             help: String::new(),
             mode,
             actor: actor as usize,
@@ -196,7 +234,7 @@ impl Battle {
         }
         let grid = match (command, mode) {
             ("Skill", 8 | 18 | 19 | 34) => skills(m, q, actor, target),
-            ("Item", 10 | 18 | 19 | 34) => items(m, q),
+            ("Item", 10 | 18 | 19 | 34) => items(m, q, &mut b.help),
             ("Talk", 12 | 18 | 19)
                 if m.plain_read32(q + 0x320) == Some(1) && m.plain_read32(q + 0x324) == Some(0) =>
             {
@@ -216,7 +254,7 @@ impl Battle {
             b.selected = selected;
             b.list = labels;
         }
-        if let Some(item) = b.list.get(b.selected) {
+        if let Some(item) = b.list.get(b.selected).filter(|_| b.help.is_empty()) {
             b.help = match item.id {
                 Some(id) => skill_help(m, id).unwrap_or_default(),
                 None if item.name == "Attack" => {
