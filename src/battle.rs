@@ -216,6 +216,7 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
         2 if actor == 0 => labels.push(Entry::basic("Shoot", 8)),
         _ => return None,
     }
+    let mut patients = None;
     for id in ids {
         let (name, mut cost) = skill(m, id)?;
         // Pending MP can still refer to the previous row during navigation.
@@ -226,7 +227,20 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
             }
         }
         dimmed |= unavailable_skill(mp, cost, labels.len());
-        let flags = skill_flags(m, id)?;
+        let record = active_skill_record(m, id)?;
+        let flags = m.plain_read32(record + 40)?;
+        // Dia and its group variants can be inspected even when every
+        // living ally is at full HP. The reserve and partner do not count.
+        if flags & 31 == 10 && matches!((flags >> 5) & 15, 2 | 3) {
+            let party = patients.get_or_insert_with(|| recipients(m, q));
+            if let (Some(units), Some(amount), Some(effect)) =
+                (party.as_ref(), half(m, record + 54), byte(m, record + 56))
+            {
+                if healing_target(units, amount != 0, effect) == Some(false) {
+                    dimmed |= 1 << labels.len();
+                }
+            }
+        }
         labels.push(Entry {
             rank: hero.map_or(0, |s| hero_rank(m, s, id)),
             name,
@@ -322,6 +336,20 @@ pub(crate) fn cure_mask(effect: u8) -> Option<u16> {
         21 => 0x220,
         _ => return None,
     })
+}
+
+// Mixed healing spells can cure an ailment even at full HP. Leave
+// special effects, resurrection and unknown targeting to the guest.
+fn healing_target(units: &[Option<Recipient>; 4], hp: bool, effect: u8) -> Option<bool> {
+    let mask = cure_mask(effect)?;
+    if !hp && mask == 0 {
+        return None;
+    }
+    Some(
+        units.iter().flatten().any(|unit| {
+            unit.condition & 2 == 0 && ((hp && unit.hurt) || unit.condition & mask != 0)
+        }),
+    )
 }
 
 fn usable(m: &Memory, record: u32, party: &[Option<Recipient>; 4]) -> Option<bool> {
@@ -673,6 +701,36 @@ mod tests {
         assert!(can_restore(unit, true, false, 0));
         unit.condition = 2;
         assert!(!can_restore(unit, true, false, 0));
+    }
+    #[test]
+    fn healing_skill_requires_a_living_recipient_in_the_current_party() {
+        let full = Recipient {
+            condition: 0,
+            hurt: false,
+            spent: true,
+        };
+        let mut slots = [
+            Some(full),
+            None,
+            Some(Recipient {
+                condition: 2,
+                hurt: true,
+                ..full
+            }),
+            Some(full),
+        ];
+        assert_eq!(healing_target(&slots, true, 0), Some(false));
+        slots[3] = Some(Recipient { hurt: true, ..full });
+        assert_eq!(healing_target(&slots, true, 0), Some(true));
+        assert_eq!(healing_target(&slots, false, 18), Some(false));
+        slots[3] = Some(Recipient {
+            condition: 0x40,
+            ..full
+        });
+        assert_eq!(healing_target(&slots, true, 0), Some(false));
+        assert_eq!(healing_target(&slots, false, 18), Some(true));
+        assert_eq!(healing_target(&slots, true, 12), Some(true));
+        assert_eq!(healing_target(&slots, true, 1), None);
     }
     #[test]
     fn shoot_pushes_agi_past_the_first_six_rows() {
