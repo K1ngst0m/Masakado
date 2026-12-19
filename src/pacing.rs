@@ -176,10 +176,50 @@ impl Scanout {
     }
 }
 
+// At display cadence the GPU normally renders the guest endpoint plus
+// two phase-shifted poses. Under sustained load, use its ordinary midpoint
+// and the endpoint as the two pictures. Keep the drift correction sample
+// armed on both paths, including the grace period across a scene change.
+#[derive(Default)]
+struct SampleBudget {
+    forced: Option<bool>,
+    first: Option<Duration>,
+    warm: u8,
+    hold: u8,
+    midpoint: bool,
+}
+
+impl SampleBudget {
+    fn observe(&mut self, work: Duration) {
+        self.hold = self.hold.saturating_sub(1);
+        let Some(previous) = self.first.take() else {
+            self.first = Some(work);
+            return;
+        };
+        // Two distinct heavy/light pairs close to the budget in ten ticks.
+        // Ignore isolated compilation stalls. Avoid oscillating as soon as
+        // removing the extra pass makes the spell animation cheaper.
+        if previous + work >= STEP * 7 / 4 {
+            if self.warm != 0 || self.hold != 0 {
+                self.hold = 144;
+            }
+            self.warm = 4;
+        } else {
+            self.warm = self.warm.saturating_sub(1);
+        }
+    }
+
+    fn phase(&mut self, phase: Option<f32>, pending: u8) -> Option<f32> {
+        self.midpoint = phase.is_some() && pending == 0 && self.forced.unwrap_or(self.hold != 0);
+        phase.filter(|_| !self.midpoint)
+    }
+}
+
 // Account for the difference between emulated VBlank and physical
 // refresh in time, never by advancing the game or its audio faster.
 #[derive(Default)]
 struct Cadence {
+    budget: SampleBudget,
     period: Option<Duration>,
     phase: Duration,
     pending: u8,
@@ -325,6 +365,14 @@ impl Desktop {
                 );
             }
         }
+        self.cadence.budget.forced = match crate::developer_env("SAMPLING")
+            .as_deref()
+            .and_then(|s| s.to_str())
+        {
+            Some("midpoint") => Some(true),
+            Some("adaptive") => None,
+            _ => Some(false),
+        };
         log::debug!("display {hz} Hz period {:?}", self.cadence.period);
     }
 
@@ -335,15 +383,16 @@ impl Desktop {
             .map(|period| self.cadence.phase.as_secs_f32() / period.as_secs_f32());
         let request = (phase.is_none() || self.cadence.pending == 0)
             .then(|| phase.is_some() && self.cadence.request());
+        let phase = self.cadence.budget.phase(phase, self.cadence.pending);
         gpu.display_phase(phase, request);
     }
 
-    pub fn sampling(&self) -> bool {
-        self.cadence.period.is_some()
+    pub fn midpoint(&self) -> bool {
+        self.cadence.budget.midpoint
     }
 
     pub fn sample_due(&self) -> bool {
-        self.cadence.pending != 0 && self.sampling()
+        self.cadence.pending != 0 && self.cadence.period.is_some()
     }
 
     pub fn push_audio(&mut self, samples: &[[i16; 2]]) -> Result<()> {
@@ -465,7 +514,15 @@ impl Desktop {
         }
         self.presented += 1;
     }
-    pub fn pace(&mut self, transition: bool) {
+    pub fn pace(&mut self, transition: bool, guest_work: Option<Duration>) {
+        // A skipped submission still ran the guest GPU. Ignoring that
+        // work would mask overload on a run of alternating skipped ticks.
+        if let (Some(_), Some(guest)) = (self.cadence.period, guest_work) {
+            let measured = Duration::from_micros(self.playback.measured.0 as u64);
+            self.cadence.budget.observe(measured.max(guest));
+        } else {
+            self.cadence.budget.first = None;
+        }
         // The first visible picture after a load often needs a new set
         // of textures and a full overlay upload. Allow a tick of work
         // through that transition, then return to the measured lead.
@@ -542,6 +599,48 @@ mod clock_tests {
         scanout.align(&mut due, 66_650, false);
         assert_eq!(due, aligned + Duration::from_micros(360));
     }
+    #[test]
+    fn reduce_pose_count_on_repeated_slow_pairs_only() {
+        let mut budget = SampleBudget::default();
+        let ms = Duration::from_millis;
+        for n in [50, 1, 9, 8, 19, 5, 13, 8, 11, 8, 27, 4] {
+            budget.observe(ms(n));
+            assert_eq!(budget.phase(Some(0.45), 0), Some(0.45));
+        }
+        budget.observe(ms(5));
+        budget.observe(ms(26));
+        assert_eq!(budget.phase(Some(0.45), 0), None);
+        for i in 1..144 {
+            budget.observe(ms(8));
+            assert_eq!(budget.phase(Some(0.45), 0), None, "{i}");
+        }
+        budget.observe(ms(8));
+        assert_eq!(budget.phase(Some(0.45), 0), Some(0.45));
+    }
+
+    #[test]
+    fn midpoint_retains_drift_correction_and_grace_across_cuts() {
+        let mut cadence = Cadence::new(60.);
+        let mut reference = Cadence::new(60.);
+        let period = cadence.period.unwrap();
+        cadence.budget.forced = Some(true);
+        let mut extras = 0;
+        for tick in 0..12_000 {
+            assert_eq!(cadence.request(), reference.request());
+            let shift = cadence.phase.as_secs_f32() / period.as_secs_f32();
+            let phase = cadence.budget.phase(Some(shift), cadence.pending);
+            assert_eq!(phase.is_some(), cadence.pending != 0);
+            if cadence.pending == 9 && tick % 1000 < 600 {
+                assert_eq!(cadence.consume(), reference.consume());
+                extras += 1;
+            }
+            assert_eq!(cadence.advance(), reference.advance());
+        }
+        assert!(extras > 10);
+        assert_eq!(cadence.budget.phase(None, 0), None);
+        assert!(!cadence.budget.midpoint);
+    }
+
     #[test]
     fn display_cadence_keeps_native_time_across_motion_and_cuts() {
         for hz in [59.94, 60., 60.1] {

@@ -40,3 +40,9 @@ Captures are in `$RUN/captures`. Console mode disables custom projection and int
 ## Steam Deck
 
 Build a portable x86-64 binary with `./scripts/build-linux.sh` on a Linux host with Podman and rustup stable. The Ubuntu 22.04 container writes `target/linux/release/masakado`. Use that executable in place of the workstation build on Steam Deck. Supply the game locally and keep the data directory across upgrades.
+
+### Frame timing diagnostics
+
+On displays near 60 Hz or an integer multiple, Masakado normally aligns two interpolated views to scanout. With the experimental `MASAKADO_SAMPLING=adaptive` mode, if several pairs of frames approach the time budget, the renderer temporarily reuses the game’s original endpoint alongside the interpolated midpoint. Resolution, audio and game timing stay the same. The switch can shift a moving object by part of one refresh.
+
+Use `MASAKADO_TIMING=1` on a bounded desktop replay to record `timing.tsv`. The `midpoint` column marks requests for the lower-cost path. `between` records actual intermediate frames and `extra` counts refresh corrections. For comparisons, use `MASAKADO_SAMPLING=phased` or `MASAKADO_SAMPLING=midpoint` with the same replay, refresh rate and resolution. Both modes retain refresh corrections. The default is `phased` until the adaptive path has been validated on Steam Deck.

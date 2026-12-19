@@ -105,7 +105,7 @@ fn run() -> Result<()> {
     let mut last_audio = None;
     let mut timing = if desktop.is_some() && developer_env("TIMING").is_some() {
         let mut f = BufWriter::new(fs::File::create(o.data.join("timing.tsv"))?);
-        writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate\tinput_us\tcompose_us\tsdl_copy_us\textra\tui_revision\taudio_gap_us\taudio_frames\tavailable_bytes\tratio_ppm")?;
+        writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate\tinput_us\tcompose_us\tsdl_copy_us\textra\tui_revision\taudio_gap_us\taudio_frames\tavailable_bytes\tratio_ppm\tmidpoint")?;
         Some(f)
     } else {
         None
@@ -355,7 +355,7 @@ fn run() -> Result<()> {
                     f,
                     concat!(
                         "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                        "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}"
+                        "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}"
                     ),
                     frame,
                     view.tag().0,
@@ -378,10 +378,14 @@ fn run() -> Result<()> {
                     gap,
                     samples.len(),
                     available,
-                    ratio
+                    ratio,
+                    d.midpoint() as u8
                 )?;
             }
-            d.pace(matches!(view, game::View::Hidden))
+            d.pace(
+                matches!(view, game::View::Hidden),
+                (!dump).then_some(audio_end - started),
+            )
         }
     }
     if let Some(t) = &mut timing {
