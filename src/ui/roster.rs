@@ -1,7 +1,10 @@
 //! IV's two roster bands and stock masks use different drawing orders.
 //! A retained cursor is independent of availability and party membership.
 use super::*;
-use crate::{camp::Camp, pages::Hero, stock::Cell};
+use crate::{
+    pages::Hero,
+    stock::{Cell, Stock},
+};
 
 impl Hero {
     // Pulinpa persists through both damage rolls. IV replaces it with
@@ -151,174 +154,271 @@ impl Ui {
             self.art.eye(&mut self.canvas, h.species, b, 1.);
         }
     }
-    fn roster_unit(&mut self, b @ [x, y, w, height]: Box2, h: &Hero) {
-        self.art.sprite(&mut self.canvas, "partypanel", 2, 0, b, 1.);
-        self.art
-            .sprite(&mut self.canvas, "partypanel", 0, 2, b, 0.94);
-        self.iv_name([x + 4, y + 2, w - 8, 24], 0xffffff, &h.name, 0.5);
-        self.unit_eye(h, [x + 5, y + height - 48, 91, 45]);
-        if let Some(icon) = h.badge(self.conditions.visible) {
+    pub(super) fn roster_card(
+        &mut self,
+        g: &Stock,
+        cell: Cell,
+        area @ [x, y, w, h]: Box2,
+        unit: Option<&Hero>,
+    ) {
+        let selected = g.selected == Some(cell);
+        let source = g.source == Some(cell);
+        let deployed =
+            matches!(cell, Cell::Stock(i) if g.order[i].is_some() && g.party.contains(&g.order[i]));
+        let dim =
+            !source && (g.dimmed & (1 << cell.index()) != 0 || deployed && g.recipients.is_none());
+        let compact = g.compact || h < 58;
+        let glow = if source {
+            Some(0xffff49)
+        } else if selected {
+            Some(0xa3ff20)
+        } else {
+            None
+        };
+        if let Some(u) = unit {
+            self.art.sprite(
+                &mut self.canvas,
+                "partypanel",
+                2,
+                u16::from(compact),
+                area,
+                1.,
+            );
+            if compact {
+                self.small_roster_card(area, u, deployed, glow);
+            } else {
+                self.large_roster_card(area, u, deployed, glow);
+            }
+            if dim {
+                self.rect(area, 0x767676, 145);
+                if selected {
+                    self.rect(area, 0xa6ff23, 85);
+                }
+            }
+        } else {
+            self.rect(area, 0xffffff, 63);
+            if let Some(color) = glow {
+                self.rect(area, color, 165);
+            }
+            if matches!(cell, Cell::Party(_)) {
+                let height = (h - 4).min((w - 10) * 20 / 64).min(48);
+                let width = height * 64 / 20;
+                self.art.sprite(
+                    &mut self.canvas,
+                    "partypanel",
+                    0,
+                    if compact { 77 } else { 14 },
+                    [x + (w - width) / 2, y + (h - height) / 2, width, height],
+                    1.,
+                );
+            }
+        }
+        if source {
+            // The source is committed, even if it was an empty party slot.
+            for b in [
+                [x, y, w, 2],
+                [x, y + h - 2, w, 2],
+                [x, y, 2, h],
+                [x + w - 2, y, 2, h],
+            ] {
+                self.rect(b, 0xffff87, 255);
+            }
+        }
+    }
+
+    pub(super) fn roster_cursor(&mut self, [x, y, w, h]: Box2) {
+        // Allow the sprite's six-texel glow to fall outside the label and last digit.
+        let sx = (w * 6 + 38) / 77;
+        let sy = (h * 6 + 19) / 39;
+        self.art.sprite(
+            &mut self.canvas,
+            "partypanel",
+            0,
+            16,
+            [x - sx, y - sy, w + 2 * sx, h + 2 * sy],
+            1.,
+        );
+    }
+
+    fn roster_party_label(&mut self, [x, y, w, h]: Box2) {
+        let height = h.min(w * 20 / 42).min(49);
+        let width = height * 42 / 20;
+        self.art.sprite(
+            &mut self.canvas,
+            "partypanel",
+            0,
+            12,
+            [x + (w - width) / 2, y + (h - height) / 2, width, height],
+            1.,
+        );
+    }
+
+    fn large_roster_card(
+        &mut self,
+        b @ [x, y, w, h]: Box2,
+        u: &Hero,
+        deployed: bool,
+        glow: Option<u32>,
+    ) {
+        let wide = w > 160;
+        let head = h * 11 / 39;
+        let body = y + head;
+        let left = w * 29 / 77;
+        let right = x + w - 5;
+        let well = [x + left, body, w - left - 2, h - head - 2];
+        if let Some(color) = glow {
+            self.rect(well, color, 151);
+        }
+        self.art.sprite(&mut self.canvas, "partypanel", 0, 2, b, 1.);
+        self.iv_name([x + 3, y + 2, w - 6, head - 3], 0xffffff, &u.name, 0.5);
+        let eye = ((h - head) * 4 / 7).min(left / 2 - 1);
+        self.unit_eye(u, [x + 3, y + h - eye - 3, 2 * eye, eye]);
+        let level_h = (h - head - eye - 4).min(if wide { 26 } else { 18 });
+        let level_y = body + (h - head - eye - 4 - level_h) / 2;
+        let mid = x + left / 2;
+        if let Some(icon) = u.badge(self.conditions.visible) {
             self.art.sprite(
                 &mut self.canvas,
                 "icon",
                 0,
                 icon,
-                [x + 8, y + 26, 24, 24],
+                [x + 3, level_y, level_h, level_h],
                 1.,
             );
         } else {
+            let d = ((left / 2 - 5) / 2).min(level_h * 2 / 3);
             self.art.sprite(
                 &mut self.canvas,
                 "partypanel",
                 0,
                 3,
-                [x + 9, y + 31, 30, 15],
+                [x + 3, level_y + (level_h - d) / 2, 2 * d, d],
                 1.,
             );
         }
-        self.iv_number([x + 42, y + 25, 45, 23], 0xffffff, &h.level.to_string(), 1.);
-        for (j, (value, max)) in [(h.hp, h.max_hp), (h.mp, h.max_mp)].into_iter().enumerate() {
-            let top = y + 27 + j as i32 * 34;
+        self.iv_number(
+            [mid, level_y, left / 2 - if wide { 7 } else { 2 }, level_h],
+            0xffffff,
+            &u.level.to_string(),
+            1.,
+        );
+        if deployed {
+            self.roster_party_label(well);
+            return;
+        }
+        // Sprite 4 contains both empty gauges. Their 34×2 fill runs
+        // start at (9,5) and (9,15) on the 45×19 sheet.
+        let bar = [x + left, body + 2, well[2], well[3] - 4];
+        self.art
+            .sprite(&mut self.canvas, "partypanel", 0, 4, bar, 1.);
+        for (j, (value, max)) in [(u.hp, u.max_hp), (u.mp, u.max_mp)].into_iter().enumerate() {
             let low = j == 0 && crate::pages::low_hp(value, max);
-            self.art.sprite(
-                &mut self.canvas,
-                "battlelow",
-                0,
-                6 + j as u16,
-                [x + 99, top + 5, 28, 17],
-                1.,
-            );
-            self.iv_number(
-                [x + 130, top, 138, 24],
-                if low { 0xff3931 } else { 0 },
-                &format!("{value}/{max}"),
-                1.,
-            );
-            self.art.sprite(
-                &mut self.canvas,
-                "battlelow",
-                0,
-                8,
-                [x + 107, top + 24, 162, 6],
-                1.,
-            );
-            let n = 162 * i32::from(value) / i32::from(max.max(1));
-            if n > 0 {
+            let y = bar[1] + j as i32 * bar[3] * 10 / 19;
+            let height = bar[3] * 6 / 19;
+            let width = bar[2] * 34 / 45;
+            let pixels = width * i32::from(value.min(max)) / i32::from(max.max(1));
+            if pixels != 0 {
+                let top = bar[1] + (5 + 10 * j as i32) * bar[3] / 19;
+                let end = bar[1] + (7 + 10 * j as i32) * bar[3] / 19;
                 self.art.sprite(
                     &mut self.canvas,
-                    "battlelow",
+                    "partypanel",
                     0,
                     if low {
-                        11
+                        7
                     } else if j == 0 {
-                        10
+                        5
                     } else {
-                        14
+                        9
                     },
-                    [x + 107, top + 24, n, 6],
+                    [bar[0] + bar[2] * 9 / 45, top, pixels, end - top],
                     1.,
                 );
             }
+            let digits = if wide {
+                format!("{value}/{max}")
+            } else {
+                value.to_string()
+            };
+            let width = (digits.len() as i32 * height * 7 / 12 + 3).min(bar[2] * 2 / 3);
+            let area = [right - width, y - 2, width, height + 1];
+            self.rect(area, 0, 255);
+            self.iv_number(area, if low { 0xff3931 } else { 0xffffff }, &digits, 1.);
         }
     }
-    pub(super) fn camp_cell(
+
+    fn small_roster_card(
         &mut self,
-        c: &Camp,
-        cell: Cell,
-        y: i32,
-        height: i32,
-        h: Option<&Hero>,
+        [x, y, w, h]: Box2,
+        u: &Hero,
         deployed: bool,
+        glow: Option<u32>,
     ) {
-        let x = 52 + (cell.index() % 4) as i32 * 300;
-        let selected = Some(cell) == c.stock.selected;
-        let source = Some(cell) == c.stock.source;
-        let eligible = c
-            .stock
-            .recipients
-            .is_none_or(|mask| mask & (1 << cell.index()) != 0);
-        let b = [x, y, 276, height];
-        if let Some(h) = h {
-            if height >= 94 {
-                self.roster_unit(b, h);
-            } else {
-                self.art
-                    .sprite(&mut self.canvas, "partypanel", 2, 0, b, 0.95);
-                self.rect(b, 0, 186);
-                self.unit_eye(h, [x + 2, y + (height - 26) / 2, 52, 26]);
-                self.iv_name(
-                    [x + 59, y + (height - 22) / 2, 142, 22],
-                    0xffffff,
-                    &h.name,
-                    0.,
-                );
-                self.iv_name(
-                    [x + 204, y + (height - 18) / 2, 68, 18],
-                    0xffffff,
-                    &format!("Lv.{}", h.level),
-                    1.,
-                );
-            }
-            if deployed || !eligible {
-                self.rect(b, 0x636363, 150);
-            }
-            if deployed {
-                let label_h = height.min(40);
-                self.art.sprite(
-                    &mut self.canvas,
-                    "partypanel",
-                    0,
-                    12,
-                    [
-                        x + 138 - label_h,
-                        y + (height - label_h) / 2,
-                        2 * label_h,
-                        label_h,
-                    ],
-                    1.,
-                );
-            }
+        if let Some(color) = glow {
+            self.rect([x, y, w, h], color, 142);
+        }
+        let eye = (h - 4).min(if w > 160 { 38 } else { 30 });
+        self.unit_eye(u, [x + 2, y + (h - eye) / 2, eye * 2, eye]);
+        let left = x + eye * 2 + 3;
+        let right = x + w - 4;
+        let l = if w > 160 {
+            let end = right - 86;
+            self.iv_name(
+                [left + 3, y + (h - 24) / 2, end - left - 6, 24],
+                0,
+                &u.name,
+                0.,
+            );
+            end
         } else {
-            self.rect(b, 0xf0f0f0, 55);
-            if matches!(cell, Cell::Party(_)) || selected {
-                let h = height.min(40);
-                self.art.sprite(
-                    &mut self.canvas,
-                    "partypanel",
-                    0,
-                    14,
-                    [x + 74, y + (height - h) / 2, 128, h],
-                    0.98,
-                );
-            }
+            left
+        };
+        if deployed {
+            self.roster_party_label([l, y, right - l, h]);
+            return;
         }
-        if c.stock.selected.is_some()
-            && !c.keys.is_empty()
-            && matches!(
-                (c.stock.phase, cell),
-                (8, _) | (4, Cell::Party(1..=3)) | (6, Cell::Stock(_))
-            )
-        {
-            self.hits.push((b, Intent::Roster(cell)));
-        }
-        if source {
+        let d = (h - 12).clamp(14, 21);
+        let y0 = y + (h - d - 14).max(4) / 2;
+        if let Some(icon) = u.badge(self.conditions.visible) {
             self.art
-                .sprite(&mut self.canvas, "partypanel", 0, 78, b, 1.);
-        }
-        if selected {
-            if c.stock.phase == 19 {
-                self.rect(b, 0x36e7ff, 108);
-            } else if !eligible {
-                self.rect(b, 0x97f815, 76);
-            }
+                .sprite(&mut self.canvas, "icon", 0, icon, [l + 2, y0, d, d], 1.);
+        } else {
             self.art.sprite(
                 &mut self.canvas,
                 "partypanel",
                 0,
-                16,
-                [x - 20, y - 12, 316, height + 24],
+                63,
+                [l, y0, right - l, d],
                 1.,
             );
+        }
+        self.iv_number(
+            [l + d, y0, right - l - d - 3, d],
+            0,
+            &u.level.to_string(),
+            1.,
+        );
+        let height = ((h - d - 4) / 2).clamp(3, 7);
+        for (i, (value, max)) in [(u.hp, u.max_hp), (u.mp, u.max_mp)].into_iter().enumerate() {
+            let top = (y0 + d + 1).min(y + h - 2 * height - 1) + i as i32 * height;
+            let width = (right - l - 2) * i32::from(value.min(max)) / i32::from(max.max(1));
+            self.rect([l, top, right - l, height], 0, 255);
+            if width > 0 {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "partypanel",
+                    0,
+                    if i == 1 {
+                        9
+                    } else if crate::pages::low_hp(value, max) {
+                        7
+                    } else {
+                        5
+                    },
+                    [l + 1, top + 1, width, height - 2],
+                    1.,
+                );
+            }
         }
     }
 }

@@ -96,14 +96,28 @@ impl Ui {
     pub(super) fn camp(&mut self, c: &Camp) {
         self.heading(c.parent, c.macca);
         self.band(69, "Party", None);
+        let mut cursor = None;
+        let mut card =
+            |ui: &mut Self, cell: Cell, area: Box2, unit: Option<&crate::pages::Hero>| {
+                ui.roster_card(&c.stock, cell, area, unit);
+                if c.stock.selected == Some(cell) {
+                    cursor = Some(area);
+                }
+                if !c.keys.is_empty() && crate::controls::focusable(&c.stock, cell) {
+                    ui.hits.push((area, Intent::Roster(cell)));
+                }
+            };
         for i in 0..4 {
-            self.camp_cell(
-                c,
+            card(
+                self,
                 Cell::Party(i),
-                108,
-                98,
+                [
+                    52 + i as i32 * 300,
+                    if c.stock.compact { 126 } else { 108 },
+                    276,
+                    if c.stock.compact { 62 } else { 98 },
+                ],
                 c.members.iter().find(|v| v.0 == i).map(|v| &v.1),
-                false,
             );
         }
         if c.parent == "Equip" {
@@ -171,16 +185,24 @@ impl Ui {
                 (202 / rows).min(101)
             };
             for (i, entry) in c.reserves.iter().enumerate() {
-                let in_party = c.stock.order[i].is_some_and(|id| c.stock.party.contains(&Some(id)));
-                self.camp_cell(
-                    c,
+                card(
+                    self,
                     Cell::Stock(i),
-                    255 + (i / 4 * step) as i32,
-                    step as i32 - 4,
+                    [
+                        52 + (i % 4) as i32 * 300,
+                        255 + (i / 4 * step) as i32,
+                        276,
+                        step as i32 - 4,
+                    ],
                     entry.as_ref(),
-                    in_party,
                 );
             }
+        }
+        if let Some(area) = cursor {
+            if c.stock.phase == 19 {
+                self.rect(area, 0x36e7ff, 108);
+            }
+            self.roster_cursor(area);
         }
         if !c.labels.is_empty() {
             self.rect([42, 68, 1196, 389], 0x222222, 72);

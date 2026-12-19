@@ -1,4 +1,4 @@
-//! IV USA party/stock cursor adapter. Camp and battle share the grid, but not the source cursor.
+//! IV USA party/stock cursor adapter for Camp and battle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cell {
     Party(usize),
@@ -22,6 +22,9 @@ pub struct Stock {
     /// Guest eligibility follows the on-screen stock permutation. It does not
     /// follow the saved index or the cursor, which may stay on a full unit.
     pub recipients: Option<u32>,
+    // The guest keeps the inactive band lit while only the opposite band
+    // accepts a destination. A deployed duplicate can itself be a valid return.
+    pub(crate) dimmed: u32,
     pub source: Option<Cell>,
     pub sort: Option<usize>,
     pub phase: u32,
@@ -141,24 +144,17 @@ impl Stock {
         };
         // In battle a demon begins with its party slot already committed.
         // After sorting, the prior cursor and the committed source may differ.
-        let stage = if swap && modal { get(0x24)? } else { phase };
+        let stage = if (swap || camp == 24) && modal {
+            get(0x24)?
+        } else {
+            phase
+        };
         let parent = || {
             if swap || camp == 25 {
-                return match stage {
-                    4 => {
-                        let i = get(0x674)? as usize;
-                        order.get(i)?.map(|_| Cell::Stock(i))
-                    }
-                    6 => {
-                        let i = get(0x670)? as usize;
-                        (1..4).contains(&i).then_some(Cell::Party(i))
-                    }
-                    8 => grid(if compact { 0xa6c } else { 0xa08 }, true),
-                    _ => None,
-                };
+                return grid(if compact { 0xa6c } else { 0xa08 }, true);
             }
-            // Both layouts can remain active mid-exchange. The source cursor stays
-            // in the original layout, even after the destination changes density.
+            // Outside the exchange, the original cursor can remain active
+            // while the newly selected layout is still entering.
             let bases = if compact {
                 [0xa6c, 0xa08]
             } else {
@@ -169,12 +165,7 @@ impl Stock {
                     continue;
                 }
                 if let Some(cell) = grid(a, true) {
-                    if matches!(
-                        (phase, cell),
-                        (8 | 19, _) | (6, Cell::Party(_)) | (4, Cell::Stock(_))
-                    ) {
-                        return Some(cell);
-                    }
+                    return Some(cell);
                 }
             }
             None
@@ -194,19 +185,28 @@ impl Stock {
             8 if camp == 20 => (parent(), None),
             8 => (Some(parent()?), None),
             19 => (parent(), None),
-            6 => (
-                Some(grid(if compact { 0x9a4 } else { 0x940 }, false)?),
-                Some(parent()?),
-            ),
+            6 => {
+                let i = get(0x670)? as usize;
+                if !(1..4).contains(&i) {
+                    return None;
+                }
+                (
+                    Some(grid(if compact { 0x9a4 } else { 0x940 }, false)?),
+                    Some(Cell::Party(i)),
+                )
+            }
             4 => {
                 let col = get(0x924)? as usize;
                 if col >= 4 {
                     return None;
                 }
-                (Some(Cell::Party(col)), Some(parent()?))
+                let i = get(0x674)? as usize;
+                order.get(i)?.as_ref()?;
+                (Some(Cell::Party(col)), Some(Cell::Stock(i)))
             }
             _ => (None, None),
         };
+        let mut dimmed = 0;
         let recipients = if matches!(camp, 11 | 15 | 24 | 25) || swap {
             let mut mask = 0;
             for (i, value) in get(0x678)?.to_le_bytes().iter().enumerate() {
@@ -219,6 +219,7 @@ impl Stock {
                     mask |= 1 << (4 + i);
                 }
             }
+            dimmed = !mask;
             Some(if swap || camp == 24 {
                 // Exclude the inactive half of the grid, even when the
                 // corresponding eligibility bytes still contain ones.
@@ -235,6 +236,7 @@ impl Stock {
             None
         };
         Some(Self {
+            dimmed,
             recipients,
             compact,
             capacity,
@@ -322,6 +324,55 @@ mod tests {
         })
         .unwrap()
     }
+    #[test]
+    fn summon_tracks_sorted_source_and_empty_destination_in_both_layouts() {
+        for compact in [false, true] {
+            for phase in [4, 6, 15] {
+                let g = Stock::read(0x100, 0x1000, Some(0x3000), 24, |p| {
+                    Some(match p {
+                        0xa194 => 0x08ff0100,
+                        0x3798 => 6,
+                        0x37a8 => 1,
+                        _ => match p - 0x100 {
+                            0x1c => phase,
+                            0x24 => 4,
+                            0x28 => 4,
+                            0x40 => u32::from(compact) << 16,
+                            0x670 => 3,
+                            0x674 => 2,
+                            0x678 => 0x01010100,
+                            0x738 => 0,
+                            0x740 => 2,
+                            0x748 => 3,
+                            0x744 | 0x74c => 1,
+                            0x750 => 1,
+                            0x758..=0x770 => u32::MAX,
+                            0x924 => 3,
+                            0x988 | 0x9ec => 2,
+                            0xa08 => 7,
+                            0xa28 => 1,
+                            0xa50 => 0, // stale first column after sorting by race
+                            _ => 0,
+                        },
+                    })
+                })
+                .unwrap();
+                let (party, reserve) = (Some(Cell::Party(3)), Some(Cell::Stock(2)));
+                assert_eq!(g.party[2], None);
+                assert_eq!(g.dimmed & 255, 0x91);
+                if phase == 6 {
+                    assert_eq!(
+                        (g.source, g.selected, g.recipients),
+                        (party, reserve, Some(0x60))
+                    );
+                } else {
+                    assert_eq!((g.source, g.selected), (reserve, party));
+                    assert_eq!(g.recipients, Some(if phase == 4 { 14 } else { 0 }));
+                }
+            }
+        }
+    }
+
     #[test]
     fn visual_order_owns_the_recipient_mask() {
         let g = roster(15, 8, 0x01010000, 2);
