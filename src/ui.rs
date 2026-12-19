@@ -237,6 +237,7 @@ impl Ui {
             None
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
+        self.sample_dialogue_band(crate::game::dialogue_band_clear(m, view));
         self.hints_changed |= self.speakers.sample(view);
         self.sign.sample(matches!(view, View::Field(..)));
         self.hints_changed |= self.clearance.sample(view, self.viewport[1]);

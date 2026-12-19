@@ -8,6 +8,7 @@ pub(super) struct Hints {
     pub(super) held: bool,
     alpha: u8,
     fast: bool,
+    clear_ticks: u8,
 }
 
 fn secondary(label: &str) -> bool {
@@ -29,6 +30,19 @@ fn secondary(label: &str) -> bool {
 }
 
 impl Ui {
+    // During Hide text the outgoing box can still be presented for
+    // two ticks. Reclaim its space only after it is gone, and give the
+    // space back at the first sign of another line.
+    pub(super) fn sample_dialogue_band(&mut self, clear: bool) {
+        let was_lower = self.hints.clear_ticks == 3;
+        self.hints.clear_ticks = if clear {
+            (self.hints.clear_ticks + 1).min(3)
+        } else {
+            0
+        };
+        self.hints_changed |= self.hints.alpha != 0 && was_lower != (self.hints.clear_ticks == 3);
+    }
+
     pub fn inspect(&mut self, frame: u64, view: &View, held: bool, buttons: Pad) {
         let mut h = self.hints;
         h.held = held;
@@ -132,9 +146,11 @@ impl Ui {
             return;
         }
         // Keep the live description underneath. Fade just this strip, never its hits.
-        let range = 1280 * 4 * 8..1280 * 4 * 48;
+        let lower = self.hints.clear_ticks == 3;
+        let y = if lower { 668 } else { 8 };
+        let range = 1280 * 4 * y..1280 * 4 * (y + 40);
         let base = (!self.hints.held).then(|| self.canvas.data()[range.clone()].to_vec());
-        let mut right = if matches!(self.previous, View::AppAward(..)) {
+        let mut right = if lower || matches!(self.previous, View::AppAward(..)) {
             1252
         } else {
             875
@@ -142,7 +158,7 @@ impl Ui {
         let first = self.hits.len();
         for i in 0..self.secondary.len() {
             let Action(key, label) = self.secondary[i];
-            right = self.keycap(right, 8, key, label, None, self.hints.held, 250);
+            right = self.keycap(right, y as i32, key, label, None, self.hints.held, 250);
         }
         self.hint_hits.extend(self.hits.drain(first..));
         if let Some(base) = base {
@@ -182,6 +198,42 @@ mod tests {
                 );
             }
             assert_eq!(ui.layer().data().iter().any(|p| *p != 0), visible);
+        }
+    }
+    #[test]
+    fn moving_dialogue_hints_clear_pixels_and_clicks_together() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let v = View::Actions(vec![Action(Pad::A, "Next"), Action(Pad::R, "Hide text")]);
+        let top = (850. / 1280., 28. / 720.);
+        let bottom = (1230. / 1280., 688. / 720.);
+        for (index, (clear, held, lower)) in [
+            (false, true, false),
+            (true, true, false),
+            (true, true, false),
+            (true, true, true),
+            (true, false, true),
+            (true, true, true),
+            (false, true, false),
+            (true, true, false),
+            (true, true, false),
+            (false, true, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tick = index as u64 + 1;
+            ui.inspect(tick, &v, held, Pad::empty());
+            ui.sample_dialogue_band(clear);
+            ui.update(&v, tick, None);
+            for (position, painted) in [(top, !lower), (bottom, lower)] {
+                assert_eq!(
+                    ui.hit(position, true),
+                    (held && painted).then_some(Intent::Key(Pad::R))
+                );
+                let y = (position.1 * 720.) as usize;
+                let scan = &ui.layer().data()[1280 * 4 * y..1280 * 4 * (y + 1)];
+                assert_eq!(scan.iter().any(|p| *p != 0), painted);
+            }
         }
     }
     #[test]

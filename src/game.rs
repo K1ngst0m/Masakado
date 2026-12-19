@@ -93,6 +93,29 @@ pub(crate) fn movie(m: &Memory) -> bool {
     m.plain_read32(0x44d048) == Some(1)
         && ptr(m, 0x44d04c).and_then(|t| m.plain_read32(t + 0x10)) == Some(5)
 }
+// The speaker window survives a held Hide text. Its phase alone cannot
+// distinguish that from the same line being fully visible.
+pub(crate) fn dialogue_band_clear(m: &Memory, view: &View) -> bool {
+    let View::Actions(keys) = view else {
+        return false;
+    };
+    if !keys.iter().any(|a| a.1 == "Next") || !keys.iter().any(|a| a.1 == "Hide text") || movie(m) {
+        return false;
+    }
+    let Some(w) = ptr(m, 0x43e18c) else {
+        return false;
+    };
+    // Exclude transitions and choice prompts. A held R can also suppress a
+    // live line, independently of its normal rendering phase.
+    match m.plain_read32(w + 8).map(|v| v as u8) {
+        Some(0) => true,
+        Some(1) => m
+            .plain_read32(w + 0x80)
+            .is_some_and(|v| v & 0x0200_0000 != 0),
+        _ => false,
+    }
+}
+
 fn title(m: &Memory) -> Option<View> {
     let p = ptr(m, 0x44e300)?;
     let table = ptr(m, 0x493bd0)?;
