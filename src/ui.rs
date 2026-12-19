@@ -52,6 +52,7 @@ pub struct Ui {
     app_flash: apps::Flash,
     entrance: entrance::Entrance,
     effects_tail: u8,
+    clearance: combat::Clearance,
     glow: [u8; 3],
     feedback: crate::battle::FeedbackQueue,
     card_pixels: Pixmap,
@@ -84,6 +85,7 @@ impl Ui {
             app_flash: Default::default(),
             entrance: Default::default(),
             effects_tail: 0,
+            clearance: Default::default(),
             glow: [0; 3],
             feedback: Default::default(),
             card_pixels: Pixmap::new(77, 128).unwrap(),
@@ -206,6 +208,7 @@ impl Ui {
             None
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
+        self.hints_changed |= self.clearance.sample(view, m);
         let before = self.effects_tail;
         self.effects_tail = match view {
             View::Battle(b) if b.mode == 2 && !b.auto => 12,
@@ -636,7 +639,7 @@ impl Ui {
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
                     if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
-                        self.clear_patch([304, 672, 976, 720]);
+                        self.clear_patch([516, 666, 1170, 708]);
                         self.hits.retain(|(_, h)| !matches!(h, Intent::Enemy(_)));
                         self.target_strip(t);
                     }

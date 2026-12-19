@@ -56,15 +56,17 @@ impl Entrance {
         self.visible == [320; 4]
     }
 
-    pub(super) fn apply(&self, canvas: &mut Pixmap, partner: bool) {
+    pub(super) fn apply(&self, canvas: &mut Pixmap, formation: cards::Formation) {
         if self.visible == [0; 4] {
             return;
         }
-        let [left, top, width, height] = cards::bounds(0, 0).map(|x| x as usize);
-        let step = cards::bounds(1, 0)[0] as usize - left;
+        let [left, top, width, height] = formation.bounds(0, 0).map(|x| x as usize);
+        let step = formation.bounds(1, 0)[0] as usize - left;
         let edge = left + 3 * step + width + 2;
         let rows = canvas.data_mut().chunks_exact_mut(1280 * 4);
-        for (y, line) in rows.enumerate().take(606).skip(top - 2) {
+        let partner = formation.partner_y.map(|y| y as usize);
+        let end = partner.map_or(top + height + 2, |y| y + 30);
+        for (y, line) in rows.enumerate().take(end).skip(top - 2) {
             if y < top + height + 2 {
                 // Incoming cards remain in slot order. Move the rightmost
                 // first so every source stays intact until it has been read.
@@ -76,7 +78,7 @@ impl Entrance {
                     let w = if slot == 3 { edge - x } else { step };
                     shift(line, x, w, dx, edge);
                 }
-            } else if partner && y >= 576 {
+            } else if partner.is_some_and(|start| y >= start) {
                 // Partner nameplate follows the second column, even if
                 // that party slot is vacant.
                 let dx = (usize::from(self.visible[1]) * 270 + 105) / 210;
@@ -120,9 +122,20 @@ mod tests {
         let mut e = Entrance::default();
         e.advance(0, Some([265, 320, 320, 320]));
         let mut canvas = Pixmap::new(1280, 720).unwrap();
-        canvas.data_mut()[4 * (400 * 1280 + 488)..4 * (400 * 1280 + 489)].fill(255);
-        e.apply(&mut canvas, false);
-        assert!(canvas.data().iter().all(|&v| v == 0));
+        for partner in [false, true] {
+            let formation = cards::Formation::new(708, partner);
+            let [_, top, _, height] = formation.bounds(3, 0);
+            for y in [top - 2, top + height + 1] {
+                let start = (y as usize * 1280 + 488) * 4;
+                canvas.data_mut()[start..start + 4].fill(255);
+            }
+            if let Some(y) = formation.partner_y {
+                let start = ((y as usize + 29) * 1280 + 307) * 4;
+                canvas.data_mut()[start..start + 4].fill(255);
+            }
+            e.apply(&mut canvas, formation);
+            assert!(canvas.data().iter().all(|&v| v == 0));
+        }
     }
 
     #[test]

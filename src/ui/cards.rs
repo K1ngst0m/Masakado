@@ -5,11 +5,28 @@ use crate::{battle::Battle, pages::Hero};
 
 const W: i32 = 110;
 const H: i32 = 183;
-const BASE: i32 = 563;
 const STEP: i32 = W + 3;
 
-pub(super) fn bounds(slot: usize, lift: i32) -> Box2 {
-    [38 + STEP * slot as i32, BASE - H - lift, W, H]
+// Anchor the frame, vitals, hit regions and slide to one formation.
+// The partner row only takes space when the guest has a partner.
+#[derive(Clone, Copy)]
+pub(super) struct Formation {
+    pub(super) partner_y: Option<i32>,
+    base: i32,
+}
+
+impl Formation {
+    pub(super) fn new(bottom: i32, partner: bool) -> Self {
+        let partner_y = partner.then_some(bottom - 30);
+        Self {
+            partner_y,
+            base: partner_y.map_or(bottom, |y| y - 9),
+        }
+    }
+
+    pub(super) fn bounds(self, slot: usize, lift: i32) -> Box2 {
+        [38 + STEP * slot as i32, self.base - H - lift, W, H]
+    }
 }
 
 fn meter(value: u16, max: u16) -> i32 {
@@ -103,7 +120,7 @@ impl Ui {
         }
     }
 
-    pub(super) fn battle_cards(&mut self, b: &Battle) {
+    pub(super) fn battle_cards(&mut self, b: &Battle, formation: Formation) {
         let focus = b.command_actor();
         let mut frame = None;
         for (i, h) in &b.members {
@@ -111,7 +128,7 @@ impl Ui {
             let actor = focus == Some(i);
             let target = b.target == Some(i);
             let lift = (self.actor_motion.lift(i) * 8.).round() as i32;
-            let area @ [x, y, w, height] = bounds(i, lift);
+            let area @ [x, y, w, height] = formation.bounds(i, lift);
             if actor {
                 frame = Some(area);
             }
@@ -213,11 +230,16 @@ mod tests {
     }
     #[test]
     fn handoff_and_selection_keep_distinct_slots() {
-        for i in 0..3 {
-            let [x, y, w, h] = bounds(i, 0);
-            assert!(x + w < bounds(i + 1, 8)[0]);
-            assert!(y + h < 570);
-            assert!(y > 340);
+        for partner in [false, true] {
+            let formation = Formation::new(708, partner);
+            for i in 0..4 {
+                let [x, y, w, h] = formation.bounds(i, 0);
+                assert!(x + w < formation.bounds(i + 1, 8)[0]);
+                assert_eq!(y + h, if partner { 669 } else { 708 });
+                assert_eq!(formation.bounds(i, 8)[1], y - 8);
+                assert!(y >= 486);
+            }
+            assert_eq!(formation.partner_y, partner.then_some(678));
         }
     }
 }

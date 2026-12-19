@@ -2,6 +2,52 @@
 use super::*;
 use crate::{battle::Battle, targets::Targets};
 const EDGE: i32 = 1230;
+const FOOT: i32 = 708;
+
+// Nameplates enter during targeting, before the cursor is interactive.
+// The attack banner has its own lifetime, independent of the acting slot.
+// Hold through the handoff and the final fade in the top-screen queue.
+#[derive(Default)]
+pub(super) struct Clearance(u8);
+
+impl Clearance {
+    pub(super) fn sample(&mut self, view: &View, m: &zakuro_core::memory::Memory) -> bool {
+        let old = self.0;
+        self.0 = match view {
+            View::Battle(b) => {
+                let base = crate::game::ptr(m, 0x439ca8);
+                let banner = base.and_then(|p| m.plain_read32(p + 0xc9d8)) == Some(1);
+                // A horde has one marked slot even for a group spell.
+                // Range 8 shows no name. Do not lift for the zero value
+                // before the item controller publishes its selection.
+                let named = matches!(b.mode, 18 | 19)
+                    && base
+                        .and_then(|p| m.plain_read32(p + 0x54a0 + 0x29ac))
+                        .is_some_and(|x| !matches!((x >> 16) & 255, 0 | 8))
+                    && b.enemies.as_ref().is_none_or(|e| e.single().is_some());
+                if named {
+                    20
+                } else if banner {
+                    12
+                } else if b.mode == 28 || old <= 12 {
+                    old.saturating_sub(1)
+                } else {
+                    6
+                }
+            }
+            _ => 0,
+        };
+        (old == 0) != (self.0 == 0)
+    }
+
+    fn bottom(&self, height: i32) -> i32 {
+        if self.0 == 0 {
+            FOOT
+        } else {
+            (720 - height) / 2 + height * 182 / 240 - 6
+        }
+    }
+}
 
 // Some localized messages put the range after an effect in the
 // middle of the second line. Keep trailing status effects with it.
@@ -31,20 +77,22 @@ impl Ui {
     pub(super) fn target_strip(&mut self, targets: &Targets) {
         let step = (650 / targets.cells() as i32).min(80);
         let w = step - 12;
-        if targets.horde.is_some() {
-            self.rect([340, 674, 98, 42], INK, 235);
-            self.text([340, 674, 98, 42], GOLD, 26., "Horde");
+        let horde = targets.horde.is_some();
+        let left = (642 - step * targets.cells() as i32 / 2).max(if horde { 632 } else { 518 });
+        if horde {
+            self.rect([left - 106, 666, 98, 42], INK, 235);
+            self.text([left - 106, 666, 98, 42], GOLD, 26., "Horde");
         }
         for cell in 0..targets.cells() {
             let Some(slot) = targets.draw(&self.art, &mut self.eye, cell, self.glow) else {
                 continue;
             };
-            let x = 642 - step * targets.cells() as i32 / 2 + step * cell as i32;
-            let area = [x, 674, step - 4, w / 2 + 8];
+            let x = left + step * cell as i32;
+            let area = [x, 666, step - 4, w / 2 + 8];
             let marked = targets.marks & (1 << slot) != 0;
             self.rect(area, if marked { LIME } else { 0x596673 }, 255);
-            self.rect([x + 2, 676, w + 4, w / 2 + 4], INK, 255);
-            crate::iv_art::blit(&mut self.canvas, &self.eye, [x + 4, 678, w, w / 2], 1.);
+            self.rect([x + 2, 668, w + 4, w / 2 + 4], INK, 255);
+            crate::iv_art::blit(&mut self.canvas, &self.eye, [x + 4, 670, w, w / 2], 1.);
             if targets.single().is_some() {
                 self.hits.push((area, Intent::Enemy(slot)));
             }
@@ -60,16 +108,10 @@ impl Ui {
         if self.effects_tail > 0 || self.entrance.offscreen() {
             return;
         }
-        self.battle_cards(b);
-        if let Some(p) = &b.partner {
-            // A fixed slot between the target label (ends at 208/240) and
-            // live battle captions (start at 220/240), even at 16:10.
-            let h = self.viewport[1];
-            let y = if b.mode == 19 {
-                (720 - h) / 2 + h * 210 / 240
-            } else {
-                576
-            };
+        let formation =
+            cards::Formation::new(self.clearance.bottom(self.viewport[1]), b.partner.is_some());
+        self.battle_cards(b, formation);
+        if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
             let acting = b.actor == 4 && (b.mode == 31 || b.auto && b.mode == 32);
             let eye = match p.id {
                 3 => 457,
@@ -130,9 +172,9 @@ impl Ui {
                 );
             }
         }
-        self.entrance.apply(&mut self.canvas, b.partner.is_some());
+        self.entrance.apply(&mut self.canvas, formation);
         if b.auto {
-            self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, 582);
+            self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, FOOT - 40);
         } else if matches!(b.mode, 18 | 19 | 34) {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
@@ -163,12 +205,18 @@ impl Ui {
             } else {
                 self.battle_grid(b);
             }
-            self.actions_at(&b.keys, 584, 579);
+            self.actions_at(&b.keys, EDGE, if root { 469 } else { 302 });
             let width = if root { 528 } else { 312 };
             let x = EDGE - width;
             if !b.help.trim().is_empty() {
-                self.art
-                    .sprite(&mut self.canvas, "common", 0, 0, [x, 644, width, 64], 1.);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "common",
+                    0,
+                    0,
+                    [x, FOOT - 64, width, 64],
+                    1.,
+                );
                 for (i, line) in b.help.lines().take(2).enumerate() {
                     self.iv_text([x + 6, 647 + 30 * i as i32, width - 12, 28], 0, line, 0.);
                 }

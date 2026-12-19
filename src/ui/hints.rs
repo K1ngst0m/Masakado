@@ -18,6 +18,7 @@ fn secondary(label: &str) -> bool {
             | "Exit"
             | "Next"
             | "Hide text"
+            | "Effects"
             | "Camera"
             | "Attack"
             | "Menu"
@@ -172,6 +173,22 @@ mod tests {
             assert_eq!(ui.layer().data().iter().any(|p| *p != 0), visible);
         }
     }
+    #[test]
+    fn effects_has_no_idle_button_or_residual_hit() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let v = View::Actions(vec![Action(Pad::X, "Effects")]);
+        for (frame, held) in [(1, false), (2, true), (3, false)] {
+            ui.inspect(frame, &v, held, Pad::empty());
+            ui.update(&v, frame, Some(Default::default()));
+            assert!(ui.hits.is_empty());
+            assert_eq!(ui.hit((530. / 1280., 598. / 720.), held), None);
+            assert_eq!(
+                ui.hit((850. / 1280., 28. / 720.), held),
+                held.then_some(Intent::Key(Pad::X))
+            );
+        }
+    }
+
     #[test]
     fn contextual_keys_survive_with_their_own_bindings() {
         let mut ui = Ui::new(None, 1.6).unwrap();
