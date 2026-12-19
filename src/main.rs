@@ -43,6 +43,7 @@ fn run() -> Result<()> {
         Some(desktop::Desktop::new(&o)?)
     };
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
+    let mut pictures = desktop::Pictures::default();
     let mut layer = None;
     let mut overlay = None;
     let mut replay = o.replay.as_deref().map(Replay::open).transpose()?;
@@ -52,7 +53,12 @@ fn run() -> Result<()> {
     if !o.dump.is_empty() {
         fs::create_dir_all(&capture)?
     }
-    let mut s = iv::boot(&o, clock, &code)?;
+    let mut s = iv::boot(
+        &o,
+        clock,
+        &code,
+        desktop.as_ref().and_then(|d| d.shared.clone()),
+    )?;
     let scene = scene::Scene::begin(&o, &mut s)?;
     let mut pcm = Sha256::new();
     let mut audio = 0;
@@ -151,13 +157,6 @@ fn run() -> Result<()> {
         }
         if desktop.is_some() || (!o.console && o.dump.contains(&frame)) {
             let peek = desktop.as_ref().is_some_and(|d| d.peek);
-            let picture = if peek {
-                s.read_screen_scaled(Screen::Bottom)
-            } else {
-                s.upright_screen(Screen::Top, s.shows_between())
-                    .or_else(|| s.upright_screen(Screen::Top, false))
-                    .unwrap_or_else(|| s.read_screen_scaled(Screen::Top))
-            };
             if !peek && !o.console {
                 ui.update(
                     &view,
@@ -166,27 +165,51 @@ fn run() -> Result<()> {
                     }),
                 );
             }
-            if !o.console && o.dump.contains(&frame) {
-                let path = capture.join(format!("screen-{frame}.ppm"));
-                if peek {
-                    save(&path, &picture)?
-                } else {
-                    let out = ui.capture(&picture, o.aspect);
-                    let (w, h) = (out.width(), out.height());
-                    save(&path, &(std::sync::Arc::new(out.take()), w, h))?;
+            let native = (!peek && !o.console && view != game::View::Hidden).then_some(&ui);
+            let rendered = if !peek && !o.console && !o.dump.contains(&frame) {
+                match desktop.as_mut() {
+                    Some(d) => d.compose(
+                        &mut s,
+                        creator.as_ref().unwrap(),
+                        &mut pictures,
+                        native,
+                        o.aspect,
+                    )?,
+                    None => false,
                 }
-            }
-            if let Some(d) = &mut desktop {
-                d.draw(
-                    creator.as_ref().unwrap(),
-                    &mut layer,
-                    &mut overlay,
-                    (!peek && !o.console && view != game::View::Hidden).then_some(&ui),
-                    &picture.0,
-                    picture.1,
-                    picture.2,
-                    if peek { 4. / 3. } else { o.aspect },
-                )?;
+            } else {
+                false
+            };
+            if !rendered {
+                let picture = if peek {
+                    s.read_screen_scaled(Screen::Bottom)
+                } else {
+                    s.upright_screen(Screen::Top, s.shows_between())
+                        .or_else(|| s.upright_screen(Screen::Top, false))
+                        .unwrap_or_else(|| s.read_screen_scaled(Screen::Top))
+                };
+                if !o.console && o.dump.contains(&frame) {
+                    let path = capture.join(format!("screen-{frame}.ppm"));
+                    if peek {
+                        save(&path, &picture)?
+                    } else {
+                        let out = ui.capture(&picture, o.aspect);
+                        let (w, h) = (out.width(), out.height());
+                        save(&path, &(std::sync::Arc::new(out.take()), w, h))?;
+                    }
+                }
+                if let Some(d) = &mut desktop {
+                    d.draw(
+                        creator.as_ref().unwrap(),
+                        &mut layer,
+                        &mut overlay,
+                        native,
+                        &picture.0,
+                        picture.1,
+                        picture.2,
+                        if peek { 4. / 3. } else { o.aspect },
+                    )?;
+                }
             }
         }
         if o.console && o.dump.contains(&frame) {
@@ -207,8 +230,13 @@ fn run() -> Result<()> {
     }
     if let Some(d) = &desktop {
         println!(
-            "presented={} starved={} late={}",
-            d.presented, d.starved, d.late
+            "presented={} starved={} late={} shared_frames={} host_composed={} sdl_uploads={}",
+            d.presented,
+            d.starved,
+            d.late,
+            d.direct,
+            d.host_copy,
+            d.presented - d.direct - d.host_copy
         );
     }
     let stats = &s.recompiled.as_mut().unwrap().plugin_state().unwrap().0;

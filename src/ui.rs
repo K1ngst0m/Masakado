@@ -587,12 +587,7 @@ impl Ui {
         }
     }
     pub fn capture(&self, (pixels, w, h): &zakuro_core::Screen, aspect: f32) -> Pixmap {
-        let width = if aspect > 1.8 {
-            (720. * aspect).round() as u32
-        } else {
-            1280
-        };
-        let height = (width as f32 / aspect).round() as u32;
+        let (width, height) = extent(aspect);
         let mut out = Pixmap::new(width, height).unwrap();
         let src = PixmapRef::from_bytes(pixels, *w, *h).unwrap();
         let paint = PixmapPaint {
@@ -620,4 +615,14 @@ impl Ui {
         }
         out
     }
+}
+
+pub fn extent(aspect: f32) -> (u32, u32) {
+    let width = if aspect > 1.8 {
+        (720. * aspect).round() as u32
+    } else {
+        1280
+    };
+    let height = (width as f32 / aspect).round() as u32;
+    (width, height)
 }

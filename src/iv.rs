@@ -26,8 +26,15 @@ pub fn verify(path: &Path) -> Result<Vec<u8>> {
     Ok(code.to_vec())
 }
 
-pub fn boot(o: &Options, clock: Option<u64>, code: &[u8]) -> Result<System> {
-    let device = if o.interpolate {
+pub fn boot(
+    o: &Options,
+    clock: Option<u64>,
+    code: &[u8],
+    shared: Option<Arc<zakuro_gpu::SharedDevice>>,
+) -> Result<System> {
+    let device = if shared.is_some() {
+        shared
+    } else if o.interpolate {
         Some(Arc::new(zakuro_gpu::SharedDevice::new()?))
     } else {
         None

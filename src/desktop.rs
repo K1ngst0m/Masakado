@@ -1,4 +1,10 @@
 use crate::{Options, Result};
+#[path = "../engine/src/desktop/presenter.rs"]
+mod presenter;
+#[derive(Default)]
+pub struct Pictures<'a> {
+    composed: Option<presenter::FrameTexture<'a>>,
+}
 use sdl3::{
     audio::{AudioFormat, AudioSpec, AudioStreamOwner},
     event::Event,
@@ -33,6 +39,10 @@ fn sound(sdl: &sdl3::Sdl) -> Result<AudioStreamOwner> {
 }
 pub struct Desktop {
     pub canvas: WindowCanvas,
+    // Keep the Vulkan queue alive until the SDL renderer is gone.
+    pub shared: Option<std::sync::Arc<zakuro_gpu::SharedDevice>>,
+    pub direct: u64,
+    pub host_copy: u64,
     events: sdl3::EventPump,
     pad: Option<Gamepad>,
     pads: Option<sdl3::GamepadSubsystem>,
@@ -53,12 +63,44 @@ impl Desktop {
     pub fn new(o: &Options) -> Result<Self> {
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
-        let mut builder = video.window("Masakado", 1280, (1280. / o.aspect).round() as u32);
-        builder.resizable().position_centered().high_pixel_density();
-        if o.fullscreen {
-            builder.fullscreen();
-        }
-        let canvas = builder.build()?.into_canvas();
+        let window = |vulkan: bool| -> Result<_> {
+            let mut builder = video.window("Masakado", 1280, (1280. / o.aspect).round() as u32);
+            builder.resizable().position_centered().high_pixel_density();
+            if vulkan {
+                builder.vulkan();
+            }
+            let initial = o.fullscreen && video.current_video_driver() == "wayland";
+            if initial {
+                builder.fullscreen();
+            }
+            let mut win = builder.build()?;
+            if o.fullscreen && !initial {
+                win.set_fullscreen(true)?
+            }
+            Ok(win)
+        };
+        let use_direct = !o.console
+            && matches!(video.current_video_driver(), "windows" | "wayland" | "x11")
+            && std::env::var_os("SDL_RENDER_DRIVER").is_none()
+            && crate::developer_env("READBACK").is_none();
+        let device = use_direct
+            .then(|| {
+                window(true)
+                    .and_then(presenter::open)
+                    .map_err(|e| log::warn!("Vulkan presentation unavailable: {e}"))
+                    .ok()
+            })
+            .flatten();
+        let (canvas, shared) = match device {
+            Some((canvas, d)) => {
+                println!("presentation=shared-vulkan");
+                (canvas, Some(d))
+            }
+            None => {
+                println!("presentation=sdl-upload");
+                (window(false)?.into_canvas(), None)
+            }
+        };
         let events = sdl.event_pump()?;
         let pads = sdl.gamepad().ok();
         let audio = sound(&sdl)
@@ -66,6 +108,9 @@ impl Desktop {
             .ok();
         let mut host = Self {
             canvas,
+            shared,
+            direct: 0,
+            host_copy: 0,
             events,
             pad: None,
             pads,
@@ -186,6 +231,67 @@ impl Desktop {
         }
         Ok(())
     }
+    fn make_surface<'a>(
+        &self,
+        creator: &'a TextureCreator<WindowContext>,
+        w: u32,
+        h: u32,
+    ) -> Result<presenter::FrameTexture<'a>> {
+        let mut picture = creator.create_texture_streaming(PixelFormat::RGBA32, w, h)?;
+        picture.set_scale_mode(sdl3::render::ScaleMode::Linear);
+        Ok(presenter::FrameTexture::new(picture, self.shared.clone()))
+    }
+    pub fn compose<'a>(
+        &mut self,
+        s: &mut zakuro_core::System,
+        creator: &'a TextureCreator<WindowContext>,
+        pictures: &mut Pictures<'a>,
+        ui: Option<&crate::ui::Ui>,
+        aspect: f32,
+    ) -> Result<bool> {
+        if self.shared.is_none() {
+            return Ok(false);
+        }
+        let (w, h) = crate::ui::extent(aspect);
+        let pixels = {
+            let target = self.target(creator, pictures, (w, h))?;
+            let params = zakuro_gpu::DisplayParams {
+                target,
+                size: [w, h],
+                canvas: if ui.is_some() { [1280, 720] } else { [0, 0] },
+                pixels: ui.map_or(&[][..], |u| u.canvas.data()),
+                revision: ui.map_or(0, |u| u.revision),
+                offset: [(w as f32 - 1280.) * 0.5, (h as f32 - 720.) * 0.5],
+                gap: 0.,
+                column_gap: [0.; 2],
+                opacity: 1.,
+                style: 0,
+                mask: 0,
+                gain: 1.,
+                sharpness: 0.,
+                damage: None,
+            };
+            s.display_top(&params)?
+        };
+        let Some(rgba) = pixels else { return Ok(false) };
+        let frame = pictures.composed.as_mut().ok_or("Missing Vulkan texture")?;
+        if rgba.is_empty() {
+            self.direct += 1
+        } else {
+            frame.finish();
+            frame.texture.update(None, rgba, w as usize * 4)?;
+            self.host_copy += 1
+        }
+        self.canvas.set_draw_color(Color::RGB(0, 0, 0));
+        self.canvas.clear();
+        self.canvas.copy(
+            &frame.texture,
+            None,
+            viewport(self.canvas.output_size()?, aspect),
+        )?;
+        self.present();
+        Ok(true)
+    }
     pub fn draw<'a>(
         &mut self,
         creator: &'a TextureCreator<WindowContext>,
@@ -238,6 +344,10 @@ impl Desktop {
             );
             self.canvas.copy(tex, None, rect)?;
         }
+        self.present();
+        Ok(())
+    }
+    fn present(&mut self) {
         self.canvas.present();
         self.presented += 1;
         let now = Instant::now();
@@ -247,7 +357,6 @@ impl Desktop {
         }
         std::thread::sleep(deadline.saturating_duration_since(now));
         self.next = Some((deadline + STEP).max(now));
-        Ok(())
     }
 }
 fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
