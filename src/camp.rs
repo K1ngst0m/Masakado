@@ -167,6 +167,15 @@ impl Camp {
 mod tests {
     use super::*;
     #[test]
+    fn mido_unlock_moves_burroughs_without_hiding_the_root() {
+        let before = commands(0, 0, 7).unwrap().1;
+        let after = commands(0, 0, 8).unwrap().1;
+        assert_eq!(before[6], "Burroughs");
+        assert_eq!(&after[6..], &["Mido", "Burroughs"]);
+        assert_eq!(commands(3, 6, 8).unwrap().1, after);
+        assert_eq!(commands(3, 7, 4), commands(3, 6, 4));
+    }
+    #[test]
     fn parent_disambiguates_three_command_children() {
         assert_eq!(commands(3, 1, 3).unwrap().1[0], "Expendable");
         assert_eq!(commands(3, 6, 3).unwrap().1[0], "Save");
@@ -291,20 +300,5 @@ impl Inventory {
             help,
             macca: m.plain_read32(s + 0x8c)?,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::commands;
-
-    #[test]
-    fn mido_unlock_moves_burroughs_without_hiding_the_root() {
-        let before = commands(0, 0, 7).unwrap().1;
-        let after = commands(0, 0, 8).unwrap().1;
-        assert_eq!(before[6], "Burroughs");
-        assert_eq!(&after[6..], &["Mido", "Burroughs"]);
-        assert_eq!(commands(3, 6, 8).unwrap().1, after);
-        assert_eq!(commands(3, 7, 4), commands(3, 6, 4));
     }
 }
