@@ -165,8 +165,7 @@ impl Ui {
         let source = g.source == Some(cell);
         let deployed =
             matches!(cell, Cell::Stock(i) if g.order[i].is_some() && g.party.contains(&g.order[i]));
-        let dim =
-            !source && (g.dimmed & (1 << cell.index()) != 0 || deployed && g.recipients.is_none());
+        let dim = !source && g.dimmed & (1 << cell.index()) != 0;
         let compact = g.compact || h < 58;
         let glow = if source {
             Some(0xffff49)

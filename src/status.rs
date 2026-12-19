@@ -95,6 +95,24 @@ enum Exchange {
     Delete,
 }
 
+// The USA message substitutions are 96-byte Shift-JIS strings. Read them
+// only on recipe and roster sheets. The skill panel reuses slot 3 for its target.
+pub(crate) fn normal_attack_help(m: &Memory) -> [String; 2] {
+    let arg = |i: u32| {
+        string(m, 0x4dfc08 + 96 * i, 96)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let (affinity, hits, kind, target) = (arg(7), arg(3), arg(4), arg(5));
+    let attack = if kind.is_empty() || hits.is_empty() || target.is_empty() {
+        String::new()
+    } else {
+        format!("Normal attack: {kind} x{hits} hits, {target}")
+    };
+    [affinity, attack]
+}
+
 impl Status {
     // The old Sort and Profile keys can persist until after the question.
     // Keep the selected demon and the prompt together while input ownership
@@ -222,7 +240,12 @@ impl Status {
         let tag = "status";
         if let Some(selected) = grid.sort {
             let root = ptr(m, 0x43da2c)?;
-            help = [0x4d0, 0x510].map(|o| string(m, root + o, 64).unwrap_or_default());
+            let keys = if byte(m, root + 0x10)? == 2 {
+                help = [0x4d0, 0x510].map(|o| string(m, root + o, 64).unwrap_or_default());
+                keys
+            } else {
+                Vec::new()
+            };
             return Some(Self {
                 tag: "status_sort",
                 name: "Sort".into(),
@@ -251,13 +274,10 @@ impl Status {
                 help,
             });
         }
-        if let Some(member) = slots.get(row)?.as_ref() {
-            help[0] = format!(
-                "Lv.{}    {}     HP   {} / {}     MP   {} / {}",
-                member.level, member.name, member.hp, member.max_hp, member.mp, member.max_mp
-            );
+        if slots.get(row)?.is_some() {
+            help = normal_attack_help(m);
         } else {
-            help[0] = "Select a party or stock member.".to_string();
+            help[0] = "Select whose status to view.".to_string();
         }
         Some(Self {
             tag,
@@ -321,12 +341,7 @@ impl Status {
             let r = ptr(m, 0x43da2c)?;
             [0x4d0, 0x510].map(|o| string(m, r + o, 64).unwrap_or_default())
         } else {
-            let arg = |i: u32| string(m, 0x4dfc08 + 96 * i, 96);
-            let (hits, kind, target) = (arg(3)?, arg(4)?, arg(5)?);
-            [
-                arg(7)?.trim().to_owned(),
-                format!("Normal attack: {kind} x{hits} hits, {target}"),
-            ]
+            normal_attack_help(m)
         };
         Some(Self {
             tag: if action != Exchange::Battle {

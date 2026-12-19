@@ -163,7 +163,10 @@ impl Ui {
         } else {
             self.sheet_footer(&v.help, &v.keys);
         }
-        if v.tag == "status_transition" {
+        if v.tag == "status_transition"
+            || (v.keys.is_empty()
+                && matches!(&v.content, Content::Roster { grid, .. } if grid.sort.is_some()))
+        {
             self.hits.clear();
         }
     }
@@ -282,6 +285,36 @@ mod tests {
                 grid,
             },
         })
+    }
+
+    #[test]
+    fn status_sort_cannot_accept_a_row_until_the_strip_is_live() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut controls = Controls::default();
+        let mut view = swap(15, Cell::Party(2), false);
+        for live in [false, true] {
+            let View::Status(s) = &mut view else {
+                unreachable!()
+            };
+            s.tag = "status_sort";
+            let Content::Roster { grid, .. } = &mut s.content else {
+                unreachable!()
+            };
+            grid.sort = Some(2);
+            s.keys = if live {
+                vec![Action(Pad::A, "OK")]
+            } else {
+                vec![]
+            };
+            ui.update(&view, u64::from(live) + 1, None);
+            assert_eq!(
+                ui.hit((269. / 1280., 403. / 720.), false),
+                live.then_some(Intent::Move(2))
+            );
+            let mut input = InputState::default();
+            controls.apply(&view, &mut input, Some(Intent::Move(2)));
+            assert_eq!(input.buttons, if live { Pad::A } else { Pad::empty() });
+        }
     }
 
     #[test]

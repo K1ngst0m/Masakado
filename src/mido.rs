@@ -368,24 +368,6 @@ fn keys_for_lobby(keys: &[Action]) -> bool {
             .any(|k| matches!(k.1, "Zoom in" | "Zoom out" | "Sort"))
 }
 
-// The USA message substitutions are 96-byte Shift-JIS strings. Read them
-// only on the recipe sheet. The skill panel reuses slot 3 for its target.
-fn pair_help(m: &Memory) -> [String; 2] {
-    let arg = |i: u32| {
-        string(m, 0x4dfc08 + 96 * i, 96)
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    };
-    let (affinity, hits, kind, target) = (arg(7), arg(3), arg(4), arg(5));
-    let attack = if kind.is_empty() || hits.is_empty() || target.is_empty() {
-        String::new()
-    } else {
-        format!("Normal attack: {kind} x{hits} hits, {target}")
-    };
-    [affinity, attack]
-}
-
 // 0x29d100 computes quotes while drawing unselected rows, without publishing
 // them in the recipe array. Read only the registered parents visible here.
 // The active row always uses the controller's quote instead.
@@ -675,7 +657,7 @@ impl Page {
                     v.horizontal = false;
                     v.row = selected;
                     v.rows = v.results.iter().map(|d| d.name.clone()).collect();
-                    v.help = pair_help(m);
+                    v.help = crate::status::normal_attack_help(m);
                 }
             }
             Fusion::Conditions { row, child } => {
@@ -761,7 +743,7 @@ impl Page {
                 v.row = row;
                 let first = options.first()?;
                 v.results.push(demon(first.result, false)?);
-                v.help = pair_help(m);
+                v.help = crate::status::normal_attack_help(m);
                 v.money = m.plain_read32(s + 0x8c)?;
                 let quote = w(0x418)?;
                 v.window = w(0x6ca0)? as usize;

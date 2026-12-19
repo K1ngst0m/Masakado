@@ -148,25 +148,22 @@ impl Stock {
             phase
         };
         let parent = || {
-            if swap || camp == 25 {
-                return grid(if compact { 0xa6c } else { 0xa08 }, true);
-            }
-            // Outside the exchange, the original cursor can remain active
-            // while the newly selected layout is still entering.
-            let bases = if compact {
-                [0xa6c, 0xa08]
+            let (active, other) = if compact {
+                (0xa6c, 0xa08)
             } else {
-                [0xa08, 0xa6c]
+                (0xa08, 0xa6c)
             };
-            for a in bases {
-                if get(a) != Some(7) {
-                    continue;
-                }
-                if let Some(cell) = grid(a, true) {
-                    return Some(cell);
+            // On a row change the current layout publishes its destination
+            // in state 6. The other can still be in 7 after a zoom, with a
+            // stale cursor. Use it only to distinguish entry from movement.
+            if !swap && camp != 25 {
+                match get(active)? {
+                    7 => (),
+                    6 if get(other) == Some(7) => (),
+                    _ => return None,
                 }
             }
-            None
+            grid(active, true)
         };
         let (selected, source) = match stage {
             18 if camp == 25 => {
@@ -231,6 +228,15 @@ impl Stock {
                 mask
             })
         } else {
+            // Camp shades the deployed copies in its preview. In Status
+            // each of them is a selectable route to the same character.
+            if matches!(camp, 6 | 42) {
+                for (i, id) in order.iter().enumerate() {
+                    if id.is_some() && party.contains(id) {
+                        dimmed |= 1 << (i + 4);
+                    }
+                }
+            }
             None
         };
         Some(Self {
@@ -341,6 +347,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn crossing_a_partial_row_after_zoom_uses_the_current_layout() {
+        for compact in [false, true] {
+            let (active, other) = if compact {
+                (0xa6c, 0xa08)
+            } else {
+                (0xa08, 0xa6c)
+            };
+            let cursor = |previous, row, col| {
+                Stock::read(0x100, 0x1000, None, 20, |p| {
+                    if p == 0xa194 {
+                        return Some(0x0affffff);
+                    }
+                    Some(match p - 0x100 {
+                        0x1c => 8,
+                        0x40 => u32::from(compact) << 16,
+                        0x738..=0x780 => u32::MAX,
+                        a if a == active => 6,
+                        a if a == active + 0x20 => row,
+                        a if a == active + 0x48 => col,
+                        a if a == other => previous,
+                        a if a == other + 0x20 => 3,
+                        _ => 0,
+                    })
+                })
+                .unwrap()
+                .selected
+            };
+            assert_eq!(cursor(6, 3, 1), None);
+            assert_eq!(cursor(7, 3, 1), Some(Cell::Stock(9)));
+            assert_eq!(cursor(7, 3, 2), None);
+            assert_eq!(cursor(7, 0, 1), Some(Cell::Party(1)));
+        }
+    }
+
     fn roster(camp: u32, phase: u32, mask: u32, column: u32) -> Stock {
         Stock::read(0x100, 0x1000, None, camp, |addr| match addr {
             0xa194 => Some(0x08020100),
@@ -359,6 +400,15 @@ mod tests {
             }),
         })
         .unwrap()
+    }
+    #[test]
+    fn deployed_copies_are_bright_in_status_and_dim_in_preview() {
+        let preview = roster(6, 1, 0, 0);
+        let status = roster(20, 8, u32::MAX, 0);
+        assert_eq!(preview.order, status.order);
+        assert_eq!(preview.dimmed, 1 << Cell::Stock(0).index());
+        assert_eq!(status.dimmed, 0);
+        assert_eq!(status.recipients, None);
     }
     #[test]
     fn summon_tracks_sorted_source_and_empty_destination_in_both_layouts() {

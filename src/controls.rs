@@ -279,7 +279,11 @@ impl Controls {
             }
             (View::Status(v), Intent::Move(to)) => {
                 let len = match &v.content {
-                    crate::status::Content::Roster { grid, .. } if grid.sort.is_some() => 6,
+                    crate::status::Content::Roster { grid, .. }
+                        if grid.sort.is_some() && !v.keys.is_empty() =>
+                    {
+                        6
+                    }
                     crate::status::Content::History { sort: Some(_), .. } => 4,
                     crate::status::Content::Skills { entries, .. }
                     | crate::status::Content::Equipment(entries) => entries.len(),
