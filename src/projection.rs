@@ -14,6 +14,22 @@ fn matches_top(aspect: f32) -> bool {
     (aspect - BASE).abs() < 0.001
 }
 
+// On the Tokyo map, camera setup builds two projections. Visibility tests
+// use the first (+0xa8), which changes guest work and even the audio mix.
+// Keep the guest frustum for that call only. The display still uses the
+// requested aspect. Ultrawide needs the wider frustum to draw edge tiles.
+fn map_frustum(lr: u32, aspect: f32, original: u32) -> u64 {
+    if lr == 0x2665d8 && aspect <= WIDE && matches_top(f32::from_bits(original)) {
+        u64::from(original)
+    } else {
+        0
+    }
+}
+
+fn visibility_aspect(lr: u32, saved: u64) -> Option<u32> {
+    (lr == 0x2c203c && saved != 0).then_some(saved as u32)
+}
+
 /// The AOT entry expects the original PC, ARM state, and one live guest call.
 /// Do not retain a Rust borrow while the original can call another override.
 unsafe fn run(ec: *mut AotExecContext, body: *const u8, index: usize, s: usize) {
@@ -26,7 +42,14 @@ unsafe fn run(ec: *mut AotExecContext, body: *const u8, index: usize, s: usize) 
         return;
     }
     let aspect = f32::from_bits(context.plugin_state.0[0] as u32);
-    if aspect != BASE && matches_top(f32::from_bits(*cpu.vfp.add(s))) {
+    let previous = context.plugin_state.0[3];
+    let original = *cpu.vfp.add(s);
+    if index == 0 {
+        context.plugin_state.0[3] = map_frustum(cpu.r[14], aspect, original);
+    }
+    if let Some(bits) = visibility_aspect(cpu.r[14], previous).filter(|_| index == 1) {
+        *cpu.vfp.add(s) = bits;
+    } else if aspect != BASE && matches_top(f32::from_bits(original)) {
         *cpu.vfp.add(s) = aspect.to_bits();
         context.plugin_state.0[1 + index] = context.plugin_state.0[1 + index].wrapping_add(1);
     }
@@ -34,6 +57,9 @@ unsafe fn run(ec: *mut AotExecContext, body: *const u8, index: usize, s: usize) 
     cpu.depth += 1;
     call(ec, body);
     (*ec).ctx.depth -= 1;
+    if index == 0 {
+        (*ec).plugin_state.0[3] = previous;
+    }
 }
 macro_rules! export {
     ($name:ident,$i:expr,$s:expr) => {
@@ -53,6 +79,19 @@ export!(perspective, 1, 1);
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tokyo_keeps_only_the_visibility_matrix_native() {
+        let bits = BASE.to_bits();
+        for aspect in [TALL, WIDE] {
+            let saved = map_frustum(0x2665d8, aspect, bits);
+            assert_eq!(visibility_aspect(0x2c203c, saved), Some(bits));
+            assert_eq!(visibility_aspect(0x2c2070, saved), None);
+        }
+        assert_eq!(map_frustum(0x2665d8, ULTRA, bits), 0);
+        assert_eq!(map_frustum(0x2665d8, TALL, (4f32 / 3.).to_bits()), 0);
+        assert_eq!(map_frustum(0, WIDE, bits), 0);
+        assert_eq!(visibility_aspect(0x2c203c, 0), None);
+    }
     #[test]
     fn change_top_only_once() {
         assert!(matches_top(5. / 3.));
