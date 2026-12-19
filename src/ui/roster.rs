@@ -6,6 +6,30 @@ use crate::{
     stock::{Cell, Stock},
 };
 
+// The guest pages large cards after twelve slots. The single-screen
+// sheets show all unlocked slots. Reserve clickable space for trailing
+// empty rows without making the occupied rows needlessly small.
+pub(super) fn stock_bands(order: &[Option<u8>], height: i32, limit: i32) -> [(i32, i32); 6] {
+    let rows = order.len().div_ceil(4).max(1) as i32;
+    let occupied = order
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(0, |i| (i / 4 + 1) as i32);
+    let mut filled = (height / rows).min(limit);
+    let mut empty = filled;
+    if rows > 3 && occupied > 0 && occupied < rows && limit * rows > height {
+        filled = ((height - 20 * (rows - occupied)) / occupied).min(limit);
+        empty = (height - filled * occupied) / (rows - occupied);
+    }
+    let mut y = 0;
+    std::array::from_fn(|i| {
+        let step = if (i as i32) < occupied { filled } else { empty };
+        let top = y;
+        y += step;
+        (top, step)
+    })
+}
+
 impl Hero {
     // Pulinpa persists through both damage rolls. IV replaces it with
     // the KO cross only when the condition changes after the last hit.
@@ -425,6 +449,31 @@ impl Ui {
 #[cfg(test)]
 mod condition_tests {
     use super::*;
+
+    #[test]
+    fn full_width_stock_keeps_empty_destinations_inside_the_sheet() {
+        for capacity in 1..=24 {
+            for count in 0..=capacity {
+                let mut order = vec![None; capacity];
+                if count > 0 {
+                    order[count - 1] = Some(3);
+                }
+                for (height, limit) in [(254, 82), (290, 44), (202, 101), (202, 67)] {
+                    let bands = stock_bands(&order, height, limit);
+                    let mut bottom = 0;
+                    for &(y, step) in bands.iter().take(capacity.div_ceil(4)) {
+                        assert_eq!(y, bottom);
+                        assert!((20..=limit).contains(&step));
+                        bottom = y + step;
+                    }
+                    assert!(bottom <= height);
+                    if capacity == 24 && count == 5 && limit == 82 {
+                        assert!(bands[1].1 >= 77);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn simultaneous_ailments_follow_the_stock_record_through_the_display_delay() {

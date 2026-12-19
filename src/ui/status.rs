@@ -179,8 +179,8 @@ impl Ui {
         let party_h = if grid.compact { 44 } else { 80 };
         let bar = 248 + party_h;
         let top = bar + 29;
-        let rows = grid.capacity.div_ceil(4).max(1) as i32;
-        let step = ((611 - top) / rows).min(if grid.compact { 44 } else { 82 });
+        let bands =
+            super::roster::stock_bands(&grid.order, 611 - top, if grid.compact { 44 } else { 82 });
         self.rect([0, 216, 520, 504], 0, 255);
         // Cache only the static paper. Preserve destination coordinates on
         // the first draw so the sampler rounds identically on later frames.
@@ -225,11 +225,8 @@ impl Ui {
             let (y, h, cell) = if i < 4 {
                 (248, party_h - 2, Cell::Party(i))
             } else {
-                (
-                    top + (i as i32 / 4 - 1) * step,
-                    step - 2,
-                    Cell::Stock(i - 4),
-                )
+                let (y, step) = bands[i / 4 - 1];
+                (top + y, step - 2, Cell::Stock(i - 4))
             };
             let x = 3 + 129 * (i as i32 % 4);
             let area = [x, y, 127, h];

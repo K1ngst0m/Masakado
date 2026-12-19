@@ -180,22 +180,17 @@ impl Ui {
                 self.rect([39 + 300 * i, 254, 3, 202], 0x141414, 115);
                 self.rect([42 + 300 * i, 254, 2, 202], 0xffffff, 89);
             }
-            let rows = c.stock.capacity.div_ceil(4);
-            let step = if c.stock.compact {
-                (202 / rows.max(3)).min(68)
-            } else {
-                (202 / rows).min(101)
-            };
+            let bands = super::roster::stock_bands(
+                &c.stock.order,
+                202,
+                if c.stock.compact { 67 } else { 101 },
+            );
             for (i, entry) in c.reserves.iter().enumerate() {
+                let (y, step) = bands[i / 4];
                 card(
                     self,
                     Cell::Stock(i),
-                    [
-                        52 + (i % 4) as i32 * 300,
-                        255 + (i / 4 * step) as i32,
-                        276,
-                        step as i32 - 4,
-                    ],
+                    [52 + (i % 4) as i32 * 300, 255 + y, 276, step - 4],
                     entry.as_ref(),
                 );
             }
