@@ -171,6 +171,56 @@ pub(crate) fn hero_rank(m: &Memory, s: u32, id: u32) -> u8 {
         .saturating_sub(1)
 }
 
+// USA 0x29ac70 and 0x28412c. Flynn's displayed rank already excludes
+// the initial learning event. Only type 4 steps reduce MP, and a zero
+// type ends the sequence even if another slot contains stale data.
+fn rank_cost(
+    base: u32,
+    rank: u8,
+    flags: u32,
+    mut step: impl FnMut(u32) -> Option<u16>,
+) -> Option<u32> {
+    if base == 0 || rank == 0 || flags & (1 << 31) != 0 {
+        return Some(base);
+    }
+    let mut cost = base;
+    for i in 0..u32::from(rank.min(8)) {
+        let [kind, amount] = step(i)?.to_le_bytes();
+        match kind {
+            0 => break,
+            4 => cost = cost.saturating_sub(u32::from(amount)),
+            _ => {}
+        }
+    }
+    Some(cost.max(1))
+}
+
+pub(crate) fn ranked_mp(m: &Memory, id: u32, base: u32, rank: u8) -> Option<u32> {
+    if rank == 0 || base == 0 || id > 400 {
+        return Some(base);
+    }
+    let record = active_skill_record(m, id)?;
+    rank_cost(base, rank, m.plain_read32(record + 56)?, |i| {
+        half(m, record + 88 + 2 * i)
+    })
+}
+
+#[test]
+fn whisper_reductions_follow_the_skill_steps_and_stop_at_the_terminator() {
+    let dia = [0x502, 0x104, 0x502, 0x502, 0x502, 0x502, 0x502, 0x502];
+    for (rank, mp) in [(0, 5), (1, 5), (2, 4), (3, 4), (8, 4)] {
+        assert_eq!(rank_cost(5, rank, 0, |i| Some(dia[i as usize])), Some(mp));
+    }
+    let short = [0x204, 0, 0x104];
+    assert_eq!(
+        rank_cost(5, 3, 0, |i| short.get(i as usize).copied()),
+        Some(3)
+    );
+    assert_eq!(rank_cost(2, 1, 0, |_| Some(0x204)), Some(1));
+    assert_eq!(rank_cost(5, 3, 1 << 31, |_| None), Some(5));
+    assert_eq!(rank_cost(0, 3, 0, |_| None), Some(0));
+}
+
 // Slot numbers can have holes after a knockout. MP belongs to the
 // acting slot, not the matching index in the compact member list.
 // SkillData +40 publishes separate field (bit 9) and battle (bit 10)
@@ -221,7 +271,9 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
     }
     let mut patients = None;
     for id in ids {
-        let (name, mut cost) = skill(m, id)?;
+        let (name, base) = skill(m, id)?;
+        let rank = hero.map_or(0, |s| hero_rank(m, s, id));
+        let mut cost = ranked_mp(m, id, base, rank)?;
         // Pending MP can still refer to the previous row during navigation.
         if target && window.start + row == labels.len() {
             let delta = m.plain_read32(q + 0x430 + 4 * actor)? as i32;
@@ -245,7 +297,7 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
             }
         }
         labels.push(Entry {
-            rank: hero.map_or(0, |s| hero_rank(m, s, id)),
+            rank,
             name,
             icon: Some((flags & 31) as u16),
             detail: format!("{cost} MP"),

@@ -34,7 +34,13 @@ pub(super) fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<Fiel
 }
 
 fn make_skill(m: &Memory, s: u32, owner: Hero, id: u32, preview: bool) -> Option<FieldSkill> {
-    let (name, cost) = crate::battle::skill(m, id)?;
+    let (name, base) = crate::battle::skill(m, id)?;
+    let rank = if owner.species == 0 {
+        crate::battle::hero_rank(m, s, id)
+    } else {
+        0
+    };
+    let cost = crate::battle::ranked_mp(m, id, base, rank)?;
     // SkillData bit 9 distinguishes field skills from combat-only
     // moves, including those with identical icons and target types.
     let field = crate::battle::active_skill_record(m, id).and_then(|at| {
@@ -46,11 +52,7 @@ fn make_skill(m: &Memory, s: u32, owner: Hero, id: u32, preview: bool) -> Option
         field,
         cost,
         entry: crate::battle::Entry {
-            rank: if owner.species == 0 {
-                crate::battle::hero_rank(m, s, id)
-            } else {
-                0
-            },
+            rank,
             name,
             icon: crate::battle::skill_icon(m, id),
             detail: format!("{cost} MP"),

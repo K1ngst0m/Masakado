@@ -459,13 +459,15 @@ impl Status {
                         help[0] = "???".into();
                         continue;
                     }
-                    let (name, cost) = skill(m, id)?;
+                    let (name, base) = skill(m, id)?;
+                    let rank = if hero {
+                        crate::battle::hero_rank(m, s, id)
+                    } else {
+                        0
+                    };
+                    let cost = crate::battle::ranked_mp(m, id, base, rank)?;
                     entries.push(Entry {
-                        rank: if hero {
-                            crate::battle::hero_rank(m, s, id)
-                        } else {
-                            0
-                        },
+                        rank,
                         id: Some(id),
                         name,
                         icon: skill_icon(m, id),

@@ -658,6 +658,11 @@ pub fn lesson(m: &Memory) -> Option<View> {
     for (i, entry) in staged.iter_mut().enumerate() {
         if let Some(id) = entry.id {
             entry.rank = crate::battle::hero_rank(m, s, id).saturating_add((marks.1 >> i) & 1);
+            if entry.rank != 0 {
+                let (_, base) = crate::battle::skill(m, id)?;
+                let cost = crate::battle::ranked_mp(m, id, base, entry.rank)?;
+                entry.detail = format!("{cost} MP");
+            }
         }
     }
     if source >= offered.len() || (!staged.is_empty() && dest >= staged.len()) {
