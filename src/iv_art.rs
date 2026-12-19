@@ -427,6 +427,7 @@ pub struct Atlas {
     bust: Vec<u8>,
     models: HashMap<u16, u16>,
     portraits: HashMap<u16, Option<Pixmap>>,
+    poisoned: HashMap<u16, Pixmap>,
 }
 impl Atlas {
     pub fn load(t: &Title) -> Self {
@@ -779,11 +780,20 @@ impl Atlas {
             blit(dst, pic, b, opacity);
         }
     }
-    pub fn portrait(&self, dst: &mut Pixmap, species: u16, rect: Box2, opacity: f32) -> bool {
-        self.portraits
-            .get(&species)
-            .and_then(Option::as_ref)
-            .is_some_and(|p| blit(dst, p, rect, opacity))
+    pub fn battle_portrait(&mut self, dst: &mut Pixmap, species: u16, rect: Box2, poisoned: bool) {
+        let Some(Some(face)) = self.portraits.get(&species) else {
+            return;
+        };
+        // Only the bust is tinted. Preserve alpha and the original art for
+        // the next healthy card or an open fusion comparison.
+        let pic: &Pixmap = if poisoned {
+            self.poisoned
+                .entry(species)
+                .or_insert_with(|| tint(face.clone(), [183, 83, 211]))
+        } else {
+            face
+        };
+        blit(dst, pic, rect, 1.);
     }
     pub fn command(
         &self,
@@ -823,6 +833,21 @@ impl Atlas {
 #[cfg(test)]
 mod scaled_tests {
     use super::*;
+    #[test]
+    fn poison_tint_leaves_the_healthy_bust_in_the_cache() {
+        let mut atlas = Atlas::default();
+        let mut face = Pixmap::new(2, 1).unwrap();
+        face.data_mut()[..4].fill(255);
+        atlas.portraits.insert(9, Some(face));
+        for sick in [true, false, true] {
+            let mut out = Pixmap::new(2, 1).unwrap();
+            atlas.battle_portrait(&mut out, 9, [0, 0, 2, 1], sick);
+            let color = if sick { [183, 83, 211, 255] } else { [255; 4] };
+            assert_eq!(&out.data()[..4], &color);
+            assert_eq!(&out.data()[4..], &[0; 4]);
+        }
+    }
+
     #[test]
     fn matches_skia_on_position_alpha_and_clipped_edges() {
         let mut random = 83u32;

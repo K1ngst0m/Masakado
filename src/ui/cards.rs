@@ -36,7 +36,7 @@ impl Ui {
     fn card_art(&mut self, h: &Hero, order: Option<u16>, target: bool, subdued: bool) {
         let p = &mut self.card_pixels;
         p.fill(tiny_skia::Color::BLACK);
-        let art = &self.art;
+        let art = &mut self.art;
         art.sprite(p, "partypanel", 2, 0, [0, 0, 77, 39], 1.);
         art.sprite(p, "partypanel", 2, 0, [0, 39, 77, 89], 1.);
         art.sprite(p, "battlelow", 0, 1, [0, 0, 77, 39], 0.91);
@@ -65,7 +65,7 @@ impl Ui {
         }
         // stbustup entry 1 sits at (-4,32) in slot zero. The panel itself
         // begins at (3,2). Keep the hair crossing the lower edge of the MP bar.
-        art.portrait(p, h.species, [-7, 30, 91, 145], 1.);
+        art.battle_portrait(p, h.species, [-7, 30, 91, 145], h.poisoned && h.hp > 0);
         art.sprite(p, "battlelow", 0, 5, [0, 116, 37, 11], 1.);
         let light = if target {
             self.glow
@@ -123,6 +123,23 @@ impl Ui {
     pub(super) fn battle_cards(&mut self, b: &Battle, formation: Formation) {
         let focus = b.command_actor();
         let mut frame = None;
+        // Keep an interior vacancy visible when someone falls. Trailing
+        // unoccupied positions stay clear of the battlefield.
+        for positions in b.members.windows(2) {
+            for slot in positions[0].0 + 1..positions[1].0 {
+                let [x, y, w, h] = formation.bounds(slot, 0);
+                self.art
+                    .sprite(&mut self.canvas, "partypanel", 2, 0, [x, y, w, h], 0.55);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "battlelow",
+                    0,
+                    27,
+                    [x + 7, y + h / 2 - 15, 96, 30],
+                    1.,
+                );
+            }
+        }
         for (i, h) in &b.members {
             let i = *i;
             let actor = focus == Some(i);
