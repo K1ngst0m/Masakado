@@ -94,19 +94,25 @@ pub struct Partner {
 }
 impl Partner {
     fn read(m: &Memory) -> Option<Self> {
-        let guest = ptr(m, 0x43e2ac)? + 0x9198;
-        // Partner names live in the event character table, outside the species list.
-        let index = match half(m, guest + 0x46)? {
-            1201 => 1,
-            _ => return None,
-        };
+        let s = ptr(m, 0x43e2ac)?;
+        let guest = s + 0x9198;
+        // 1201 is shared by the Samurai. The NPC ID follows their entire record.
+        let id = half(m, s + 0x979c)?;
+        if half(m, guest + 0x46)? != 1201 || !(3..=5).contains(&id) {
+            return None;
+        }
+        let index = u32::from(id - 2);
         let max_hp = half(m, guest + 0x1c)?;
         let hp = half(m, guest + 0x2a)?;
         let (names, count) = table(m, 25, 0, 44)?;
         if max_hp == 0 || hp > max_hp || index >= count {
             return None;
         }
-        let name = string(m, names + 44 * index, 32)?;
+        let record = names + 44 * index;
+        if half(m, record + 32)? != id {
+            return None;
+        }
+        let name = string(m, record, 32)?;
         (!name.is_empty()).then_some(Self { name, hp, max_hp })
     }
 }
