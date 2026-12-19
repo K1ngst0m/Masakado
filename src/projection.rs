@@ -187,6 +187,17 @@ pub fn profile(
         if right - x == 7. && bottom - y == 10. && v * 256. == 90. && matches!(u * 256., 1. | 8.) {
             return;
         }
+        // A short tile packed below the first column can end inside
+        // the atlas. At 2x a sample center can coincide with that end,
+        // reading a texel outside the wing. Make only its U end exclusive.
+        let [edge, end, ..] = vertices[3][2];
+        if u == 0. && v > 0. && end == 1. && edge > 0. && edge < 1. {
+            for a in vertices.iter_mut() {
+                if a[2][0] == edge {
+                    a[2][0] = edge.next_down();
+                }
+            }
+        }
         // Use a single origin even when the art spans several textures.
         for v in vertices {
             v[0][0] = 400. + (v[0][0] - 400.) * BASE / aspect;
@@ -271,6 +282,38 @@ mod profile_tests {
             assert_eq!(wing[2], arm[0]);
             assert_eq!(arm[2], body[0]);
             assert!(((body[2] - wing[0]) * aspect - 288. * BASE).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn packed_wing_excludes_the_next_texel_without_moving_the_join() {
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        for (x, y, w, h, u, v) in [
+            (124., -12., 32., 50., 0., 206.),
+            (156., -12., 56., 206., 0., 0.),
+            (144., -16., 256., 256., 0., 0.),
+        ] {
+            let mut quad = [[[0.; 4]; 16]; 4];
+            for (n, a) in quad.iter_mut().enumerate() {
+                let dx = if n & 1 != 0 { w } else { 0. };
+                let dy = if n & 2 != 0 { h } else { 0. };
+                a[0] = [x + dx, y + dy, 125. / 256., 1.];
+                a[2] = [(u + dx) / 256., (v + dy) / 256., 0., 1.];
+            }
+            let original = quad;
+            profile(WIDE, &regs, &vs, &mut quad);
+            for (mut before, after) in original.into_iter().zip(quad) {
+                before[0][0] = 400. + (before[0][0] - 400.) * BASE / WIDE;
+                if v == 206. && before[2][0] == 32. / 256. {
+                    assert_eq!((after[2][0] * 256.).floor(), 31.);
+                    before[2][0] = before[2][0].next_down();
+                }
+                assert_eq!(before, after);
+            }
         }
     }
 
