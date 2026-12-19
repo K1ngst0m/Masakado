@@ -308,14 +308,8 @@ impl View {
                     // The guest removes its command strip before the next
                     // sheet opens. Retire input immediately but keep the
                     // selected command and roster over the empty grid.
-                    (Self::Camp(v), Some(4), Some(6))
-                        if v.labels.get(v.row).is_some_and(|s| s == "Skill") =>
-                    {
-                        v.stock.phase = 0;
-                        v.keys.clear();
-                        return;
-                    }
-                    (Self::Camp(v), Some(3 | 18), Some(6)) | (Self::Camp(v), Some(2), Some(3)) => {
+                    (Self::Camp(v), Some(3 | 4 | 18 | 22 | 23), Some(6))
+                    | (Self::Camp(v), Some(2), Some(3)) => {
                         v.stock.phase = 0;
                         v.keys.clear();
                         return;
@@ -341,14 +335,17 @@ impl View {
                         v.keys.clear();
                         return;
                     }
-                    (Self::Inventory(v), Some(5), Some(10))
-                    | (Self::Inventory(v), Some(11), Some(5))
+                    // All three inventory tabs pass through 5 on exit
+                    // and 40 before a Sort window acquires its cursor.
+                    (Self::Inventory(v), Some(5 | 40), Some(10 | 12 | 13))
+                    | (Self::Inventory(v), Some(1 | 2 | 11), Some(5))
                         if v.sort.is_none() =>
                     {
                         v.keys.clear();
                         return;
                     }
-                    (Self::Status(v), Some(11 | 15 | 24), _) => {
+                    (Self::Status(v), Some(11 | 15 | 24 | 25), _)
+                    | (Self::Status(v), Some(2), Some(24 | 25)) => {
                         v.tag = "status_transition";
                         v.keys.clear();
                         return;

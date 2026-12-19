@@ -575,16 +575,20 @@ impl Inventory {
                 return None;
             }
             let root = ptr(m, 0x43da2c)?;
-            help = format!(
-                "{}\n{}",
-                string(m, root + 0x4d0, 64)?,
-                string(m, root + 0x510, 64)?
-            );
+            if byte(m, root + 0x10)? == 2 {
+                help = format!(
+                    "{}\n{}",
+                    string(m, root + 0x4d0, 64)?,
+                    string(m, root + 0x510, 64)?
+                );
+            } else {
+                help.clear();
+            }
             Some(i as usize)
         } else {
             None
         };
-        let keys = match crate::game::read_actions(m, true) {
+        let keys = match crate::game::read_actions(m, sort.is_none()) {
             Some(View::Actions(a)) => a,
             _ => vec![],
         };

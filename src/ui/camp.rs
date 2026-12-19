@@ -167,7 +167,9 @@ impl Ui {
                         );
                     }
                 }
-                self.hits.push((b, Intent::Camp(i)));
+                if c.stock.phase != 0 {
+                    self.hits.push((b, Intent::Camp(i)));
+                }
             }
         } else {
             self.band(
@@ -309,7 +311,7 @@ impl Ui {
                     label,
                     i,
                     index == i,
-                    true,
+                    !v.keys.is_empty(),
                 );
             }
         }
@@ -349,5 +351,57 @@ impl Ui {
             self.iv_text([57, y, 1166, 30], 0, line, 0.);
         }
         self.actions_at(keys, 1238, 677);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camp::Inventory;
+
+    #[test]
+    fn inventory_sort_releases_the_list_before_accepting_sort_clicks() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut items = Inventory {
+            title: "Key Items",
+            list: vec![crate::battle::Entry {
+                id: None,
+                rank: 0,
+                name: "Gauntlet".into(),
+                detail: "×1".into(),
+                icon: None,
+            }],
+            total: 1,
+            start: 0,
+            row: 0,
+            dimmed: 0,
+            sort: None,
+            keys: vec![Action(Pad::X, "Sort")],
+            help: String::new(),
+            macca: 0,
+        };
+        for (tick, sort, enabled) in [
+            (1, None, true),
+            (2, None, false),
+            (3, Some(0), false),
+            (4, Some(0), true),
+        ] {
+            items.sort = sort;
+            items.keys = if enabled {
+                vec![Action(Pad::A, "OK")]
+            } else {
+                vec![]
+            };
+            ui.update(&View::Inventory(items.clone()), tick, None);
+            let at = |y: f32| ui.hit((0.5, y / 720.), false);
+            assert_eq!(
+                at(110.),
+                (enabled && sort.is_none()).then_some(Intent::Move(0))
+            );
+            assert_eq!(
+                at(324.),
+                (enabled && sort.is_some()).then_some(Intent::Move(1))
+            );
+        }
     }
 }
