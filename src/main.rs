@@ -1,6 +1,7 @@
 mod battle;
 mod book;
 mod camp;
+mod change;
 mod chart;
 mod controls;
 mod damage;
@@ -135,10 +136,13 @@ fn run() -> Result<()> {
                 .filter(|d| d.clicked && !d.peek && replay.is_none())
                 .and_then(|d| d.pointer)
                 .and_then(|(x, y)| {
-                    ui.hit((
-                        0.5 + (x - 0.5) * (layout / projection::WIDE).max(1.),
-                        0.5 + (y - 0.5) * (projection::WIDE / layout).max(1.),
-                    ))
+                    ui.hit(
+                        (
+                            0.5 + (x - 0.5) * (layout / projection::WIDE).max(1.),
+                            0.5 + (y - 0.5) * (projection::WIDE / layout).max(1.),
+                        ),
+                        desktop.as_ref().is_some_and(|d| d.inspect),
+                    )
                 });
             controls.apply(&view, &mut input, click);
         }

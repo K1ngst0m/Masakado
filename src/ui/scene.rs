@@ -62,13 +62,6 @@ impl Ui {
                 add([0, 35, 190, 80], [0, 76, 266, 112]);
                 let rows = if talking { 48 } else { 104 };
                 add([0, 115, 180, rows], [268, 70, 252, (rows * 7 + 2) / 5]);
-                if talking {
-                    let dw = (h * 400 / 240).min(w);
-                    add(
-                        [0, 163, 400, 77],
-                        [(1280 - dw) / 2, top + edge, dw, h - edge],
-                    );
-                }
             }
             View::Shop(v) if v.equipment || v.fitting => {
                 // During fitting, the ledger is on the left of the native
@@ -89,15 +82,21 @@ impl Ui {
                     [0, 115, 219, rows],
                     [306, 74, 260, (rows * 260 + 109) / 219],
                 );
-                if speech {
-                    let dw = (h * 400 / 240).min(w);
-                    add(
-                        [0, 163, 400, 77],
-                        [(1280 - dw) / 2, top + height, dw, h - height],
-                    );
-                }
             }
             _ => (),
+        }
+        // The name tab starts above the white box. Copy it without
+        // reintroducing the old Ag/Lu labels to the left of the speaker.
+        if talking
+            || matches!(&self.previous,View::Shop(v) if v.fitting&&matches!(v.tag,"shop_message"|"shop_buy"|"shop_equip"))
+        {
+            let dw = (h * 400 / 240).min(w);
+            let x = (1280 - dw) / 2;
+            let tab = (dw * 44 + 200) / 400;
+            let y = (163 * h + 120) / 240;
+            let body = (181 * h + 120) / 240;
+            add([44, 163, 356, 18], [x + tab, top + y, dw - tab, body - y]);
+            add([0, 181, 400, 59], [x, top + body, dw, h - body]);
         }
         out
     }

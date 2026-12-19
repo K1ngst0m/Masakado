@@ -210,6 +210,18 @@ impl Controls {
             {
                 (b.selected, to)
             }
+            (View::SkillChange(v), Intent::Move(to)) if v.inspect && to <= v.old.len() => {
+                (v.focus, to)
+            }
+            (View::SkillChange(v), Intent::Choice(to)) => {
+                let Some((rows, row)) = &v.answers else {
+                    return;
+                };
+                if to >= rows.len() {
+                    return;
+                }
+                (*row, to)
+            }
             (View::Choice { row, .. }, Intent::Choice(to)) => (*row, to),
             (
                 View::Title {

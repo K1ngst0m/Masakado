@@ -24,6 +24,7 @@ pub enum View {
     Battle(Battle),
     Apps(pages::Apps),
     Lesson(pages::Lesson),
+    SkillChange(crate::change::SkillChange),
     Level(Level),
     ResultNext,
     Choice {
@@ -223,6 +224,7 @@ impl View {
         engage(m)
             .or_else(|| crate::shop::Shop::read(m).map(Self::Shop))
             .or_else(|| crate::book::Book::read(m).map(Self::Book))
+            .or_else(|| crate::change::SkillChange::read(m))
             .or_else(|| choices(m))
             .or_else(|| pages::files(m))
             .or_else(|| pages::lesson(m))
@@ -279,6 +281,7 @@ impl View {
             },
             Self::Level(v) => ("level", v.row),
             Self::Battle(v) => v.tag(),
+            Self::SkillChange(v) => v.tag(),
             Self::Lesson(v) => match v.phase {
                 2 => ("whisper", v.source),
                 3 => ("replace", v.dest),
@@ -390,6 +393,7 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [2, 0, 0x25, 0] => Action(Pad::B, "Next"),
             [3, 0, 0x49, 0] => Action(Pad::X, "Attack"),
             [2, 0, 0x51, 0] => Action(Pad::B, "Camera"),
+            [4, 0, 0x2c, 0] => Action(Pad::Y, "Cancel"),
             [2, 0, 0x2c, 0] => Action(Pad::B, "Cancel"),
             [1, 0, 1, 0] => Action(Pad::A, "OK"),
             _ => return None,

@@ -1,5 +1,6 @@
 mod book;
 mod camp;
+mod change;
 mod combat;
 mod destinations;
 mod fill;
@@ -79,8 +80,16 @@ impl Ui {
             gamepad: None,
         })
     }
-    pub fn hit(&self, (x, y): (f32, f32)) -> Option<Intent> {
+    pub fn hit(&self, (x, y): (f32, f32), inspecting: bool) -> Option<Intent> {
         let (x, y) = (x * 1280., y * 720.);
+        if !inspecting
+            && self.hints.held
+            && !self.secondary.is_empty()
+            && (8.0..48.0).contains(&y)
+            && x <= 875.
+        {
+            return None;
+        }
         self.hits
             .iter()
             .rev()
@@ -187,6 +196,7 @@ impl Ui {
             }
             View::Challenges(q) => (500 + u64::from(q.sort.is_some()), q.sort.unwrap_or(q.row)),
             View::Camp(c) => (1 + c.labels.len() as u64, c.row),
+            View::SkillChange(v) => (if v.answers.is_some() { 611 } else { 610 }, v.tag().1),
             View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
             View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
             _ => (0, 0),
@@ -749,6 +759,7 @@ impl Ui {
                     }
                 }
             }
+            View::SkillChange(v) => self.change_skill(v),
             View::Lesson(v) => {
                 for (x, name, skills, selected, enabled) in [
                     (49, &v.pupil, &v.staged, v.dest, v.phase == 3),
