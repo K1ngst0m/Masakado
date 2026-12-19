@@ -18,7 +18,7 @@ pub struct Town {
 impl Town {
     pub fn read(m: &Memory) -> Option<Self> {
         let t = ptr(m, ptr(m, 0x44cfd4)? + 8)?;
-        if m.plain_read32(t + 0xac)? != 7 {
+        if !matches!(m.plain_read32(t + 0xac)?, 6 | 7) {
             return None;
         }
         let area = m.plain_read32(t + 0x3c)?;

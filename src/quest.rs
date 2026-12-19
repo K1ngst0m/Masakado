@@ -1,5 +1,5 @@
 //! K's Tavern challenge list. Do not claim dialogue, confirmation or main-quest input.
-use crate::game::{actions, ptr, string, Action, View};
+use crate::game::{ptr, read_actions, string, Action, View};
 use crate::pages::{half, table};
 use zakuro_core::memory::Memory;
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +38,7 @@ impl Challenges {
             }
             _ => return None,
         };
-        if m.plain_read32(q + 0x660)? != 7 {
+        if !matches!(m.plain_read32(q + 0x660)?, 6 | 7) {
             return None;
         }
         let n = m.plain_read32(q + 0x670)?;
@@ -77,7 +77,7 @@ impl Challenges {
         if row as usize >= rows.len() {
             return None;
         }
-        let Some(View::Actions(keys)) = actions(m) else {
+        let Some(View::Actions(keys)) = read_actions(m, true) else {
             return None;
         };
         Some(Self {

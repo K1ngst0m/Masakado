@@ -220,6 +220,10 @@ fn engage(m: &Memory) -> Option<View> {
     (1..=5).contains(&phase).then_some(View::Engage(phase))
 }
 pub(crate) fn actions(m: &Memory) -> Option<View> {
+    read_actions(m, false)
+}
+// Changing the quest can reconfigure Brief while the list remains active.
+pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
     let root = ptr(m, 0x43da2c)?;
     let phase = m.plain_read32(root + 0x10)? & 255;
     if !matches!(phase, 1 | 2) {
@@ -227,7 +231,7 @@ pub(crate) fn actions(m: &Memory) -> Option<View> {
     }
     let b = bytes(m, root + 0x494, 60)?;
     // The Tavern owns its keys during the first four ticks of entry.
-    if b[48] != 1 || (phase == 1 && b[8..12] != [4, 0, 0x50, 0]) {
+    if b[48] != 1 || (phase == 1 && !changing && b[8..12] != [4, 0, 0x50, 0]) {
         return None;
     }
     let mut commands = Vec::new();
