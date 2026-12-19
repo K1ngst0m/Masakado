@@ -1,4 +1,5 @@
 mod battle;
+mod chart;
 mod controls;
 mod desktop;
 mod game;
@@ -79,6 +80,13 @@ fn run() -> Result<()> {
     let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console))?;
     let mut view = game::View::read(&s.memory);
     let mut controls = controls::Controls::default();
+    let mut timing = if desktop.is_some() && developer_env("TIMING").is_some() {
+        let mut f = BufWriter::new(fs::File::create(o.data.join("timing.tsv"))?);
+        writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate")?;
+        Some(f)
+    } else {
+        None
+    };
     let mut completed = scene.start;
     let mut faults = Vec::new();
     for frame in scene.start + 1..=o.frames {
@@ -106,6 +114,7 @@ fn run() -> Result<()> {
         }
         s.set_input(input);
         let outcome = s.run_frame();
+        let guest_end = std::time::Instant::now();
         if outcome != FrameOutcome::Completed {
             return Err(format!("{outcome:?} at {frame}").into());
         }
@@ -117,7 +126,7 @@ fn run() -> Result<()> {
             view = game::View::read(&s.memory);
             if !o.console {
                 if let Some(title) = s.title.as_ref() {
-                    ui.prepare(title, &view)
+                    ui.prepare(title, &view, &s.memory)
                 }
             }
         }
@@ -165,6 +174,8 @@ fn run() -> Result<()> {
             }
         }
         let dump = o.dump.contains(&frame);
+        let audio_end = std::time::Instant::now();
+        let mut ui_us = 0;
         if desktop
             .as_mut()
             .map_or(!o.console && dump, |d| d.draw_frame(started, dump))
@@ -179,6 +190,7 @@ fn run() -> Result<()> {
                     }),
                 );
             }
+            ui_us = audio_end.elapsed().as_micros();
             let native = (!peek && !o.console && view != game::View::Hidden).then_some(&ui);
             if dump && !o.console {
                 if let Some(d) = desktop.as_mut() {
@@ -243,8 +255,15 @@ fn run() -> Result<()> {
         }
         scene.finish_frame(&o, &mut s, frame)?;
         if let Some(d) = desktop.as_mut() {
-            d.pace(false)
+            if let Some(f) = &mut timing {
+                let (work, submit, reserve, starved, skipped) = d.timing();
+                writeln!(f,"{frame}\t{}\t{}\t{}\t{}\t{}\t{ui_us}\t{work}\t{submit}\t{reserve}\t{starved}\t{skipped}\t{}",view.tag().0,s.shows_between() as u8,dump as u8,(guest_end-started).as_micros(),(audio_end-guest_end).as_micros(),d.late)?;
+            }
+            d.pace(matches!(view, game::View::Hidden))
         }
+    }
+    if let Some(t) = &mut timing {
+        t.flush()?
     }
     if let Some(t) = &mut trace {
         t.flush()?

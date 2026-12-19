@@ -30,6 +30,7 @@ pub enum View {
     },
     Engage(u32),
     Actions(Vec<Action>),
+    Field(crate::chart::Chart, Vec<Action>),
     Title {
         rows: Vec<String>,
         row: usize,
@@ -195,6 +196,7 @@ impl View {
             Self::ResultNext => ("results", 0),
             Self::Choice { row, .. } => ("choice", *row),
             Self::Engage(p) => ("engage", *p as usize),
+            Self::Field(c, _) => ("field", c.category as usize),
             Self::Actions(a) => ("actions", a.len()),
             Self::Hidden => ("hidden", 0),
             Self::Title { row, audio, .. } => (if *audio { "audio" } else { "title" }, *row),
@@ -245,6 +247,11 @@ pub(crate) fn actions(m: &Memory) -> Option<View> {
     }
     if ptr(m, 0x44dc20).is_some() && commands == [Action(Pad::A, "Next")] {
         return Some(View::ResultNext);
+    }
+    if commands.contains(&Action(Pad::B, "Camera")) && commands.contains(&Action(Pad::A, "OK")) {
+        if let Some(c) = crate::chart::Chart::read(m) {
+            return Some(View::Field(c, commands));
+        }
     }
     (!commands.is_empty()).then_some(View::Actions(commands))
 }

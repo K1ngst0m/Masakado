@@ -24,6 +24,7 @@ struct Playback {
     consecutive: u8,
     started: Option<Instant>,
     work: Duration,
+    measured: (u128, u128),
     lead: Duration,
     navigating: u8,
     reserve: Option<Duration>,
@@ -345,6 +346,7 @@ impl Desktop {
     }
 
     pub fn draw_frame(&mut self, started: Instant, required: bool) -> bool {
+        self.playback.measured = (0, 0);
         let late = started.saturating_duration_since(self.deadline - self.playback.lead);
         let draw = self
             .playback
@@ -403,6 +405,7 @@ impl Desktop {
                 }
             }
             let work = ready.duration_since(started);
+            self.playback.measured = (work.as_micros(), done.duration_since(submit).as_micros());
             self.work_time += work;
             self.present_time += done.duration_since(submit);
             self.playback.observe(work + done.duration_since(submit));
@@ -438,6 +441,16 @@ impl Desktop {
                 std::thread::sleep(poll - now);
             }
         }
+    }
+    pub fn timing(&self) -> (u128, u128, u128, u64, u64) {
+        let p = &self.playback;
+        (
+            p.measured.0,
+            p.measured.1,
+            p.reserve.unwrap_or_default().as_millis(),
+            p.starved,
+            p.skipped,
+        )
     }
     pub fn summary(&self) {
         let p = &self.playback;

@@ -16,6 +16,7 @@ pub struct Ui {
     font: FontArc,
     art: crate::iv_art::Atlas,
     motion: crate::motion::Motion,
+    terrain: crate::chart::Terrain,
     hits: Vec<(Box2, Intent)>,
     previous: View,
     pub revision: u64,
@@ -25,6 +26,7 @@ impl Ui {
     pub fn new(title: Option<&zakuro_fs::Title>) -> Result<Self> {
         Ok(Self {
             motion: Default::default(),
+            terrain: Default::default(),
             art: title.map(crate::iv_art::Atlas::load).unwrap_or_default(),
             canvas: Pixmap::new(1280, 720).unwrap(),
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
@@ -107,7 +109,13 @@ impl Ui {
     fn key(&self, p: Pad) -> &'static str {
         crate::desktop::legend(p, self.gamepad)
     }
-    pub fn prepare(&mut self, title: &zakuro_fs::Title, view: &View) {
+    pub fn prepare(
+        &mut self,
+        title: &zakuro_fs::Title,
+        view: &View,
+        m: &zakuro_core::memory::Memory,
+    ) {
+        self.terrain.prepare(title, m);
         let members = match view {
             View::Battle(b) => &b.members,
             View::Camp { members, .. } => members,
@@ -291,6 +299,61 @@ impl Ui {
                 self.text(area, PAPER, 33., label);
             }
             self.actions_at(&b.keys, 1260, 660);
+        }
+    }
+    fn chart(&mut self, c: &crate::chart::Chart, a: &[Action]) {
+        if !self.terrain.ready(c) {
+            return self.actions(a);
+        }
+        const CX: i32 = 1104;
+        const CY: i32 = 211;
+        self.plate([CX - 150, CY - 147, 300, 253], false);
+        self.text([CX - 148, CY - 146, 296, 42], PAPER, 26., &c.title);
+        self.rect([CX - 148, CY - 102, 296, 204], 0x08111a, 251);
+        for x in (CX - 148..CX + 148).step_by(24) {
+            self.rect([x, CY - 102, 1, 204], 0x245267, 120)
+        }
+        for y in (CY - 102..CY + 102).step_by(24) {
+            self.rect([CX - 148, y, 296, 1], 0x245267, 120)
+        }
+        self.terrain.draw(c, &mut self.canvas, [CX, CY]);
+        for &(_id, x, y) in &c.markers {
+            let (x, y) = (CX + 2 * (x - c.x), CY + 2 * (y - c.y));
+            if (x - CX).abs() <= 135 && (y - CY).abs() <= 89 {
+                self.rect([x - 9, y - 9, 18, 18], INK, 255);
+                self.rect([x - 6, y - 6, 12, 12], 0x56cbfc, 255);
+                self.rect([x - 3, y - 3, 6, 6], INK, 255);
+            }
+        }
+        let angle = (c.heading as f32).to_radians();
+        let (dx, dy) = angle.sin_cos();
+        for (size, color) in [(16., INK), (12., 0x22efff)] {
+            let mut path = tiny_skia::PathBuilder::new();
+            for (i, (x, y)) in [(0., 1.25), (-0.76, -0.8), (0., -0.47), (0.76, -0.8)]
+                .into_iter()
+                .enumerate()
+            {
+                let px = CX as f32 + size * (dy * x + dx * y);
+                let py = CY as f32 + size * (-dx * x + dy * y);
+                if i == 0 {
+                    path.move_to(px, py)
+                } else {
+                    path.line_to(px, py)
+                }
+            }
+            path.close();
+            let mut paint = Paint::default();
+            paint.set_color_rgba8((color >> 16) as u8, (color >> 8) as u8, color as u8, 255);
+            self.canvas.fill_path(
+                &path.finish().unwrap(),
+                &paint,
+                tiny_skia::FillRule::Winding,
+                Transform::identity(),
+                None,
+            )
+        }
+        for (i, chunk) in a.chunks(2).enumerate() {
+            self.actions_at(chunk, CX + 150, CY + 111 + 50 * i as i32)
         }
     }
     fn actions(&mut self, a: &[Action]) {
@@ -572,6 +635,7 @@ impl Ui {
                 }
             }
             View::Hidden => (),
+            View::Field(c, a) => self.chart(c, a),
             View::Actions(a) => self.actions(a),
             View::Engage(phase) => {
                 let active = *phase == 1;

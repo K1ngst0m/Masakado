@@ -49,9 +49,16 @@ pub fn boot(
             hardware_renderer: true,
             interpolate: o.interpolate,
             texture_packs: false,
+            find_recompiled: false,
             ..Default::default()
         },
     )?;
+    if !o.console {
+        if !o.headless {
+            s.gpu.prewarm_display_layers();
+        }
+        s.gpu.enable_anisotropy();
+    }
     let t = s.title.as_ref().ok_or("Missing cartridge")?;
     if zakuro_core::mods::code(t, Some(&o.data))?.1 {
         return Err("Code patches are unsupported for this revision".into());
