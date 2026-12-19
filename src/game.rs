@@ -6,6 +6,7 @@ use zakuro_core::memory::Memory;
 pub enum View {
     #[default]
     Hidden,
+    FilePrompt(pages::FilePrompt),
     Files {
         slots: Vec<Option<Slot>>,
         row: usize,
@@ -329,8 +330,8 @@ impl View {
             .or_else(|| pages::apps(m))
             .or_else(|| pages::lesson(m))
             .or_else(|| crate::status::Status::dismiss(m).map(Self::Status))
-            .or_else(|| choices(m))
             .or_else(|| pages::files(m))
+            .or_else(|| choices(m))
             .or_else(|| pages::level(m))
             .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
             .or_else(|| crate::status::Status::read(m).map(Self::Status))
@@ -346,6 +347,10 @@ impl View {
     }
     pub fn tag(&self) -> (&'static str, usize) {
         match self {
+            Self::FilePrompt(v) => match &v.answers {
+                Some((_, row)) => ("file_confirm", *row),
+                None => ("file_message", v.slot),
+            },
             Self::Files { row, saving, .. } => (if *saving { "save" } else { "load" }, *row),
             Self::Town(t) => ("town", t.row),
             Self::Challenges(q) => match q.sort {

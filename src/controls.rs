@@ -120,6 +120,10 @@ impl Controls {
                 }
                 (v.row, to)
             }
+            (View::FilePrompt(v), Intent::Choice(to)) => match &v.answers {
+                Some((labels, row)) if to < labels.len() => (*row, to),
+                _ => return,
+            },
             (View::Files { row, .. }, Intent::Files(to)) => (*row, to),
             (View::Apps(v), Intent::Move(to))
                 if v.mode == 3

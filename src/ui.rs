@@ -246,6 +246,7 @@ impl Ui {
             View::Level(v) => (606, v.row),
             View::Lesson(v) => (800 + v.stage as u64 * 128 + v.phase as u64, view.tag().1),
             View::Skills(v) => (602, v.row),
+            View::FilePrompt(v) => (602, v.answers.as_ref().map_or(usize::MAX, |(_, i)| *i)),
             View::Files { row, .. } => (601, *row),
             View::Title {
                 row, audio: false, ..
@@ -551,7 +552,6 @@ impl Ui {
                 labels = rows.iter().map(|s| vec![s.as_str()]).collect();
             }
         }
-        let h = step * rows.len() as i32;
         let x = 1258 - w;
         let y = if let Some((name, count)) = held {
             self.plate([819, 79, 439, 48], false);
@@ -561,6 +561,16 @@ impl Ui {
         } else {
             81
         };
+        self.answer_rows(&labels, row, [x, y, w, step], battle);
+    }
+    fn answer_rows(
+        &mut self,
+        labels: &[Vec<&str>],
+        row: usize,
+        [x, y, w, step]: Box2,
+        battle: bool,
+    ) {
+        let h = step * labels.len() as i32;
         self.rect([x - 4, y - 6, w + 8, h + 12], 0x050607, 249);
         self.rect([x, y, w, h], 0xf6f5f7, 248);
         self.art
@@ -683,6 +693,7 @@ impl Ui {
         self.secondary.clear();
         self.hint_hits.clear();
         match view {
+            View::FilePrompt(v) => self.file_prompt(v),
             View::Files {
                 slots,
                 row,

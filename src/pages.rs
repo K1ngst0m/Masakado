@@ -75,10 +75,20 @@ pub struct Slot {
     pub seconds: u32,
     pub place: String,
 }
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilePrompt {
+    pub slot: usize,
+    pub saving: bool,
+    pub record: Option<Slot>,
+    pub answers: Option<(Vec<String>, usize)>,
+    pub keys: Vec<crate::game::Action>,
+}
+
 pub fn files(m: &Memory) -> Option<View> {
     let f = ptr(m, 0x44de2c)?;
     let table = ptr(m, 0x493c00)?;
-    if m.plain_read32(f + 8)? != 2 || m.plain_read32(table)? != u32::from_le_bytes(*b"TBCR") {
+    let phase = m.plain_read32(f + 8)?;
+    if !matches!(phase, 2 | 8) || m.plain_read32(table)? != u32::from_le_bytes(*b"TBCR") {
         return None;
     }
     let saving = match m.plain_read32(f + 0x34)? {
@@ -118,6 +128,29 @@ pub fn files(m: &Memory) -> Option<View> {
                 place,
             })
         });
+    }
+    if phase == 8 {
+        // Keep the selected file visible while Next owns the message.
+        // A prefilled answer cursor must not react to a click yet.
+        let (answers, keys) = match crate::game::choices(m) {
+            Some(View::Choice {
+                rows, row, keys, ..
+            }) => (Some((rows, row)), keys),
+            _ => (
+                None,
+                match crate::game::actions(m) {
+                    Some(View::Actions(keys)) => keys,
+                    _ => Vec::new(),
+                },
+            ),
+        };
+        return Some(View::FilePrompt(FilePrompt {
+            slot: row,
+            saving,
+            record: slots.swap_remove(row),
+            answers,
+            keys,
+        }));
     }
     Some(View::Files {
         slots,

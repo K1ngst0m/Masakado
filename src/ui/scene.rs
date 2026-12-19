@@ -130,6 +130,50 @@ impl Ui {
         }
         out
     }
+    pub(super) fn file_prompt(&mut self, v: &crate::pages::FilePrompt) {
+        // The blank column between the stat bars and Flynn stays clear
+        // above the message at the bottom. The two slot hits retire here.
+        let x = 620;
+        let w = 252;
+        let top = 230;
+        self.rect([x - 4, top, w + 8, 42], 0x050607, 255);
+        self.iv_name(
+            [x + 6, top + 9, 72, 22],
+            0xffae00,
+            if v.saving { "Save" } else { "Load" },
+            0.,
+        );
+        self.iv_number(
+            [x + 68, top + 8, 38, 24],
+            0xffffff,
+            &format!("{:02}", v.slot + 1),
+            0.,
+        );
+        let mut y = top + 46;
+        if let Some(record) = &v.record {
+            let t = record.seconds;
+            self.iv_number(
+                [x + 111, top + 8, w - 117, 24],
+                0xffffff,
+                &format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
+                1.,
+            );
+            self.rect([x - 4, top + 40, w + 8, 38], 0x683b00, 255);
+            self.iv_name([x + 3, top + 48, w - 6, 22], 0xffb522, &record.place, 0.5);
+            y += 38;
+        }
+        self.actions(&v.keys);
+        if let Some((rows, row)) = &v.answers {
+            let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
+            self.answer_rows(
+                &labels,
+                *row,
+                [x, y, w, (200 / rows.len() as i32).min(56)],
+                false,
+            );
+        }
+    }
+
     pub(super) fn files(
         &mut self,
         slots: &[Option<crate::pages::Slot>],
@@ -245,5 +289,42 @@ impl Ui {
             self.hits.push((area, Intent::Files(i)));
         }
         self.actions_at(&[Action(Pad::B, "Back"), Action(Pad::A, "OK")], 1230, 8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn save_message_retires_slot_hits_and_waits_for_actual_answers() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut prompt = crate::pages::FilePrompt {
+            slot: 1,
+            saving: true,
+            record: Some(crate::pages::Slot {
+                party: [0; 4],
+                name: "Flynn".into(),
+                level: 8,
+                seconds: 9751,
+                place: "Eastern Kingdom of Mikado".into(),
+            }),
+            answers: None,
+            keys: vec![Action(Pad::A, "Next")],
+        };
+        ui.file_prompt(&prompt);
+        assert_eq!(ui.hit((0.8, 0.9), false), None);
+        assert_eq!(ui.hit((730. / 1280., 333. / 720.), false), None);
+        prompt.answers = Some((vec!["Yes".into(), "No".into()], 0));
+        ui.file_prompt(&prompt);
+        assert_eq!(
+            ui.hit((730. / 1280., 333. / 720.), false),
+            Some(Intent::Choice(0))
+        );
+        assert_eq!(
+            ui.hit((730. / 1280., 398. / 720.), false),
+            Some(Intent::Choice(1))
+        );
+        assert_eq!(ui.hit((1040. / 1280., 110. / 720.), false), None);
+        assert_eq!(ui.hit((0.8, 0.9), false), None);
     }
 }
