@@ -440,6 +440,7 @@ impl Atlas {
             ("battlelow", &[0, 1, 3]),
             ("partypanel", &[0, 1, 2]),
             ("commonbg", &[0]),
+            ("mapnavi", &[3]),
             ("status", &[1]),
             ("common", &[0]),
             ("messagewindow", &[0, 2]),
@@ -460,6 +461,9 @@ impl Atlas {
                     continue;
                 };
                 for (index, r) in meta.entries.chunks_exact(20).enumerate() {
+                    if bank == "mapnavi" && !(1..=16).contains(&index) {
+                        continue;
+                    }
                     if bank == "status"
                         && !matches!(index, 32 | 80 | 154..=161 | 184 | 234 | 235 | 238 | 239)
                     {
@@ -471,6 +475,16 @@ impl Atlas {
                         continue;
                     }
                     if let Some(mut pic) = tile(&img, r) {
+                        if bank == "mapnavi" {
+                            pic = tint(
+                                pic,
+                                if index <= 8 {
+                                    [0, 255, 255]
+                                } else {
+                                    [215, 0, 255]
+                                },
+                            );
+                        }
                         if bank == "status" && matches!(index, 32 | 80 | 154 | 184) {
                             pic = tint(pic, [255, 174, 0]);
                         }

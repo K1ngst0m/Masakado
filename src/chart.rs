@@ -158,9 +158,9 @@ impl Terrain {
             let w = i32::from(sw & 0x7fff);
             let h = i32::from(sh & 0x7fff);
             let tint = if c.category == r.category {
-                [181, 246, 111, 255]
+                [181, 255, 132]
             } else {
-                [125, 149, 159, 255]
+                [125, 149, 159]
             };
             if w + u as i32 > tex.width() as i32 || h + v as i32 > tex.height() as i32 {
                 continue;
@@ -182,15 +182,53 @@ impl Terrain {
                         continue;
                     }
                     let sx = if sw & 0x8000 != 0 { w - 1 - dx } else { dx };
-                    if src[offset + sx as usize][3] == 0 {
+                    let texel = src[offset + sx as usize];
+                    if texel[3] == 0 {
                         continue;
                     }
                     let x = cx + 2 * (r.x + dx - c.x);
                     let i = y as usize * stride + x as usize;
-                    dst[i..i + 2].fill(tint);
-                    dst[i + stride..i + stride + 2].fill(tint);
+                    let color = modulate(texel, tint);
+                    dst[i..i + 2].fill(color);
+                    dst[i + stride..i + stride + 2].fill(color);
                 }
             }
         }
+    }
+}
+
+// RGBA5551 carries the passage outline and doorway colors in RGB. Alpha
+// alone describes visibility. Tint only samples inside the discovery mask.
+fn modulate(texel: [u8; 4], tint: [u8; 3]) -> [u8; 4] {
+    let mut out = [255; 4];
+    for i in 0..3 {
+        out[i] = ((u16::from(texel[i]) * u16::from(tint[i]) + 127) / 255) as u8;
+    }
+    out
+}
+
+pub(crate) fn facing(heading: i32) -> usize {
+    ((180 - heading.rem_euclid(360) + 22).div_euclid(45)).rem_euclid(8) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn map_retains_outline_and_doors() {
+        let tone = [181, 255, 132];
+        assert_eq!(modulate([255; 4], tone), [181, 255, 132, 255]);
+        assert_eq!(modulate([82, 82, 82, 255], tone), [58, 82, 42, 255]);
+        assert_eq!(modulate([0, 90, 189, 255], tone), [0, 90, 98, 255]);
+    }
+    #[test]
+    fn compass_starts_at_north_and_wraps() {
+        assert_eq!(
+            [180, 135, 90, 45, 0, -45, -90, -135].map(facing),
+            [0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(facing(359), facing(0));
+        assert_eq!(facing(22), 4);
+        assert_eq!(facing(23), 3);
     }
 }

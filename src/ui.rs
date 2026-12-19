@@ -54,6 +54,7 @@ pub struct Ui {
     animation: [bool; 2],
     eye: Pixmap,
     terrain: crate::chart::Terrain,
+    map_panel: Option<(String, Pixmap)>,
     hints: hints::Hints,
     hints_changed: bool,
     secondary: Vec<Action>,
@@ -85,6 +86,7 @@ impl Ui {
             animation: [false; 2],
             eye: Pixmap::new(32, 16).unwrap(),
             terrain: Default::default(),
+            map_panel: None,
             panel: camp::Panel::new(&art, aspect),
             art,
             iv_font: ink::Fonts::default(),
@@ -458,14 +460,37 @@ impl Ui {
         }
         const CX: i32 = 1104;
         const CY: i32 = 211;
-        self.plate([CX - 150, CY - 147, 300, 253], false);
-        self.text([CX - 148, CY - 146, 296, 42], PAPER, 26., &c.title);
-        self.rect([CX - 148, CY - 102, 296, 204], 0x08111a, 251);
-        for x in (CX - 148..CX + 148).step_by(24) {
-            self.rect([x, CY - 102, 1, 204], 0x245267, 120)
-        }
-        for y in (CY - 102..CY + 102).step_by(24) {
-            self.rect([CX - 148, y, 296, 1], 0x245267, 120)
+        // Composite the static IV backdrop and name once per floor.
+        // Copy the rendered texels directly on subsequent movement ticks.
+        if let Some((_, bg)) = self.map_panel.as_ref().filter(|(t, _)| t == &c.title) {
+            for (idx, row) in bg.data().chunks_exact(300 * 4).enumerate() {
+                let start = ((CY as usize - 147 + idx) * 1280 + CX as usize - 150) * 4;
+                self.canvas.data_mut()[start..start + row.len()].copy_from_slice(row);
+            }
+        } else {
+            self.rect([CX - 150, CY - 147, 300, 253], 0, 255);
+            self.art.sprite(
+                &mut self.canvas,
+                "commonbg",
+                0,
+                0,
+                [CX - 148, CY - 102, 296, 204],
+                1.,
+            );
+            for d in 0..41 {
+                let v = 51 - (d * 49 / 40) as u32;
+                self.rect([CX - 148, CY - 145 + d, 296, 1], v * 0x10101, 255);
+            }
+            self.iv_text([CX - 144, CY - 139, 288, 28], 0xffffff, &c.title, 0.5);
+            for y in [CY - 102, CY + 100] {
+                self.rect([CX - 148, y, 296, 2], 0xe8e8e8, 194);
+            }
+            if let Some(bg) = self
+                .canvas
+                .clone_rect(tiny_skia::IntRect::from_xywh(CX - 150, CY - 147, 300, 253).unwrap())
+            {
+                self.map_panel = Some((c.title.clone(), bg));
+            }
         }
         self.terrain.draw(c, &mut self.canvas, [CX, CY]);
         for &(id, x, y) in &c.markers {
@@ -483,32 +508,38 @@ impl Ui {
                 }
             }
         }
-        let angle = (c.heading as f32).to_radians();
-        let (dx, dy) = angle.sin_cos();
-        for (size, color) in [(16., INK), (12., 0x22efff)] {
-            let mut path = tiny_skia::PathBuilder::new();
-            for (i, (x, y)) in [(0., 1.25), (-0.76, -0.8), (0., -0.47), (0.76, -0.8)]
-                .into_iter()
-                .enumerate()
-            {
-                let px = CX as f32 + size * (dy * x + dx * y);
-                let py = CY as f32 + size * (-dx * x + dy * y);
-                if i == 0 {
-                    path.move_to(px, py)
-                } else {
-                    path.line_to(px, py)
-                }
-            }
-            path.close();
-            let mut paint = Paint::default();
-            paint.set_color_rgba8((color >> 16) as u8, (color >> 8) as u8, color as u8, 255);
-            self.canvas.fill_path(
-                &path.finish().unwrap(),
-                &paint,
-                tiny_skia::FillRule::Winding,
-                Transform::identity(),
-                None,
-            )
+        // IV provides eight distinct facing sprites. Anchor the cyan
+        // dot to the player's tile, not to the varying sprite center.
+        let dir = crate::chart::facing(c.heading);
+        let cone = [
+            [-14, -19, 28, 19],
+            [0, -18, 18, 18],
+            [0, -14, 19, 28],
+            [0, 0, 18, 18],
+            [-14, 0, 28, 19],
+            [-18, 0, 18, 18],
+            [-19, -14, 19, 28],
+            [-18, -18, 18, 18],
+        ];
+        let arrow = [
+            [-6, -12, 12, 16],
+            [-4, -9, 13, 13],
+            [-4, -6, 16, 12],
+            [-4, -4, 13, 13],
+            [-6, -4, 12, 16],
+            [-9, -4, 13, 13],
+            [-12, -6, 16, 12],
+            [-9, -9, 13, 13],
+        ];
+        for (base, [x, y, w, h], opacity) in [(9, cone[dir], 0.54), (1, arrow[dir], 1.)] {
+            self.art.sprite(
+                &mut self.canvas,
+                "mapnavi",
+                3,
+                base + dir as u16,
+                [CX + 2 * x, CY + 2 * y, 2 * w, 2 * h],
+                opacity,
+            );
         }
         for (i, chunk) in a.chunks(2).enumerate() {
             self.actions_at(chunk, CX + 150, CY + 111 + 50 * i as i32)
