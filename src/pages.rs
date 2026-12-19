@@ -223,9 +223,12 @@ pub fn level(m: &Memory) -> Option<View> {
     let p = ptr(m, 0x43e2ac)?;
     let phase = m.plain_read32(r + 0x3534)?;
     if phase == 2 {
-        return crate::game::choices(m).or_else(|| crate::game::read_actions(m, true));
+        // The tutorial can ask a question before stat editing is enabled.
+        if let Some(question) = crate::game::choices(m) {
+            return Some(question);
+        }
     }
-    if !matches!(phase, 3 | 4) {
+    if !matches!(phase, 2..=4) {
         return None;
     }
     let root = ptr(m, 0x43da2c)?;
@@ -254,7 +257,11 @@ pub fn level(m: &Memory) -> Option<View> {
         old,
         new,
     };
-    if phase == 4 {
+    if phase == 2 {
+        // The lower screen already shows Remaining and both vitals while
+        // Flynn is speaking. No stat or arrow is actionable until phase 3.
+        Some(View::Allot(stats, None))
+    } else if phase == 4 {
         // The same question waits for Next before the answer cursor is live.
         let answers = match crate::game::choices(m) {
             Some(View::Choice { rows, row, .. }) if rows.len() == 2 => Some((rows, row)),

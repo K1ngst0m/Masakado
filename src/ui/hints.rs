@@ -51,7 +51,7 @@ impl Ui {
         }
         let elapsed = h.last.map_or(FADE, |t| frame.saturating_sub(t));
         h.alpha = (FADE.saturating_sub(elapsed) * 255 / FADE) as u8;
-        h.fast = matches!(view, View::Actions(a) | View::AppAward(_, a) if a.iter().any(|Action(k,s)| *s=="Fast-forward" && buttons.contains(*k)));
+        h.fast = matches!(view, View::Actions(a) | View::AppAward(_, a) | View::Allot(crate::pages::Level { keys: a, .. },None) if a.iter().any(|Action(k,s)| *s=="Fast-forward" && buttons.contains(*k)));
         self.hints_changed |=
             (h.held, h.alpha, h.fast) != (self.hints.held, self.hints.alpha, self.hints.fast);
         self.hints = h;
