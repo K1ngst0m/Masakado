@@ -362,7 +362,7 @@ impl Controls {
             (View::Town(v), Intent::Move(to)) if to < v.rows.len() => (v.row, to),
             (View::Challenges(v), Intent::Move(to)) if !v.switching => match v.sort {
                 Some(i) if to < 5 => (i, to),
-                None if to < v.rows.len() => (v.row, to),
+                None if (v.start..v.start + v.rows.len()).contains(&to) => (v.start + v.row, to),
                 _ => return,
             },
             (View::Skills(v), Intent::Move(to)) if !v.keys.is_empty() => match v.sort {

@@ -69,14 +69,14 @@ impl Ui {
         }
         if let Some(id) = v.image {
             if self.previews.get(&id).is_some_and(Option::is_some) {
-                self.rect([31, 252, 416, 256], INK, 235);
-                self.rect([36, 257, 406, 246], PAPER, 255);
+                self.rect([31, 212, 416, 256], INK, 235);
+                self.rect([36, 217, 406, 246], PAPER, 255);
                 if let Some(Some(image)) = self.previews.get(&id) {
-                    crate::iv_art::blit(&mut self.canvas, image, [39, 260, 400, 240], 1.);
+                    crate::iv_art::blit(&mut self.canvas, image, [39, 220, 400, 240], 1.);
                 }
             }
         }
-        self.travel_help([32, 518, 690, 88], &v.help);
+        self.travel_help([32, 478, 520, 88], &v.help);
     }
     fn quest_body(&mut self, body: &[Vec<(String, bool)>]) {
         let mut px = (290. / body.len().max(1) as f32).clamp(20., 34.);
@@ -215,7 +215,7 @@ impl Ui {
                 let lift = if v.sort.is_some() {
                     0
                 } else {
-                    (self.motion.lift(i) * 5.).round() as i32
+                    (self.motion.lift(v.start + i) * 5.).round() as i32
                 };
                 let x = 831 - 2 * lift;
                 let area = [x, y - lift, 1226 - x, step + 2 * lift];
@@ -224,10 +224,10 @@ impl Ui {
                     self.rect([x, y + step + lift - 3, 1226 - x, 3], 0xc60000, 255);
                 }
                 if !v.switching && v.sort.is_none() {
-                    self.hits.push((area, Intent::Move(i)));
+                    self.hits.push((area, Intent::Move(v.start + i)));
                 }
                 if let Some(icon) = r.icon {
-                    let bounds = [x + 6, y + 11, 26, 26];
+                    let bounds = [x + 6, y + if r.new { 18 } else { 11 }, 26, 26];
                     self.rect(bounds, 0, 248);
                     self.art
                         .sprite(&mut self.canvas, "icon", 1, icon, bounds, 1.);
@@ -235,7 +235,7 @@ impl Ui {
                 // On the native sheet the selected callout lifts above the
                 // white type icon. Keep both visible on a compact two-line row.
                 if r.new {
-                    let yy = if raised { y - 9 } else { y + 12 };
+                    let yy = if raised { y - 5 } else { y };
                     self.art
                         .sprite(&mut self.canvas, "quest", 0, 151, [x - 5, yy, 53, 17], 1.);
                     self.art.sprite(
@@ -247,7 +247,7 @@ impl Ui {
                         1.,
                     );
                 }
-                let left = x + if r.new && !raised { 49 } else { 37 };
+                let left = x + if r.new { 49 } else { 37 };
                 let width = 1124 - left;
                 let color = if !raised {
                     0
@@ -276,7 +276,8 @@ impl Ui {
                     );
                 }
                 let (plate, stamp) = match r.status {
-                    "Delivery" if v.keys.iter().any(|a| a.1 == "Give") => (0x78208a, 144),
+                    "Delivery" => (0x78208a, 144),
+                    "On Hold" => (0xb11d08, 146),
                     "Taken" => (0x67f551, 143),
                     "Active" => (0x67f551, 142),
                     "Done" => (0x363536, 147),
@@ -326,6 +327,9 @@ impl Ui {
             };
             self.rect([28, 624, 125, 38], 0x91ef40, 255);
             self.text([28, 624, 125, 38], INK, 26., tab);
+            if !v.switching && v.help.iter().any(|s| !s.is_empty()) {
+                self.travel_help([163, 632, 534, 72], &v.help);
+            }
         }
         self.actions_at(&v.keys, 1253, 652);
     }
@@ -426,4 +430,84 @@ fn terminal_confirm_and_dialogue_do_not_share_a_destination_hit() {
     let mut release = InputState::default();
     controls.apply(&next, &mut release, hit);
     assert!(release.buttons.is_empty());
+}
+
+#[test]
+fn quest_scroll_hits_use_absolute_rows_and_keep_the_sort_modal() {
+    use crate::controls::Controls;
+    use crate::quest::{QuestRow, Sheet};
+    use zakuro_core::services::hid::InputState;
+    let mut ui = Ui::new(None, 1.6).unwrap();
+    let mut q = Challenges {
+        rows: (0..10)
+            .map(|i| QuestRow {
+                id: 100 + i,
+                name: format!("Quest {i}"),
+                new: i == 5,
+                icon: Some(27),
+                status: "",
+                done: false,
+            })
+            .collect(),
+        main: false,
+        switching: false,
+        total: 14,
+        row: 5,
+        start: 4,
+        sort: None,
+        help: ["A quest in progress.".into(), String::new()],
+        keys: vec![Action(Pad::B, "Back"), Action(Pad::A, "Take")],
+        sheet: Sheet {
+            client: "K".into(),
+            reward: "0 Macca".into(),
+            stars: 1,
+            task: "Task".into(),
+            body: vec![vec![("Test".into(), false)]],
+            tally: String::new(),
+            brief: false,
+        },
+    };
+    let xy = |y: f32| (1000. / 1280., y / 720.);
+    let view = View::Challenges(q.clone());
+    ui.motion.advance(500, q.start + q.row, 1);
+    ui.update(&view, 1, None);
+    for (y, to, key) in [
+        (150., 4, Pad::UP),
+        (369., 9, Pad::A),
+        (425., 9, Pad::A),
+        (590., 13, Pad::DOWN),
+    ] {
+        let hit = ui.hit(xy(y), false);
+        assert_eq!(hit, Some(Intent::Move(to)));
+        let mut press = InputState::default();
+        Controls::default().apply(&view, &mut press, hit);
+        assert_eq!(press.buttons, key);
+    }
+    q.sort = Some(2);
+    ui.update(&View::Challenges(q.clone()), 2, None);
+    assert_eq!(ui.hit(xy(590.), false), None);
+    assert_eq!(ui.hit(xy(220.), false), Some(Intent::Move(0)));
+    q.sort = None;
+    q.switching = true;
+    q.keys.clear();
+    ui.update(&View::Challenges(q), 3, None);
+    assert_eq!(ui.hit(xy(220.), false), None);
+}
+
+#[test]
+fn town_duplicate_labels_remain_distinct_destinations() {
+    let mut ui = Ui::new(None, 1.6).unwrap();
+    let view = View::Town(Town {
+        area: 3,
+        rows: vec!["???".into(); 8],
+        row: 7,
+        image: None,
+        help: ["Select a destination.".into(), String::new()],
+        keys: vec![Action(Pad::Y, "Menu"), Action(Pad::A, "OK")],
+    });
+    ui.update(&view, 1, None);
+    for i in 0..8 {
+        let xy = (1000. / 1280., (145. + 57. * i as f32) / 720.);
+        assert_eq!(ui.hit(xy, false), Some(Intent::Move(i)));
+    }
 }

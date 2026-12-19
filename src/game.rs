@@ -477,7 +477,16 @@ impl View {
             .or_else(|| crate::quest::Challenges::read(m).map(Self::Challenges))
             .or_else(|| crate::town::Terminal::read(m))
             .or_else(|| crate::town::Town::read(m).map(Self::Town))
-            .or_else(|| actions(m))
+            .or_else(|| {
+                // The outgoing tavern or camp strip survives the opening slide.
+                let view = actions(m)?;
+                if matches!(&view, Self::Actions(keys) if keys.iter().any(|a| matches!(a.1, "Quest" | "Zoom in" | "Zoom out")))
+                    && ptr(m, 0x43dd50).and_then(|q| m.plain_read32(q + 4)) == Some(1)
+                {
+                    return None;
+                }
+                Some(view)
+            })
             .unwrap_or_default()
     }
     pub fn tag(&self) -> (&'static str, usize) {

@@ -93,6 +93,8 @@ fn lines(m: &Memory, at: u32) -> Option<Vec<Vec<(String, bool)>>> {
 fn status(main: bool, taken: bool, delivery: bool, flags: u32) -> &'static str {
     if flags & 8 != 0 {
         "Done"
+    } else if main && flags & 0x40 != 0 {
+        "On Hold"
     } else if main && flags & 2 != 0 {
         "Active"
     } else if taken {
@@ -113,6 +115,36 @@ fn hunt_progress(id: u16, accepted: u16, count: u16) -> u16 {
     }
 }
 
+// Consumables, equipment and valuables use separate ID ranges in table 8.
+fn item_name(m: &Memory, id: u32) -> Option<String> {
+    let (section, first, stride, check) = match id {
+        1..=60 => (1, 1, 128, 96),
+        61..=830 => (2, 61, 168, 80),
+        831..=950 => (0, 831, 88, 80),
+        _ => return None,
+    };
+    let (base, n) = table(m, 8, section, stride)?;
+    if id - first >= n {
+        return None;
+    }
+    let record = base + (id - first) * stride;
+    if u32::from(half(m, record + check)?) != id {
+        return None;
+    }
+    string(m, record, 32)
+}
+
+// The journal can mark several deliverable quests without a Give action.
+fn delivery_progress(m: &Memory, s: u32, at: u32) -> Option<(u32, u16, u16)> {
+    let id = u32::from(half(m, at + 366)?);
+    let need = half(m, at + 368)?;
+    if half(m, at + 364)? != 1 || !(831..=950).contains(&id) || need == 0 {
+        return None;
+    }
+    let have = half(m, s + 0x9874 + 2 * (id - 831))?;
+    Some((id, have, need))
+}
+
 fn reward(m: &Memory, at: u32, repeat: bool) -> Option<String> {
     let r = at
         + if repeat && half(m, at + 352)? != 0 {
@@ -124,12 +156,14 @@ fn reward(m: &Memory, at: u32, repeat: bool) -> Option<String> {
     let qty = half(m, r + 4)?;
     match half(m, r)? {
         3 => Some(format!("{qty} Macca")),
-        1 if (1..=60).contains(&id) => {
-            let (p, n) = table(m, 8, 1, 128)?;
-            if id > n {
+        1 => Some(format!("{} ×{qty}", item_name(m, id)?)),
+        4 => {
+            // Sets are zero-based indices, including Recovery Set A.
+            let (p, n) = table(m, 28, 1, 80)?;
+            if id >= n {
                 return None;
             }
-            Some(format!("{} ×{qty}", string(m, p + 128 * (id - 1), 32)?))
+            string(m, p + 80 * id, 48)
         }
         _ => None,
     }
@@ -191,7 +225,12 @@ impl Challenges {
                 .map(|r| base + 436 * r)
                 .find(|&a| half(m, a) == Some(id))?;
             let flags = m.plain_read32(s + 0xbba4 + 4 * u32::from(id))?;
-            let delivery = !main && half(m, at + 364)? == 1;
+            let delivery = if main {
+                None
+            } else {
+                delivery_progress(m, s, at)
+            };
+            let ready = delivery.is_some_and(|(_, have, need)| have >= need);
             if i == start + row {
                 selected = Some((at, flags, delivery));
             }
@@ -205,7 +244,7 @@ impl Challenges {
                     .filter(|v| *v < 7)
                     .map(|n| 27 + u16::from(n)),
                 done: flags & 8 != 0,
-                status: status(main, id == taken, delivery, flags),
+                status: status(main, id == taken, ready, flags),
             });
         }
         let (at, flags, delivery) = selected?;
@@ -225,17 +264,10 @@ impl Challenges {
         let desc = if main && brief { 0x5dc } else { 0x5d4 };
         let mut body = lines(m, q + desc)?;
         let mut tally = String::new();
-        let target = u32::from(half(m, at + 366)?);
-        let need = half(m, at + 368)?;
-        if delivery && (831..=950).contains(&target) {
-            let have = half(m, s + 0x9874 + 2 * (target - 831))?;
+        if let Some((target, have, need)) = delivery {
             tally = format!("On hand   {have}    /    Required   {need}");
             if brief {
-                let (p, n) = table(m, 8, 0, 88)?;
-                if target - 831 >= n {
-                    return None;
-                }
-                let name = string(m, p + (target - 831) * 88, 32)?;
+                let name = item_name(m, target)?;
                 body = vec![vec![(format!("{name}   {have}/{need}"), false)]];
                 if have >= need {
                     body.push(vec![]);
@@ -244,6 +276,8 @@ impl Challenges {
                 }
             }
         } else if !main && brief && half(m, at + 364)? == 2 {
+            let target = u32::from(half(m, at + 366)?);
+            let need = half(m, at + 368)?;
             let (p, n) = table(m, 1, 1, 32)?;
             if target >= n {
                 return None;
@@ -291,5 +325,8 @@ mod tests {
         assert_eq!(status(false, true, false, 3), "Taken");
         assert_eq!(status(true, false, false, 0x23), "Active");
         assert_eq!(status(true, false, false, 0x1d), "Done");
+        assert_eq!(status(true, false, false, 0x363), "On Hold");
+        assert_eq!(status(true, false, false, 0x263), "On Hold");
+        assert_eq!(status(false, false, false, 0x23), "");
     }
 }

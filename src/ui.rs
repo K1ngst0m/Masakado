@@ -300,7 +300,10 @@ impl Ui {
                 }
                 (0x100000000 + u64::from(t.area), t.row)
             }
-            View::Challenges(q) => (500 + u64::from(q.sort.is_some()), q.sort.unwrap_or(q.row)),
+            View::Challenges(q) => (
+                500 + 2 * u64::from(q.main) + u64::from(q.sort.is_some()),
+                q.sort.unwrap_or(q.start + q.row),
+            ),
             View::Camp(c) => (1 + c.labels.len() as u64, c.row),
             View::SkillChange(v) => (if v.answers.is_some() { 611 } else { 610 }, v.tag().1),
             View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
@@ -676,10 +679,10 @@ impl Ui {
                 help,
             } => {
                 if help.iter().any(|s| !s.is_empty()) {
-                    self.travel_help([44, 338, 560, 90], help);
+                    self.travel_help([32, 90, 490, 82], help);
                 }
                 if keys.iter().any(|a| a.1 == "Quest") {
-                    self.actions_at(keys, 604, 435);
+                    self.actions_at(keys, 522, 182);
                 } else {
                     self.actions(keys);
                 }
