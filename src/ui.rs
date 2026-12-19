@@ -7,7 +7,7 @@ mod fill;
 mod hints;
 mod mido;
 mod scene;
-pub(crate) use scene::Region;
+pub(crate) use scene::{sheet, Region};
 mod shop;
 mod skills;
 mod status;
@@ -35,6 +35,7 @@ pub struct Ui {
     actor_motion: crate::motion::Motion,
     list_motion: crate::motion::Motion,
     target_since: Option<u64>,
+    shop_speech_tail: u8,
     glow: [u8; 3],
     feedback: crate::battle::FeedbackQueue,
     number: Pixmap,
@@ -60,6 +61,7 @@ impl Ui {
             actor_motion: Default::default(),
             list_motion: Default::default(),
             target_since: None,
+            shop_speech_tail: 0,
             glow: [0; 3],
             feedback: Default::default(),
             number: Pixmap::new(96, 44).unwrap(),
@@ -163,6 +165,13 @@ impl Ui {
         m: &zakuro_core::memory::Memory,
         frame: u64,
     ) {
+        // The last nameplate remains in the top-screen queue for six ticks
+        // after the message controller closes. Sample even on skipped presents.
+        self.shop_speech_tail = match view {
+            View::Shop(v) if v.speaking => 7,
+            View::Shop(v) if v.fitting => self.shop_speech_tail.saturating_sub(1),
+            _ => 0,
+        };
         if matches!(view,View::Battle(b) if b.enemies.is_some()) {
             self.target_since.get_or_insert(frame);
         } else {

@@ -61,3 +61,56 @@ mod tests {
         }
     }
 }
+
+// The status page draws its black navigation band, arrows and page dots
+// *behind* the portrait. Drop only those transient quads. Cropping the
+// completed picture would also remove the lower edge of the portrait.
+pub fn sheet_footer(
+    _: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
+    if vertices.len() != 4
+        || regs[REG_TEXTURE_CONFIG] & 1 == 0
+        || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100
+        || vs.float_uniforms[1] != [-0.005, 0., 0., 1.]
+    {
+        return;
+    }
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, _, _] = vertices[3][0];
+    let [u, v, ..] = vertices[0][2];
+    if footer_sprite([x, y, right, bottom], z, [u * 256., v * 256.]) {
+        for vertex in vertices {
+            vertex[0][0] = x;
+        }
+    }
+}
+
+fn footer_sprite(bounds: [f32; 4], z: f32, uv: [f32; 2]) -> bool {
+    if z != 127. / 256. {
+        return false;
+    }
+    match (bounds, uv) {
+        ([-22., 219., 422., 235.], [0., 24.])
+        | ([16., 222., 32., 230.], [26., 0.])
+        | ([368., 222., 384., 230.], [44., 0.])
+        | ([36., 222., 60., 231.], [8., 11.])
+        | ([340., 222., 364., 231.], [34., 11.]) => true,
+        ([x, 222., r, 231.], [8., 0.]) => r - x == 9.,
+        ([x, 224., r, 229.], [19., 0.]) => r - x == 5.,
+        _ => false,
+    }
+}
+
+#[test]
+fn keep_portrait_and_other_screens_in_the_same_band() {
+    let z = 127. / 256.;
+    let rect = [-22., 219., 422., 235.];
+    assert!(footer_sprite(rect, z, [0., 24.]));
+    assert!(!footer_sprite(rect, 255. / 256., [0., 24.]));
+    assert!(!footer_sprite([191., 222., 200., 231.], z, [2., 10.]));
+    assert!(footer_sprite([191., 222., 200., 231.], z, [8., 0.]));
+}

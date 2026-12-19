@@ -8,6 +8,19 @@ pub(crate) struct Region {
     pub dest: Box2,
 }
 
+pub(crate) fn sheet(view: &View) -> bool {
+    match view {
+        View::Status(_) | View::Skills(_) | View::Book(_) => true,
+        View::Mido(v) => {
+            matches!(
+                v.tag,
+                "fusion_pairs" | "fusion_notice" | "fusion_inherit" | "fusion_confirm"
+            ) || v.tag == "fusion_sort" && !v.pairs.is_empty()
+        }
+        _ => false,
+    }
+}
+
 impl Ui {
     pub(crate) fn regions(&self) -> Vec<Region> {
         let [w, h] = self.viewport;
@@ -18,16 +31,6 @@ impl Ui {
             self.previous.tag().0,
             "book_prompt" | "book_confirm" | "book_notice" | "fusion_notice"
         );
-        let sheet = match &self.previous {
-            View::Status(_) | View::Skills(_) | View::Book(_) => true,
-            View::Mido(v) => {
-                matches!(
-                    v.tag,
-                    "fusion_pairs" | "fusion_notice" | "fusion_inherit" | "fusion_confirm"
-                ) || v.tag == "fusion_sort" && !v.pairs.is_empty()
-            }
-            _ => false,
-        };
         match &self.previous {
             View::Files { .. } => {
                 // Retain the complete preview above two selectable files.
@@ -42,7 +45,7 @@ impl Ui {
                     [x + width, top, 1280 - left - (x + width), height],
                 );
             }
-            _ if sheet => {
+            _ if sheet(&self.previous) => {
                 // Keep the portrait at native height including the original
                 // overlapping wings and header. Reflow vitals beside attributes.
                 // Keep the overlap at the name band, then start just
@@ -66,7 +69,7 @@ impl Ui {
             View::Shop(v) if v.equipment || v.fitting => {
                 // During fitting, the ledger is on the left of the native
                 // sheet and each stat has a second, prospective value.
-                let speech = matches!(v.tag, "shop_message" | "shop_buy" | "shop_equip");
+                let speech = self.shop_speech_tail != 0;
                 let sy = if speech { 163 } else { 240 };
                 let height = (sy * h + 120) / 240;
                 let width = (180 * h + 120) / 240;
@@ -87,9 +90,7 @@ impl Ui {
         }
         // The name tab starts above the white box. Copy it without
         // reintroducing the old Ag/Lu labels to the left of the speaker.
-        if talking
-            || matches!(&self.previous,View::Shop(v) if v.fitting&&matches!(v.tag,"shop_message"|"shop_buy"|"shop_equip"))
-        {
+        if talking || self.shop_speech_tail != 0 {
             let dw = (h * 400 / 240).min(w);
             let x = (1280 - dw) / 2;
             let tab = (dw * 44 + 200) / 400;

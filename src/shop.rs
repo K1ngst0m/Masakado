@@ -133,6 +133,7 @@ pub struct Menu {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shop {
     pub fitting: bool,
+    pub speaking: bool,
     pub sale: bool,
     pub equipment: bool,
     pub title: &'static str,
@@ -417,6 +418,11 @@ impl Shop {
                 }
             }
             _ => return None,
+        }
+        // The shop can stay in the same phase across several lines and pauses.
+        // Only the message controller knows when the nameplate is on screen.
+        if page.fitting && matches!(page.tag, "shop_message" | "shop_buy" | "shop_equip") {
+            page.speaking = ptr(m, 0x43e18c).and_then(|p| byte(m, p + 0x1d5)) == Some(1);
         }
         page.item_help(m)?;
         Some(page)

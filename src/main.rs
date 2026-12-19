@@ -147,6 +147,10 @@ fn run() -> Result<()> {
             controls.apply(&view, &mut input, click);
         }
         if !o.console {
+            s.gpu.immediate_transform = ui::sheet(&view).then_some((
+                1.,
+                projection::sheet_footer as zakuro_gpu::ImmediateTransform,
+            ));
             let aspect = if matches!(view, game::View::Title { .. }) {
                 projection::BASE
             } else {
