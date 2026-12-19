@@ -4,6 +4,7 @@ mod camp;
 mod cards;
 mod change;
 mod choice;
+pub(crate) use choice::observe_dialogue;
 mod combat;
 pub(crate) use combat::observe_battle;
 mod destinations;
@@ -70,6 +71,7 @@ pub struct Ui {
     animation: [bool; 2],
     eye: Pixmap,
     terrain: crate::chart::Terrain,
+    speakers: choice::Speakers,
     sign: navigator::SignFade,
     map_panel: Option<(String, bool, Pixmap)>,
     hints: hints::Hints,
@@ -111,6 +113,7 @@ impl Ui {
             animation: [false; 2],
             eye: Pixmap::new(32, 16).unwrap(),
             terrain: Default::default(),
+            speakers: Default::default(),
             sign: Default::default(),
             map_panel: None,
             panel: camp::Panel::new(&art, aspect),
@@ -234,6 +237,7 @@ impl Ui {
             None
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
+        self.hints_changed |= self.speakers.sample(view);
         self.sign.sample(matches!(view, View::Field(..)));
         self.hints_changed |= self.clearance.sample(view, self.viewport[1]);
         let before = self.effects_tail;

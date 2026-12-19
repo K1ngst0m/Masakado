@@ -2,6 +2,72 @@
 use super::*;
 use crate::game::Balance;
 const BALANCE_WIDTH: i32 = 384;
+
+// Story busts use 256-square tiles at depth 191. Only sample the
+// orthographic upper screen. The centre hologram and the 64x128
+// characters in room menus should not displace the answer list.
+thread_local! {
+    static SPEAKERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+pub(crate) fn observe_dialogue(
+    _: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+    if vertices.len() != 4
+        || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100
+        || vs.float_uniforms[1] != [-0.005, 0., 0., 1.]
+    {
+        return;
+    }
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
+    if z != 191. / 256. || (right - x).abs() != 256. || bottom - y != 256. {
+        return;
+    }
+    let centre = (x + right) * 0.5;
+    let side = if centre >= 240. {
+        2
+    } else if centre <= 160. {
+        1
+    } else {
+        3
+    };
+    SPEAKERS.set(SPEAKERS.get() | side);
+}
+
+#[derive(Default)]
+pub(super) struct Speakers {
+    last: u8,
+    reply_left: Option<bool>,
+}
+impl Speakers {
+    pub(super) fn sample(&mut self, view: &View) -> bool {
+        // IV redraws on alternate ticks. Latch the side while the same
+        // answers are live so the pointer target cannot slide on a held pose.
+        let now = SPEAKERS.replace(0);
+        let previous = self.reply_left;
+        let occupied = now | self.last;
+        self.last = now;
+        match view {
+            View::Choice {
+                battle: false,
+                held: None,
+                keys,
+                ..
+            } if !keys.iter().any(|a| a.1 == "Quest") => {
+                if occupied != 0 {
+                    self.reply_left.get_or_insert(occupied == 2);
+                }
+            }
+            _ => self.reply_left = None,
+        }
+        previous != self.reply_left
+    }
+}
+
 impl Ui {
     fn wrap<'a>(&self, text: &'a str, size: f32, width: i32) -> Vec<&'a str> {
         let font = self.font.as_scaled(size);
@@ -133,10 +199,10 @@ impl Ui {
         held: Option<&Balance>,
         battle: bool,
     ) {
-        // The guest story caption starts at the bottom quarter. Keep short
-        // prompts at the upper edge, clear of the speaker and name banner.
+        let reply_left = self.speakers.reply_left == Some(true);
         let y = self.choice_balance(held);
-        let available = 491 - y;
+        // The left edge of a long response shares the speaker name band.
+        let available = (if reply_left { 450 } else { 491 }) - y;
         let mut step = (available / rows.len() as i32).min(56);
         let font = self.font.as_scaled(34.);
         let width = rows
@@ -150,12 +216,21 @@ impl Ui {
             .max()
             .unwrap_or(0);
         let min_width = if held.is_some() { BALANCE_WIDTH } else { 270 };
-        let mut w = (width + 92).clamp(min_width, if battle { 409 } else { 880 });
+        let mut w = (width + 92).clamp(
+            min_width,
+            if battle {
+                409
+            } else if reply_left {
+                520
+            } else {
+                880
+            },
+        );
         let mut labels = rows
             .iter()
             .map(|label| {
-                if battle {
-                    self.wrap(label, 30., w - 56)
+                if battle || reply_left {
+                    self.wrap(label, if battle { 30. } else { 34. }, w - 56)
                 } else {
                     vec![label.as_str()]
                 }
@@ -171,7 +246,7 @@ impl Ui {
                 labels = rows.iter().map(|s| vec![s.as_str()]).collect();
             }
         }
-        let x = 1258 - w;
+        let x = if reply_left { 38 } else { 1258 - w };
         self.answer_rows(&labels, row, [x, y, w, step], battle);
     }
     pub(super) fn answer_rows(
@@ -220,6 +295,53 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replies_clear_the_portrait_and_release_the_old_hit_boxes() {
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let v = View::Choice {
+                battle: false,
+                held: None,
+                help: Default::default(),
+                keys: vec![Action(Pad::R, "Hide text"), Action(Pad::A, "OK")],
+                rows: vec!["Use the Jirae Talisman".into(), "Walk away".into()],
+                row: 0,
+            };
+            let mut vs = zakuro_gpu::shader::ShaderUnit::new();
+            vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+            let mut regs = [0; 0x100];
+            regs[zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS] = 0x01000100;
+            let mut q = [[[0.; 4]; 16]; 4];
+            q[0][0] = [160., 0., 191. / 256., 1.];
+            q[3][0] = [416., 256., 191. / 256., 1.];
+            let original = q;
+            observe_dialogue(aspect, &regs, &vs, &mut q);
+            assert_eq!(q, original);
+            ui.speakers.sample(&View::Hidden);
+            assert!(ui.speakers.sample(&v));
+            assert!(!ui.speakers.sample(&v));
+            q[0][0][0] = -16.;
+            q[3][0][0] = 240.;
+            observe_dialogue(aspect, &regs, &vs, &mut q);
+            assert!(!ui.speakers.sample(&v));
+            ui.update(&v, 1, None);
+            let at = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+            for y in [90., 169.] {
+                assert_eq!(at(1100., y), None);
+            }
+            for (y, row) in [(81., 0), (136., 0), (137., 1), (192., 1)] {
+                assert_eq!(at(130., y), Some(Intent::Choice(row)));
+            }
+            let mut input = zakuro_core::services::hid::InputState::default();
+            crate::controls::Controls::default().apply(&v, &mut input, at(130., 162.));
+            assert_eq!(input.buttons, Pad::DOWN);
+            assert!(ui.speakers.sample(&View::Hidden));
+            observe_dialogue(aspect, &regs, &vs, &mut q);
+            ui.speakers.sample(&v);
+            assert_eq!(ui.speakers.reply_left, Some(false));
+        }
+    }
 
     #[test]
     fn quoted_and_held_amounts_never_confirm_an_answer() {
