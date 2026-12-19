@@ -8,7 +8,7 @@ const H: i32 = 183;
 const BASE: i32 = 563;
 const STEP: i32 = W + 3;
 
-fn bounds(slot: usize, lift: i32) -> Box2 {
+pub(super) fn bounds(slot: usize, lift: i32) -> Box2 {
     [38 + STEP * slot as i32, BASE - H - lift, W, H]
 }
 

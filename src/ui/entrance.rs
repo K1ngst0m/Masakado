@@ -1,0 +1,138 @@
+//! In the encounter intro the party slides into the bottom screen one
+//! card at a time. Apply that motion to the entire painted card, including
+//! numerals, and clip at the HUD edge instead of crossing the battlefield.
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Entrance {
+    history: [[u16; 4]; 4],
+    visible: [u16; 4],
+    initialized: bool,
+}
+
+impl Entrance {
+    pub(super) fn sample(
+        &mut self,
+        view: &View,
+        m: &zakuro_core::memory::Memory,
+        frame: u64,
+    ) -> bool {
+        let positions = match view {
+            View::Battle(b) if matches!(b.mode, 0 | 14 | 15) && !b.auto => {
+                crate::game::ptr(m, 0x439ca8)
+                    .filter(|&base| {
+                        // 14 also occurs during a normal attack. Only enter from
+                        // the opening phase, or finish the four buffered ticks.
+                        b.mode == 0 || self.initialized || m.plain_read32(base + 0x54ac) == Some(0)
+                    })
+                    .map(|base| {
+                        std::array::from_fn(|i| {
+                            let address = base + 0x2ba8 + 0x8c * i as u32;
+                            (m.plain_read32(address).unwrap_or(0) >> 12).min(320) as u16
+                        })
+                    })
+            }
+            _ => None,
+        };
+        self.advance(frame, positions)
+    }
+
+    fn advance(&mut self, frame: u64, positions: Option<[u16; 4]>) -> bool {
+        let old = self.visible;
+        if let Some(positions) = positions {
+            // Resuming a checkpoint mid-battle must not replay the entrance.
+            if !self.initialized {
+                self.history.fill(positions);
+                self.initialized = true;
+            }
+            self.visible = std::mem::replace(&mut self.history[frame as usize % 4], positions);
+        } else if self.initialized {
+            *self = Self::default();
+        }
+        old != self.visible
+    }
+
+    pub(super) fn offscreen(&self) -> bool {
+        self.visible == [320; 4]
+    }
+
+    pub(super) fn apply(&self, canvas: &mut Pixmap, partner: bool) {
+        if self.visible == [0; 4] {
+            return;
+        }
+        let [left, top, width, height] = cards::bounds(0, 0).map(|x| x as usize);
+        let step = cards::bounds(1, 0)[0] as usize - left;
+        let edge = left + 3 * step + width + 2;
+        let rows = canvas.data_mut().chunks_exact_mut(1280 * 4);
+        for (y, line) in rows.enumerate().take(606).skip(top - 2) {
+            if y < top + height + 2 {
+                // Incoming cards remain in slot order. Move the rightmost
+                // first so every source stays intact until it has been read.
+                for slot in (0..4).rev() {
+                    let x = left - 2 + step * slot;
+                    let dx = (usize::from(self.visible[slot]) * step + 39) / 79;
+                    // Neighbours share a one-pixel border. The last card
+                    // owns the entire outermost edge.
+                    let w = if slot == 3 { edge - x } else { step };
+                    shift(line, x, w, dx, edge);
+                }
+            } else if partner && y >= 576 {
+                // Partner nameplate follows the second column, even if
+                // that party slot is vacant.
+                let dx = (usize::from(self.visible[1]) * 270 + 105) / 210;
+                shift(line, 38, 270, dx, 308);
+            }
+        }
+    }
+}
+
+fn shift(line: &mut [u8], x: usize, width: usize, dx: usize, edge: usize) {
+    if dx == 0 {
+        return;
+    }
+    let len = edge.saturating_sub(x + dx).min(width);
+    if len > 0 {
+        line.copy_within(4 * x..4 * (x + len), 4 * (x + dx));
+    }
+    line[4 * x..4 * (x + dx.min(width))].fill(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delays_only_the_slide_and_clears_on_exit() {
+        let mut e = Entrance::default();
+        e.advance(0, Some([320; 4]));
+        for t in 1..5 {
+            e.advance(t, Some([265, 320, 320, 320]));
+            assert!(e.offscreen());
+        }
+        assert!(e.advance(5, Some([130, 265, 320, 320])));
+        assert_eq!(e.visible, [265, 320, 320, 320]);
+        assert!(e.advance(6, None));
+        assert!(!e.advance(7, Some([0; 4])));
+    }
+
+    #[test]
+    fn first_card_leaves_no_border_at_the_last_slot() {
+        let mut e = Entrance::default();
+        e.advance(0, Some([265, 320, 320, 320]));
+        let mut canvas = Pixmap::new(1280, 720).unwrap();
+        canvas.data_mut()[4 * (400 * 1280 + 488)..4 * (400 * 1280 + 489)].fill(255);
+        e.apply(&mut canvas, false);
+        assert!(canvas.data().iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn clips_the_complete_card_at_the_formation_edge() {
+        let mut line = [0u8; 32];
+        line[4..20].fill(11);
+        line[28..].fill(25);
+        shift(&mut line, 1, 4, 3, 7);
+        assert_eq!(&line[..16], &[0; 16]);
+        assert_eq!(&line[16..28], &[11; 12]);
+        assert_eq!(&line[28..], &[25; 4]);
+    }
+}

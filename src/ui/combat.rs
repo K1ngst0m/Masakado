@@ -45,7 +45,7 @@ impl Ui {
             self.actions(&b.keys);
             return;
         }
-        if self.effects_tail > 0 {
+        if self.effects_tail > 0 || self.entrance.offscreen() {
             return;
         }
         self.battle_cards(b);
@@ -115,6 +115,7 @@ impl Ui {
                 );
             }
         }
+        self.entrance.apply(&mut self.canvas, b.partner.is_some());
         if b.auto {
             self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, 582);
         } else if matches!(b.mode, 18 | 19 | 34) {

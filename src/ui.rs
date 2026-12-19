@@ -5,6 +5,7 @@ mod cards;
 mod change;
 mod combat;
 mod destinations;
+mod entrance;
 mod fill;
 mod hints;
 mod ink;
@@ -44,6 +45,7 @@ pub struct Ui {
     target_since: Option<u64>,
     shop_speech_tail: u8,
     app_flash: apps::Flash,
+    entrance: entrance::Entrance,
     effects_tail: u8,
     glow: [u8; 3],
     feedback: crate::battle::FeedbackQueue,
@@ -74,6 +76,7 @@ impl Ui {
             target_since: None,
             shop_speech_tail: 0,
             app_flash: Default::default(),
+            entrance: Default::default(),
             effects_tail: 0,
             glow: [0; 3],
             feedback: Default::default(),
@@ -268,6 +271,7 @@ impl Ui {
             _ => usize::MAX,
         };
         self.animation[0] |= self.actor_motion.advance(1, actor, frame);
+        self.animation[0] |= self.entrance.sample(view, m, frame);
         self.feedback.sample(view, m, frame);
         self.terrain.prepare(title, m);
         let members = match view {
