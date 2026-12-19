@@ -1,10 +1,29 @@
 use super::*;
 impl Ui {
     pub(super) fn sheet_label(&mut self, title: &str) {
-        self.rect([0, 216, 520, 504], 0x09080a, 255);
-        self.rect([0, 216, 520, 31], 0xffa400, 255);
-        self.align([6, 215, 283, 32], INK, 25., title, 0.);
+        self.rect([0, 216, 520, 504], 0, 255);
+        self.iv_name([0, 221, 520, 22], 0xffaf00, title, 0.5);
+        self.silver_paper([0, 247, 520, 365]);
     }
+
+    pub(super) fn learnable(&mut self, future: &[Option<u16>]) {
+        self.rect([0, 538, 520, 26], 0xffa400, 255);
+        self.iv_name([0, 540, 520, 22], 0, "Learnable Skills", 0.5);
+        self.art
+            .sprite(&mut self.canvas, "common", 0, 0, [0, 564, 520, 38], 1.);
+        if future.is_empty() {
+            self.iv_name([16, 572, 480, 22], 0, "None", 0.);
+        }
+        for (i, icon) in future.iter().enumerate() {
+            let x = 9 + 64 * i as i32;
+            if let Some(icon) = icon {
+                self.art
+                    .sprite(&mut self.canvas, "icon", 1, *icon, [x, 569, 28, 28], 1.);
+            }
+            self.iv_text([x + 31, 569, 24, 28], 0, "?", 0.5);
+        }
+    }
+
     pub(super) fn sheet_sort(&mut self, labels: &[&str], row: usize) {
         self.rect([0, 247, 520, 367], INK, 168);
         let top = 442 - labels.len() as i32 * 24;
@@ -23,14 +42,7 @@ impl Ui {
         self.actions_at(keys, 515, 676);
     }
     pub(super) fn skills(&mut self, v: &crate::camp::Skills) {
-        self.rect([0, 216, 520, 504], 0, 255);
-        self.iv_name(
-            [0, 221, 520, 22],
-            0xffaf00,
-            if v.have { "SKILLS" } else { "Skill" },
-            0.5,
-        );
-        self.silver_paper([0, 247, 520, 365]);
+        self.sheet_label(if v.have { "SKILLS" } else { "Skill" });
         let demon = v.have && v.list.first().is_some_and(|s| s.caster.species != 0);
         let (eye, step, right) = if v.have {
             (0, if demon { 36 } else { 45 }, 510)
@@ -39,21 +51,7 @@ impl Ui {
             (67, 33, 490)
         };
         if demon {
-            self.rect([0, 538, 520, 26], 0xffa400, 255);
-            self.iv_name([0, 540, 520, 22], 0, "Learnable Skills", 0.5);
-            self.art
-                .sprite(&mut self.canvas, "common", 0, 0, [0, 564, 520, 38], 1.);
-            if v.future.is_empty() {
-                self.iv_name([16, 572, 480, 22], 0, "None", 0.);
-            }
-            for (i, icon) in v.future.iter().enumerate() {
-                let x = 9 + 64 * i as i32;
-                if let Some(icon) = icon {
-                    self.art
-                        .sprite(&mut self.canvas, "icon", 1, *icon, [x, 569, 28, 28], 1.);
-                }
-                self.iv_text([x + 31, 569, 24, 28], 0, "?", 0.5);
-            }
+            self.learnable(&v.future);
         }
         for active in [false, true] {
             for (i, skill) in v

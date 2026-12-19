@@ -73,48 +73,29 @@ impl Ui {
                 self.sheet_roster(slots.iter().map(Option::as_ref), grid);
             }
             Content::Skills { entries, .. } | Content::Equipment(entries) => {
-                let skills = matches!(v.content, Content::Skills { .. });
-                self.sheet_label(if skills { "Skills" } else { "Equipment" });
-                let step = if matches!(
-                    v.content,
-                    Content::Skills {
-                        future: Some(_),
-                        ..
-                    }
-                ) {
+                let (title, slots, future) = match &v.content {
+                    Content::Skills { future, .. } => ("SKILLS", 8, future.as_deref()),
+                    _ => ("EQUIPMENT", 7, None),
+                };
+                self.sheet_label(title);
+                self.tab_arrows(&v.keys);
+                let step = if let Some(icons) = future {
+                    self.learnable(icons);
                     36
                 } else {
                     45
                 };
-                for (i, e) in entries.iter().enumerate() {
-                    let x = if i == v.row { 0 } else { 12 };
-                    let b = [x, 248 + i as i32 * step, 520 - x, step - 1];
-                    self.move_row(e, b, i == v.row);
-                    self.hits.push((b, Intent::Move(i)));
-                }
-                if let Content::Skills {
-                    future: Some(future),
-                    ..
-                } = &v.content
-                {
-                    self.rect([0, 537, 520, 29], 0xffa400, 255);
-                    self.align([8, 537, 490, 29], INK, 24., "Learnable Skills", 0.);
-                    if future.is_empty() {
-                        self.text([0, 566, 520, 42], PAPER, 24., "None");
-                    }
-                    for (i, icon) in future.iter().take(8).enumerate() {
-                        let x = 4 + i as i32 * 64;
-                        if let Some(icon) = icon {
-                            self.art.sprite(
-                                &mut self.canvas,
-                                "icon",
-                                1,
-                                *icon,
-                                [x + 3, 573, 28, 28],
-                                1.,
-                            );
-                        }
-                        self.text([x + 31, 567, 30, 42], PAPER, 25., "?");
+                // An empty row has a rule on IV's paper, but no cursor or
+                // click target. Analyze may reveal just one move.
+                for i in 0..slots {
+                    let y = 249 + i as i32 * step;
+                    self.rect([12, y + step - 2, 496, 1], 0, 80);
+                    self.rect([12, y + step - 1, 496, 1], 0xffffff, 180);
+                    if let Some(e) = entries.get(i) {
+                        let x = if i == v.row { 0 } else { 12 };
+                        let b = [x, y, 510 - x, step - 2];
+                        self.move_row(e, b, i == v.row);
+                        self.hits.push((b, Intent::Move(i)));
                     }
                 }
             }
@@ -288,6 +269,36 @@ mod tests {
     use super::*;
     use crate::controls::Controls;
     use zakuro_core::services::hid::InputState;
+
+    #[test]
+    fn analyze_only_exposes_the_current_skill_and_live_tabs() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut v = Status {
+            tag: "enemy_skills",
+            name: "Ippon-Datara".into(),
+            keys: vec![Action(Pad::L, "All"), Action(Pad::R, "Profile")],
+            row: 0,
+            help: Default::default(),
+            content: Content::Skills {
+                future: None,
+                entries: vec![crate::battle::Entry {
+                    name: "Fang Breaker".into(),
+                    id: Some(169),
+                    icon: Some(7),
+                    rank: 0,
+                    detail: "12 MP".into(),
+                }],
+            },
+        };
+        let point = |x: f32, y: f32| (x / 1280., y / 720.);
+        ui.update(&View::Status(v.clone()), 1, None);
+        assert_eq!(ui.hit(point(90., 270.), false), Some(Intent::Move(0)));
+        assert!(ui.hit(point(90., 320.), false).is_none());
+        assert_eq!(ui.hit(point(500., 230.), false), Some(Intent::Key(Pad::R)));
+        v.tag = "status_transition";
+        ui.update(&View::Status(v), 2, None);
+        assert!(ui.hits.is_empty());
+    }
 
     fn swap(phase: u32, selected: Cell, compact: bool) -> View {
         let grid = Stock {
