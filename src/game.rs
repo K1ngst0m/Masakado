@@ -1,0 +1,239 @@
+//! Read-only guest view. Never follow stale task pointers into MMIO.
+use zakuro_core::memory::Memory;
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum View {
+    #[default]
+    Hidden,
+    Choice {
+        rows: Vec<String>,
+        row: usize,
+    },
+    Engage(u32),
+    Actions(Vec<Action>),
+    Title {
+        rows: Vec<String>,
+        row: usize,
+        help: String,
+        audio: bool,
+    },
+    Name {
+        keys: Vec<String>,
+        row: usize,
+        phase: u8,
+    },
+}
+fn ptr(m: &Memory, addr: u32) -> Option<u32> {
+    let p = m.plain_read32(addr)?;
+    (p & 3 == 0
+        && matches!(p,0x08000000..=0x0fffffff|0x14000000..=0x1fffffff|0x30000000..=0x3fffffff))
+    .then_some(p)
+}
+fn bytes(m: &Memory, p: u32, n: usize) -> Option<Vec<u8>> {
+    let mut data = Vec::with_capacity(n);
+    for i in (0..n).step_by(4) {
+        data.extend(m.plain_read32(p + i as u32)?.to_le_bytes());
+    }
+    data.truncate(n);
+    Some(data)
+}
+fn string(m: &Memory, p: u32, n: usize) -> Option<String> {
+    let b = bytes(m, p, n)?;
+    let b = b.split(|x| *x == 0).next()?;
+    Some(decode(b))
+}
+fn decode(b: &[u8]) -> String {
+    let s = encoding_rs::SHIFT_JIS.decode_without_bom_handling(b).0;
+    s.chars()
+        .map(|c| match c {
+            '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap(),
+            '　' => ' ',
+            _ => c,
+        })
+        .collect()
+}
+fn title(m: &Memory) -> Option<View> {
+    let p = ptr(m, 0x44e300)?;
+    let table = ptr(m, 0x493bd0)?;
+    if m.plain_read32(table)? != u32::from_le_bytes(*b"TBCR") || m.plain_read32(p)? >> 16 != 0x20 {
+        return None;
+    }
+    let mode = m.plain_read32(p + 0x60)? & 0xffff;
+    if !matches!(mode, 1 | 0x101) {
+        return None;
+    }
+    let audio = mode == 0x101;
+    let (count, stride, base) = if audio {
+        (3, 150, table + 0x1a0)
+    } else {
+        (4, 86, table + 0x30)
+    };
+    if m.plain_read32(base - 16)? != u32::from_le_bytes(*b"TBL1")
+        || m.plain_read32(base - 12)? != count * stride
+    {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut hints = Vec::new();
+    for i in 0..count {
+        let at = base + i * stride;
+        rows.push(string(m, at, 22)?);
+        hints.push(string(m, at + 22, (stride - 22) as usize)?);
+    }
+    let shown = string(m, ptr(m, 0x43da2c)? + 0x4d0, 128)?;
+    let row = if audio {
+        hints.iter().position(|h| *h == shown)?
+    } else {
+        m.plain_read32(p + 8)? as usize
+    };
+    let help = hints.get(row)?.clone();
+    Some(View::Title {
+        rows,
+        row,
+        help,
+        audio,
+    })
+}
+fn name(m: &Memory) -> Option<View> {
+    let p = ptr(m, 0x44d184)?;
+    if m.plain_read32(p)? >> 16 != 0x20 {
+        return None;
+    }
+    let phase = (m.plain_read32(p + 0x10)? >> 8) as u8;
+    if !matches!(phase, 2 | 4) {
+        return None;
+    }
+    let col = m.plain_read32(p + 0x20)? as usize;
+    let y = m.plain_read32(p + 0x24)? as usize;
+    if col >= 15 || y > 6 {
+        return None;
+    }
+    let mut keys = Vec::new();
+    for pair in bytes(m, 0x405098, 180)?.chunks_exact(2) {
+        let code = u16::from_le_bytes(pair.try_into().unwrap());
+        let chars = encoding_rs::SHIFT_JIS
+            .decode_without_bom_handling(&[pair[1], pair[0]])
+            .0
+            .into_owned();
+        let key = match code {
+            0 | 0x8140 => String::new(),
+            _ => chars
+                .chars()
+                .filter(|c| !c.is_control())
+                .map(|c| match c {
+                    '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap(),
+                    '−' => '-',
+                    '￥' => '\\',
+                    _ => c,
+                })
+                .collect(),
+        };
+        keys.push(key);
+    }
+    keys.extend(["Space", "Back", "Next", "End"].map(str::to_owned));
+    let row = if y == 6 {
+        90 + m.plain_read32(p + 0x63c)?.min(2) as usize
+    } else {
+        y * 15 + col
+    };
+    Some(View::Name { keys, row, phase })
+}
+impl View {
+    pub fn read(m: &Memory) -> Self {
+        engage(m)
+            .or_else(|| choices(m))
+            .or_else(|| title(m))
+            .or_else(|| name(m))
+            .or_else(|| actions(m))
+            .unwrap_or_default()
+    }
+    pub fn tag(&self) -> (&'static str, usize) {
+        match self {
+            Self::Choice { row, .. } => ("choice", *row),
+            Self::Engage(p) => ("engage", *p as usize),
+            Self::Actions(a) => ("actions", a.len()),
+            Self::Hidden => ("hidden", 0),
+            Self::Title { row, audio, .. } => (if *audio { "audio" } else { "title" }, *row),
+            Self::Name { row, phase, .. } => {
+                (if *phase == 2 { "name" } else { "name_prompt" }, *row)
+            }
+        }
+    }
+}
+use zakuro_core::services::hid::PadState as Pad;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action(pub Pad, pub &'static str);
+fn engage(m: &Memory) -> Option<View> {
+    let p = ptr(m, 0x43dc28)?;
+    let phase = m.plain_read32(p + 4)?;
+    (1..=5).contains(&phase).then_some(View::Engage(phase))
+}
+fn actions(m: &Memory) -> Option<View> {
+    let root = ptr(m, 0x43da2c)?;
+    if m.plain_read32(root + 0x10)? & 255 != 2 {
+        return None;
+    }
+    let b = bytes(m, root + 0x494, 60)?;
+    if b[48] != 1 {
+        return None;
+    }
+    let mut commands = Vec::new();
+    for slot in b[..24].chunks_exact(4) {
+        let action = match slot {
+            [18, 0, 0x51, 0] => continue,
+            [5, 0, 5, 0] => Action(Pad::L, "Auto"),
+            [6, 0, 0x3b, 0] => Action(Pad::R, "Hide text"),
+            [3, 0, 0x42, 0] => Action(Pad::X, "Fast-forward"),
+            [1, 0, 0x25, 0] => Action(Pad::A, "Next"),
+            [3, 0, 0x49, 0] => Action(Pad::X, "Attack"),
+            [2, 0, 0x51, 0] => Action(Pad::B, "Camera"),
+            [2, 0, 0x2c, 0] => Action(Pad::B, "Cancel"),
+            [1, 0, 1, 0] => Action(Pad::A, "OK"),
+            _ => return None,
+        };
+        commands.push(action)
+    }
+    (!commands.is_empty()).then_some(View::Actions(commands))
+}
+
+fn choices(m: &Memory) -> Option<View> {
+    let window = ptr(m, 0x43e190)?;
+    if m.plain_read32(window + 8)? & 0xffff != 0x0b01 {
+        return None;
+    }
+    let row = m.plain_read32(window + 0x18)? as usize;
+    let count = m.plain_read32(window + 0x20)? as usize;
+    if !(1..=12).contains(&count) || row >= count {
+        return None;
+    }
+    let desc = ptr(m, window + 4)?;
+    let chars = ptr(m, desc)?;
+    let len = m.plain_read32(desc + 8)?;
+    if !(1..=2048).contains(&len) {
+        return None;
+    }
+    let mut lines = vec![Vec::new(); count];
+    let mut n = 0;
+    for i in 0..len {
+        let code = m.plain_read32(chars + i * 32)? as u16;
+        match code {
+            0xf802 | 0xffff => break,
+            0xf801 => {
+                n += 1;
+                if n >= count {
+                    break;
+                }
+            }
+            0x20..=0x7e => lines[n].push(code as u8),
+            0x8100..=0xf7ff => lines[n].extend(code.to_be_bytes()),
+            _ => (),
+        }
+    }
+    let rows = lines
+        .iter()
+        .map(|b| decode(b).trim().to_owned())
+        .collect::<Vec<_>>();
+    if rows.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(View::Choice { rows, row })
+}

@@ -1,9 +1,12 @@
+mod controls;
 mod desktop;
+mod game;
 mod iv;
 mod options;
 mod projection;
 #[path = "../engine/src/scene.rs"]
 mod scene;
+mod ui;
 use options::Options;
 use sha2::{Digest, Sha256};
 use std::{
@@ -59,9 +62,12 @@ fn run() -> Result<()> {
     if let Some(f) = &mut trace {
         writeln!(
             f,
-            "frame\tpc\tstate\tmacca\texp\tap\tdirect\tinterpreted\tbetween"
+            "frame\tpc\tstate\tmacca\texp\tap\tdirect\tinterpreted\tbetween\tpage\trow\tbuttons\ttouch"
         )?
     }
+    let mut ui = ui::Ui::new()?;
+    let mut view = game::View::read(&s.memory);
+    let mut controls = controls::Controls::default();
     let mut completed = scene.start;
     let mut faults = Vec::new();
     for frame in scene.start + 1..=o.frames {
@@ -71,7 +77,20 @@ fn run() -> Result<()> {
         } else {
             Default::default()
         };
-        let input = replay.as_mut().map(|r| r.input(frame - 1)).unwrap_or(live);
+        let mut input = replay.as_mut().map(|r| r.input(frame - 1)).unwrap_or(live);
+        if !o.raw && !o.console {
+            let click = desktop
+                .as_ref()
+                .filter(|d| d.clicked && !d.peek && replay.is_none())
+                .and_then(|d| d.pointer)
+                .and_then(|(x, y)| {
+                    ui.hit((
+                        0.5 + (x - 0.5) * (o.aspect / projection::WIDE).max(1.),
+                        0.5 + (y - 0.5) * (projection::WIDE / o.aspect).max(1.),
+                    ))
+                });
+            controls.apply(&view, &mut input, click);
+        }
         s.set_input(input);
         let outcome = s.run_frame();
         if outcome != FrameOutcome::Completed {
@@ -81,6 +100,9 @@ fn run() -> Result<()> {
             s.answer_keyboard("Flynn", k.buttons.len().saturating_sub(1))
         }
         completed = frame;
+        if !o.console || o.trace {
+            view = game::View::read(&s.memory);
+        }
         let current = s.memory.fault_summary();
         if current != faults {
             if current.len() != faults.len() {
@@ -100,14 +122,18 @@ fn run() -> Result<()> {
             };
             writeln!(
                 f,
-                "{frame}\t{:08x}\t{state:08x}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{frame}\t{:08x}\t{state:08x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:x}\t{:?}",
                 s.cpu.current_pc(),
                 read(0x8c),
                 read(0xc0),
                 read(0x9870),
                 s.recompiled_instructions,
                 s.interpreted_instructions,
-                s.shows_between() as u8
+                s.shows_between() as u8,
+                view.tag().0,
+                view.tag().1,
+                input.buttons.bits(),
+                input.touch
             )?;
         }
         let samples = s.take_audio();
@@ -122,13 +148,23 @@ fn run() -> Result<()> {
         }
         if desktop.is_some() || (!o.console && o.dump.contains(&frame)) {
             let peek = desktop.as_ref().is_some_and(|d| d.peek);
-            let picture = if peek {
+            let mut picture = if peek {
                 s.read_screen_scaled(Screen::Bottom)
             } else {
                 s.upright_screen(Screen::Top, s.shows_between())
                     .or_else(|| s.upright_screen(Screen::Top, false))
                     .unwrap_or_else(|| s.read_screen_scaled(Screen::Top))
             };
+            if !peek && !o.console {
+                ui.update(
+                    &view,
+                    desktop.as_ref().is_some_and(|d| d.gamepad())
+                        || developer_env("TEST_GAMEPAD").is_some(),
+                );
+                let out = ui.capture(&picture, o.aspect);
+                let (w, h) = (out.width(), out.height());
+                picture = (std::sync::Arc::new(out.take()), w, h);
+            }
             if !o.console && o.dump.contains(&frame) {
                 save(&capture.join(format!("screen-{frame}.ppm")), &picture)?;
             }

@@ -19,3 +19,7 @@ target/release/masakado --game "$ROM" --data "$RUN" --console --headless \
 ```
 
 Captures are in `$RUN/captures`. Console mode disables custom projection and interpolation. The native UI is under development. Use the diagnostic mode for original screen comparisons. Saves live in `$RUN/user`. Local replay checkpoints require the same input and a separate copy of the matching user tree.
+
+## Steam Deck
+
+Build a portable x86-64 binary with `./scripts/build-linux.sh` on a Linux host with Podman and rustup stable. The Ubuntu 22.04 container writes `target/linux/release/masakado`. Use that executable in place of the workstation build on Steam Deck. Supply the game locally and keep the data directory across upgrades.

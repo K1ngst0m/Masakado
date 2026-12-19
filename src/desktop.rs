@@ -82,6 +82,9 @@ impl Desktop {
         host.connect();
         Ok(host)
     }
+    pub fn gamepad(&self) -> bool {
+        self.pad.is_some()
+    }
     fn connect(&mut self) {
         if self.pad.as_ref().is_some_and(Gamepad::connected) {
             return;
