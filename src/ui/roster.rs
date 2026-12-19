@@ -82,7 +82,7 @@ impl Ui {
         self.iv_number([x + 42, y + 25, 45, 23], 0xffffff, &h.level.to_string(), 1.);
         for (j, (value, max)) in [(h.hp, h.max_hp), (h.mp, h.max_mp)].into_iter().enumerate() {
             let top = y + 27 + j as i32 * 34;
-            let low = j == 0 && 5 * u32::from(value) <= u32::from(max);
+            let low = j == 0 && crate::pages::low_hp(value, max);
             self.art.sprite(
                 &mut self.canvas,
                 "battlelow",

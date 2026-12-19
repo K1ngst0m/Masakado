@@ -34,7 +34,7 @@ impl Ui {
                     p,
                     "battlelow",
                     0,
-                    if n == 0 && u32::from(value) * 5 <= u32::from(max) {
+                    if n == 0 && crate::pages::low_hp(value, max) {
                         11
                     } else if n == 0 {
                         10
@@ -124,7 +124,7 @@ impl Ui {
             for (row, v) in [h.hp, h.mp].into_iter().enumerate() {
                 self.iv_number(
                     [x + 65, y + 16 + row as i32 * 19, 42, 17],
-                    if row == 0 && u32::from(v) * 5 <= u32::from(h.max_hp) {
+                    if row == 0 && crate::pages::low_hp(v, h.max_hp) {
                         0xff3931
                     } else {
                         ink

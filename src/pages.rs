@@ -17,6 +17,29 @@ pub struct Hero {
     pub max_mp: u16,
     pub level: u16,
 }
+// USA 0x289010 truncates one percent in 12-bit fixed point before
+// multiplying by twenty. This makes 20/100 red but 22/110 white.
+pub(crate) fn low_hp(hp: u16, max: u16) -> bool {
+    let percent = u32::from(max) * 4096 / 100;
+    u32::from(hp) * 4096 <= (percent * 20).max(4096)
+}
+
+#[test]
+fn low_hp_preserves_fixed_point_boundaries() {
+    for (last, max) in [
+        (1, 4),
+        (15, 77),
+        (20, 100),
+        (21, 110),
+        (23, 117),
+        (25, 125),
+        (30, 155),
+        (13106, 65535),
+    ] {
+        assert!(low_hp(last, max));
+        assert!(!low_hp(last + 1, max));
+    }
+}
 impl Hero {
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, 0x43e2ac)?;
