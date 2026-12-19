@@ -441,6 +441,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ledger_hits_follow_the_raised_row_and_stepper() {
+        use crate::{controls::Intent, ui::Ui};
+        use zakuro_core::services::hid::PadState as Pad;
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut page = Shop {
+            tag: "shop_list",
+            title: "Items",
+            start: 1,
+            row: 9,
+            count: 11,
+            items: vec![
+                Item {
+                    name: "Test".into(),
+                    id: 1,
+                    record: 0,
+                    have: 3,
+                    power: None,
+                    armor: None,
+                    price: 15,
+                    new: false,
+                    icon: 1,
+                    worn: false
+                };
+                10
+            ],
+            ..Default::default()
+        };
+        let at = |ui: &Ui, x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+        ui.update(&View::Shop(page.clone()), 1, None);
+        assert_eq!(at(&ui, 722., 400.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 722., 370.), None);
+        assert_eq!(at(&ui, 1222., 400.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 1236., 400.), None);
+        page.tag = "shop_quantity";
+        page.qty = Some(0);
+        ui.update(&View::Shop(page.clone()), 2, None);
+        assert_eq!(at(&ui, 722., 400.), None);
+        assert_eq!(at(&ui, 968., 244.), Some(Intent::Key(Pad::DOWN)));
+        assert_eq!(at(&ui, 1200., 244.), Some(Intent::Key(Pad::UP)));
+        page.tag = "shop_message";
+        page.qty = None;
+        ui.update(&View::Shop(page), 3, None);
+        assert_eq!(at(&ui, 968., 244.), None);
+        assert_eq!(at(&ui, 1200., 244.), None);
+    }
+
+    #[test]
     fn sale_scroll_and_modal_have_independent_cursors() {
         let mut page = Shop {
             tag: "shop_list",
