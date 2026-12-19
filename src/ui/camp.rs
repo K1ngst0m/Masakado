@@ -29,6 +29,9 @@ impl Panel {
 }
 impl Ui {
     pub fn layer(&self) -> &Pixmap {
+        if matches!(&self.previous,View::Camp(c) if c.targeting()) {
+            return &self.canvas;
+        }
         if matches!(
             self.previous,
             View::Camp(_)
@@ -63,6 +66,7 @@ impl Ui {
         let (w, h) = (full.width(), full.height());
         let (x, y) = ((w - 1280) / 2, (h - 720) / 2);
         let full = match view {
+            View::Camp(c) if c.targeting() => return,
             View::Camp(_)
             | View::Inventory(_)
             | View::Challenges(_)
@@ -96,6 +100,21 @@ impl Ui {
         }
     }
     pub(super) fn camp(&mut self, c: &Camp) {
+        if c.targeting() {
+            // The game switches the upper sheet from the caster to the
+            // recipient. Keep that portrait and its live resistances intact.
+            let party = (0..4).map(|i| c.members.iter().find(|v| v.0 == i).map(|v| &v.1));
+            self.sheet_roster(party.chain(c.reserves.iter().map(Option::as_ref)), &c.stock);
+            let mut lines = c.help.lines();
+            self.sheet_footer(
+                &std::array::from_fn(|_| lines.next().unwrap_or_default().to_owned()),
+                &c.keys,
+            );
+            if c.keys.is_empty() {
+                self.hits.clear();
+            }
+            return;
+        }
         self.heading(c.parent, c.macca);
         self.band(69, "Party", None);
         let mut cursor = None;
@@ -198,9 +217,6 @@ impl Ui {
             }
         }
         if let Some(area) = cursor {
-            if c.stock.phase == 19 {
-                self.rect(area, 0x36e7ff, 108);
-            }
             self.roster_cursor(area);
         }
         if !c.labels.is_empty() {
@@ -359,10 +375,8 @@ mod tests {
     use super::*;
     use crate::camp::Inventory;
 
-    #[test]
-    fn burroughs_releases_both_commands_during_file_transitions() {
-        let mut ui = Ui::new(None, 1.6).unwrap();
-        let mut menu = Camp {
+    fn menu_fixture() -> Camp {
+        Camp {
             members: vec![],
             reserves: vec![],
             loadout: vec![],
@@ -386,7 +400,54 @@ mod tests {
                 dimmed: 0,
                 phase: 1,
             },
-        };
+        }
+    }
+
+    #[test]
+    fn healing_and_revival_move_hits_with_the_roster() {
+        let mut menu = menu_fixture();
+        menu.labels.clear();
+        menu.reserves = vec![None; 8];
+        menu.stock.phase = 8;
+        menu.stock.selected = Some(Cell::Party(2));
+        menu.stock.recipients = Some(4);
+        menu.keys = vec![Action(Pad::A, "OK")];
+        let point = |x: f32, y: f32| (x / 1280., y / 720.);
+        for aspect in [1.6, 16. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            for parent in ["Use skill", "Use item"] {
+                menu.parent = parent;
+                for compact in [false, true] {
+                    menu.stock.compact = compact;
+                    for active in [true, false] {
+                        menu.keys = if active {
+                            vec![Action(Pad::A, "OK")]
+                        } else {
+                            vec![]
+                        };
+                        let view = View::Camp(menu.clone());
+                        assert!(sheet(&view));
+                        ui.update(&view, 1, None);
+                        assert_eq!(ui.layer().width(), 1280);
+                        assert_eq!(
+                            ui.hit(point(312., 267.), false),
+                            active.then_some(Intent::Roster(Cell::Party(2)))
+                        );
+                        let row = if compact { 337. } else { 378. };
+                        assert_eq!(
+                            ui.hit(point(312., row), false),
+                            active.then_some(Intent::Roster(Cell::Stock(2)))
+                        );
+                        assert_eq!(ui.hit(point(770., 145.), false), None);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn burroughs_releases_both_commands_during_file_transitions() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut menu = menu_fixture();
         for (frame, phase) in [(1, 1), (2, 0), (3, 1)] {
             menu.stock.phase = phase;
             menu.keys = if phase == 0 {

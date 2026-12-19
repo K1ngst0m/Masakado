@@ -75,6 +75,10 @@ fn commands(
     })
 }
 impl Camp {
+    pub fn targeting(&self) -> bool {
+        matches!(self.parent, "Use skill" | "Use item")
+    }
+
     pub fn tag(&self) -> (&'static str, usize) {
         if let Some(row) = self.stock.sort {
             return ("stock_sort", row);
@@ -173,13 +177,8 @@ impl Camp {
             }
         }
         if mode == 15 && stock.sort.is_none() {
-            let row = m.plain_read32(c + 0x1fc)?;
-            let count = m.plain_read32(c + 0x1f4)?;
-            if row >= count || count > 200 {
-                return None;
-            }
-            let FieldSkill { caster, entry, .. } =
-                field_skill(m, c, s, row.checked_add(m.plain_read32(c + 0x200)?)?)?;
+            let (start, row, _, _) = skill_window(|offset| m.plain_read32(c + offset))?;
+            let FieldSkill { caster, entry, .. } = field_skill(m, c, s, start + row)?;
             let desc = crate::battle::skill_help(m, entry.id?).unwrap_or_default();
             help = format!(
                 "{}    {}    {}\n{}",
@@ -246,6 +245,26 @@ impl Camp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn field_skill_scroll_reaches_the_last_record_and_wraps() {
+        let window = |values: [u32; 4]| {
+            skill_window(|offset| values.get(((offset - 0x1f4) / 4) as usize).copied())
+        };
+        assert_eq!(window([10, 10, 0, 0]), Some((0, 0, 10, 10)));
+        assert_eq!(window([11, 14, 9, 2]), Some((2, 9, 11, 14)));
+        assert_eq!(window([11, 14, 10, 3]), Some((3, 10, 11, 14)));
+        assert_eq!(window([11, 14, 0, 0]), Some((0, 0, 11, 14)));
+        for bad in [
+            [0, 14, 0, 0],
+            [11, 14, 11, 3],
+            [11, 14, 0, 4],
+            [11, 14, 0, u32::MAX],
+            [12, 14, 1, 0],
+            [11, 201, 0, 0],
+        ] {
+            assert_eq!(window(bad), None);
+        }
+    }
     #[test]
     fn field_cures_follow_stock_and_current_conditions() {
         let mut group = Patients::default();
@@ -697,6 +716,23 @@ impl Patients {
                 .is_none_or(|(hp, effect)| !self.accepts(hp, false, effect))
     }
 }
+// The grid at C+1dc publishes both a visible row count (+18) and a
+// total (+1c). The latter also bounds the pending cast on the next page.
+fn skill_window(read: impl Fn(u32) -> Option<u32>) -> Option<(u32, u32, u32, u32)> {
+    let visible = read(0x1f4)?;
+    let count = read(0x1f8)?;
+    let row = read(0x1fc)?;
+    let start = read(0x200)?;
+    if !(1..=200).contains(&count)
+        || !(1..=11).contains(&visible)
+        || row >= visible
+        || start.checked_add(visible)? > count
+    {
+        return None;
+    }
+    Some((start, row, visible, count))
+}
+
 fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
     if index >= 200 {
         return None;
@@ -747,13 +783,8 @@ impl Skills {
         } else {
             None
         };
-        let count = m.plain_read32(c + 0x1f4)?;
-        let row = m.plain_read32(c + 0x1fc)?;
-        let start = m.plain_read32(c + 0x200)?;
-        if !(1..=200).contains(&count) || start >= count || row >= 11 || start + row >= count {
-            return None;
-        }
-        let list = (start..count.min(start + 11))
+        let (start, row, visible, count) = skill_window(|offset| m.plain_read32(c + offset))?;
+        let list = (start..start + visible)
             .map(|i| field_skill(m, c, s, i))
             .collect::<Option<Vec<_>>>()?;
         let help = if sort.is_some() {

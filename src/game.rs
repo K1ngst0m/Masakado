@@ -441,7 +441,10 @@ impl View {
                         v.keys.clear();
                         return;
                     }
-                    (Self::Skills(v), Some(15), Some(5)) if v.sort.is_none() => {
+                    (Self::Skills(v), Some(40 | 41), Some(14 | 21))
+                    | (Self::Skills(v), Some(15), Some(5))
+                        if v.sort.is_none() =>
+                    {
                         v.keys.clear();
                         return;
                     }

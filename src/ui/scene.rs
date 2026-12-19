@@ -12,6 +12,7 @@ pub(crate) fn sheet(view: &View) -> bool {
     match view {
         View::Status(_) | View::Skills(_) | View::Book(_) => true,
         View::Mido(v) => v.sheet(),
+        View::Camp(c) => c.targeting(),
         _ => false,
     }
 }

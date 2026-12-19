@@ -50,7 +50,7 @@ impl Ui {
                 }
             }
             Content::Roster { slots, grid } => {
-                self.sheet_roster(slots, grid);
+                self.sheet_roster(slots.iter().map(Option::as_ref), grid);
             }
             Content::Skills { entries, .. } | Content::Equipment(entries) => {
                 let skills = matches!(v.content, Content::Skills { .. });
@@ -173,7 +173,11 @@ impl Ui {
 }
 
 impl Ui {
-    fn sheet_roster(&mut self, slots: &[Option<Hero>], grid: &Stock) {
+    pub(super) fn sheet_roster<'a>(
+        &mut self,
+        slots: impl Iterator<Item = Option<&'a Hero>>,
+        grid: &Stock,
+    ) {
         // Keep the guest's ability sheet, resistances and full portrait.
         // The roster only occupies the area below its vitals.
         let party_h = if grid.compact { 44 } else { 80 };
@@ -221,7 +225,7 @@ impl Ui {
             1.,
         );
         let mut cursor = None;
-        for (i, slot) in slots.iter().enumerate() {
+        for (i, slot) in slots.enumerate() {
             let (y, h, cell) = if i < 4 {
                 (248, party_h - 2, Cell::Party(i))
             } else {
@@ -230,7 +234,7 @@ impl Ui {
             };
             let x = 3 + 129 * (i as i32 % 4);
             let area = [x, y, 127, h];
-            self.roster_card(grid, cell, area, slot.as_ref());
+            self.roster_card(grid, cell, area, slot);
             if crate::controls::focusable(grid, cell) {
                 self.hits.push((area, Intent::Roster(cell)));
             }
@@ -240,6 +244,9 @@ impl Ui {
         }
         // The green glow extends beyond the card. Draw it after its neighbours.
         if let Some(area) = cursor {
+            if grid.phase == 19 {
+                self.rect(area, 0x36e7ff, 108);
+            }
             self.roster_cursor(area);
         }
         if let Some(row) = grid.sort {
