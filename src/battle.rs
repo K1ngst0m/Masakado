@@ -89,6 +89,7 @@ fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<Entry>, u
 // The guest fights independently. Never include this slot in party navigation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Partner {
+    pub id: u16,
     pub name: String,
     pub hp: u16,
     pub max_hp: u16,
@@ -114,7 +115,12 @@ impl Partner {
             return None;
         }
         let name = string(m, record, 32)?;
-        (!name.is_empty()).then_some(Self { name, hp, max_hp })
+        (!name.is_empty()).then_some(Self {
+            id,
+            name,
+            hp,
+            max_hp,
+        })
     }
 }
 
@@ -177,6 +183,11 @@ fn auto_battle(m: &Memory) -> bool {
 }
 
 impl Battle {
+    pub(crate) fn command_actor(&self) -> Option<usize> {
+        (!self.auto && self.actor < 4 && matches!(self.mode, 1 | 8 | 10 | 12 | 18 | 19 | 34))
+            .then_some(self.actor)
+    }
+
     pub fn tag(&self) -> (&'static str, usize) {
         if self.auto {
             return ("auto_battle", 0);

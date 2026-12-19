@@ -16,23 +16,18 @@ impl Ui {
         }
     }
     pub(super) fn sheet_footer(&mut self, lines: &[String; 2], keys: &[Action]) {
+        self.art
+            .sprite(&mut self.canvas, "common", 0, 0, [0, 612, 520, 60], 1.);
         for (i, s) in lines.iter().enumerate() {
-            self.align(
-                [6, 615 + 29 * i as i32, 508, 29],
-                if i == 0 { PAPER } else { GOLD },
-                25.,
-                s,
-                0.,
-            );
+            self.iv_text([7, 614 + 28 * i as i32, 506, 27], 0, s, 0.);
         }
         self.actions_at(keys, 515, 676);
     }
     pub(super) fn skills(&mut self, v: &crate::camp::Skills) {
-        let (caster, _) = &v.list[v.row];
-        self.sheet_label(
-            &format!("Skill    /    {}", caster.name),
-            &format!("{} / {}", v.start + v.row + 1, v.count),
-        );
+        self.rect([0, 216, 520, 504], 0, 255);
+        self.iv_name([10, 221, 226, 22], 0xffaf00, "Skill", 0.);
+        self.silver_paper([0, 247, 520, 365]);
+        self.scroll_track([492, 255, 24, 349], v.start, v.list.len(), v.count);
         for active in [false, true] {
             for (i, (owner, entry)) in v
                 .list
@@ -44,17 +39,17 @@ impl Ui {
                 let y = 249 + 33 * i as i32 - grow;
                 let h = 32 + 2 * grow;
                 let x = 11 - 3 * grow;
-                self.rect([x, y, 67, h], if active { LIME } else { INK }, 255);
+                self.rect([x, y, 67, h], if active { 0 } else { INK }, 255);
                 self.art.eye(
                     &mut self.canvas,
                     owner.species,
                     [x + 3, y + h / 2 - 15, 60, 30],
                     1.,
                 );
-                self.move_row(entry, [x + 67, y, 520 - x - 67, h], active);
+                self.move_row(entry, [x + 67, y, 490 - x - 67, h], active);
                 if v.sort.is_none() {
                     self.hits
-                        .push(([x, y, 520 - x, h], Intent::Move(v.start + i)));
+                        .push(([x, y, 490 - x, h], Intent::Move(v.start + i)));
                 }
             }
         }

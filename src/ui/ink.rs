@@ -1,0 +1,310 @@
+//! Decode the USA title's Rodin A8 pages and battle number tiles once.
+//! The sheet and metrics come from the mounted game, including replacements.
+use super::{Box2, Ui};
+use crate::iv_art::{read, stex};
+use std::collections::HashMap;
+use tiny_skia::Pixmap;
+use zakuro_fs::Title;
+use zakuro_gpu::texture::{sample_texel, TextureFormat};
+
+fn half(b: &[u8], pos: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        b.get(pos..)?.first_chunk::<2>().copied()?,
+    ))
+}
+fn word(b: &[u8], pos: usize) -> Option<usize> {
+    Some(u32::from_le_bytes(b.get(pos..)?.first_chunk::<4>().copied()?) as usize)
+}
+
+#[derive(Default)]
+pub(super) struct Fonts {
+    ready: bool,
+    small: Face,
+    text: Face,
+    figures: Face,
+}
+impl Fonts {
+    // Keep the existing align() layout boxes, including their inset, but
+    // choose IV's UI strikes before falling back for unsupported characters.
+    pub(super) fn label(
+        &self,
+        dst: &mut Pixmap,
+        [x, y, w, h]: Box2,
+        c: u32,
+        px: f32,
+        text: &str,
+        align: f32,
+    ) -> bool {
+        let height = match px as i32 {
+            0..=24 => (px * 0.86).round() as i32,
+            25..=29 => 22,
+            30..=37 => 30,
+            _ => (px * 0.86).round() as i32,
+        }
+        .min(h);
+        let face = if height <= 22 {
+            &self.small
+        } else {
+            &self.text
+        };
+        let pad = 6.min(w / 6);
+        face.paint(
+            dst,
+            [x + pad, y + (h - height) / 2, w - 2 * pad, height],
+            c,
+            text,
+            align,
+        )
+    }
+    pub(super) fn prepare(&mut self, t: &Title) {
+        if self.ready {
+            return;
+        }
+        self.ready = true;
+        for (face, path) in [
+            (&mut self.small, "font/rodin_12_12.bcfnt"),
+            (&mut self.text, "font/rodin_14_14.bcfnt"),
+        ] {
+            *face = read(t, path)
+                .and_then(|b| Face::rodin(&b))
+                .unwrap_or_default();
+        }
+        self.figures = Face::digits(t).unwrap_or_default();
+    }
+}
+#[derive(Default)]
+struct Face {
+    h: i32,
+    glyphs: HashMap<char, Glyph>,
+}
+struct Glyph {
+    left: i32,
+    advance: i32,
+    width: i32,
+    mask: Vec<u8>,
+}
+impl Face {
+    fn rodin(d: &[u8]) -> Option<Self> {
+        if d.get(..4)? != b"CFNT" || d.get(20..24)? != b"FINF" || *d.get(35)? != 2 {
+            return None;
+        }
+        let t = d.get(word(d, 36)?..)?.get(..24)?;
+        let (cw, h) = (t[0] as usize, t[1] as usize);
+        let (page, pages) = (word(t, 4)?, half(t, 8)? as usize);
+        let (nx, ny, w, ht) = (
+            half(t, 12)? as usize,
+            half(t, 14)? as usize,
+            half(t, 16)? as usize,
+            half(t, 18)? as usize,
+        );
+        if half(t, 10)? != 8
+            || !(1..=32).contains(&cw)
+            || !(1..=32).contains(&h)
+            || nx == 0
+            || ny == 0
+            || w > 2048
+            || ht > 2048
+            || w % 8 != 0
+            || ht % 8 != 0
+            || nx * (cw + 1) > w
+            || ny * (h + 1) > ht
+            || page != w * ht
+        {
+            return None;
+        }
+        let texture = d.get(word(t, 20)?..)?.get(..page.checked_mul(pages)?)?;
+        let widths = d.get(word(d, 40)?..)?;
+        let (first, last) = (half(widths, 0)?, half(widths, 2)?);
+        let mut face = Face {
+            h: h as i32,
+            ..Self::default()
+        };
+        let mut next = word(d, 44)?;
+        // Only retain printable Latin UI glyphs. Other scripts use the host fallback.
+        let mut load = |code: u16, id: u16| -> Option<()> {
+            if id == 0xffff || !(first..=last).contains(&id) {
+                return Some(());
+            }
+            let c = match code {
+                0x20..=0x7e => code as u8 as char,
+                0x8140..=0x81fc => {
+                    let buf = code.to_be_bytes();
+                    let (v, bad) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(&buf);
+                    if bad {
+                        return Some(());
+                    }
+                    v.chars().next()?
+                }
+                _ => return Some(()),
+            };
+            let meta = widths.get(8 + (id - first) as usize * 3..)?.get(..3)?;
+            let (left, g, advance) = (meta[0] as i8, meta[1] as usize, meta[2]);
+            if g > cw || advance == 0 || advance > 64 {
+                return Some(());
+            }
+            let n = id as usize;
+            let src = texture.get(n / (nx * ny) * page..)?.get(..page)?;
+            let (x, y) = (1 + (cw + 1) * (n % nx), 1 + (h + 1) * (n / nx % ny));
+            let mut mask = Vec::with_capacity(g * h);
+            for v in y..y + h {
+                for u in x..x + g {
+                    mask.push(
+                        sample_texel(src, TextureFormat::A8, w as u32, u as u32, v as u32)[3],
+                    );
+                }
+            }
+            face.glyphs.entry(c).or_insert(Glyph {
+                left: i32::from(left),
+                advance: i32::from(advance),
+                width: g as i32,
+                mask,
+            });
+            Some(())
+        };
+        for _ in 0..128 {
+            if next == 0 {
+                break;
+            }
+            let map = d.get(next..)?;
+            next = word(map, 8)?;
+            let (a, b, kind) = (half(map, 0)?, half(map, 2)?, half(map, 4)?);
+            match kind {
+                0 | 1 => {
+                    for code in a..=b.min(0x81fc) {
+                        if code > 126 && code < 0x8140 {
+                            continue;
+                        }
+                        let k = code - a;
+                        let id = if kind == 0 {
+                            half(map, 12)?.checked_add(k)?
+                        } else {
+                            half(map, 12 + 2 * k as usize)?
+                        };
+                        load(code, id)?;
+                    }
+                }
+                2 => {
+                    for i in 0..usize::from(half(map, 12)?) {
+                        load(half(map, 14 + 4 * i)?, half(map, 16 + 4 * i)?)?;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        face.glyphs.contains_key(&'A').then_some(face)
+    }
+
+    fn digits(t: &Title) -> Option<Self> {
+        let meta = read(t, "tex/NUMBERFONT.ttd")?;
+        if meta.get(..4)? != b"201\0" {
+            return None;
+        }
+        let src = stex(&read(t, "tex/stex/NUMBERFONT/number001.stex")?)?;
+        let mut face = Face {
+            h: 12,
+            ..Self::default()
+        };
+        let first = word(&meta, 28)?;
+        for (index, c) in "0123456789+-,×?/%:".chars().enumerate() {
+            let p = meta.get(first + 20 * index..)?;
+            let (x, y, w, h) = (
+                half(p, 0)? as usize,
+                half(p, 2)? as usize,
+                half(p, 4)? as usize,
+                half(p, 6)? as usize,
+            );
+            if !(1..=7).contains(&w)
+                || h != 12
+                || x + w > src.width() as usize
+                || y + h > src.height() as usize
+            {
+                return None;
+            }
+            let mut mask = Vec::with_capacity(w * h);
+            for row in y..y + h {
+                let a = 4 * (row * src.width() as usize + x);
+                mask.extend(src.data()[a..a + 4 * w].chunks_exact(4).map(|p| p[3]));
+            }
+            face.glyphs.insert(
+                c,
+                Glyph {
+                    left: 0,
+                    advance: w as i32,
+                    width: w as i32,
+                    mask,
+                },
+            );
+        }
+        Some(face)
+    }
+    fn span(&self, s: &str) -> Option<i32> {
+        s.chars()
+            .try_fold(0i32, |n, c| n.checked_add(self.glyphs.get(&c)?.advance))
+    }
+    fn paint(&self, dst: &mut Pixmap, [x, y, w, h]: Box2, color: u32, s: &str, align: f32) -> bool {
+        let Some(width) = self.span(s) else {
+            return false;
+        };
+        if w <= 0 || h <= 0 || width == 0 || self.h == 0 {
+            return true;
+        }
+        let scale = (h as f32 / self.h as f32).min(w as f32 / width as f32);
+        let stride = dst.width() as i32;
+        let bottom = (y + h).min(dst.height() as i32);
+        let pixels = dst.data_mut();
+        let [_, r, g, b] = color.to_be_bytes();
+        let mut cursor = x as f32 + (w as f32 - width as f32 * scale) * align.clamp(0., 1.);
+        let top = y as f32 + (h as f32 - self.h as f32 * scale) * 0.5;
+        for c in s.chars() {
+            let gl = &self.glyphs[&c];
+            let l = cursor + gl.left as f32 * scale;
+            cursor += gl.advance as f32 * scale;
+            if gl.width == 0 {
+                continue;
+            }
+            let x0 = (l.round() as i32).max(0).max(x);
+            let x1 = ((l + gl.width as f32 * scale).round() as i32)
+                .min(stride)
+                .min(x + w);
+            let y0 = (top.round() as i32).max(0).max(y);
+            let y1 = ((top + self.h as f32 * scale).round() as i32).min(bottom);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            for dy in y0..y1 {
+                let v = (((dy as f32 + 0.5 - top) / scale) as i32).clamp(0, self.h - 1);
+                let row = &gl.mask[(v * gl.width) as usize..];
+                let off = ((dy * stride + x0) * 4) as usize;
+                for (dx, p) in (x0..x1).zip(pixels[off..].chunks_exact_mut(4)) {
+                    let u = (((dx as f32 + 0.5 - l) / scale) as i32).clamp(0, gl.width - 1);
+                    let a = u16::from(row[u as usize]);
+                    if a == 0 {
+                        continue;
+                    }
+                    for (d, s) in p.iter_mut().zip([r, g, b, 255]) {
+                        *d = ((u16::from(s) * a + u16::from(*d) * (255 - a) + 127) / 255) as u8;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+impl Ui {
+    pub(super) fn iv_name(&mut self, b: Box2, c: u32, s: &str, align: f32) {
+        if !self.iv_font.small.paint(&mut self.canvas, b, c, s, align) {
+            self.fallback(b, c, b[3] as f32, s, align)
+        }
+    }
+    pub(super) fn iv_number(&mut self, b: Box2, c: u32, s: &str, align: f32) {
+        if !self.iv_font.figures.paint(&mut self.canvas, b, c, s, align) {
+            self.iv_name(b, c, s, align)
+        }
+    }
+    pub(super) fn iv_text(&mut self, b: Box2, c: u32, s: &str, align: f32) {
+        if !self.iv_font.text.paint(&mut self.canvas, b, c, s, align) {
+            self.fallback(b, c, b[3] as f32, s, align)
+        }
+    }
+}

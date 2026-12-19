@@ -139,6 +139,7 @@ impl Controls {
                     entries,
                     selected,
                     sort: None,
+                    ..
                 } = &v.content
                 else {
                     return;

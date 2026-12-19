@@ -172,21 +172,50 @@ impl Ui {
             Content::History {
                 entries,
                 selected,
+                first,
                 sort,
             } => {
-                self.sheet_label("Fusion History", &v.name);
-                if entries.is_empty() {
-                    self.text([0, 358, 520, 64], PAPER, 28., "No fusion history");
+                self.rect([0, 216, 520, 504], 0, 255);
+                self.art
+                    .sprite(&mut self.canvas, "status", 1, 184, [164, 222, 192, 18], 1.);
+                if sort.is_none() {
+                    self.tab_arrows(&v.keys);
                 }
-                let first = selected / 36 * 36;
-                for (i, &(id, times)) in entries.iter().enumerate().skip(first).take(36) {
-                    let x = 2 + (i % 4) as i32 * 129;
+                self.art
+                    .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 248, 520, 363], 1.);
+                self.scroll_track(
+                    [493, 254, 24, 350],
+                    first / 4,
+                    9,
+                    entries.len().div_ceil(4).max(1),
+                );
+                if entries.is_empty() {
+                    self.rect([59, 402, 402, 41], 0xffffff, 255);
+                    self.rect([61, 404, 398, 37], 0, 255);
+                    self.iv_name(
+                        [65, 411, 390, 22],
+                        0xffffff,
+                        "It has not been fused before.",
+                        0.5,
+                    );
+                }
+                for (i, &(id, times)) in entries.iter().enumerate().skip(*first).take(36) {
+                    let x = 3 + (i % 4) as i32 * 122;
                     let y = 250 + ((i - first) / 4) as i32 * 40;
-                    let b = [x, y, 127, 38];
-                    self.plate(b, i == *selected);
+                    let b = [x, y, 120, 38];
+                    let on = i == *selected;
+                    self.rect(b, if on { 0 } else { 0xdddddd }, 226);
                     self.art
-                        .eye(&mut self.canvas, id, [x + 5, y + 3, 64, 32], 1.);
-                    self.text([x + 69, y, 57, 38], PAPER, 22., &format!("×{times}"));
+                        .eye(&mut self.canvas, id, [x + 3, y + 3, 64, 32], 1.);
+                    self.iv_number(
+                        [x + 69, y + 8, 48, 22],
+                        if on { 0xffffff } else { 0 },
+                        &format!("×{times}"),
+                        1.,
+                    );
+                    if on {
+                        self.rect([x, y + 35, 120, 3], 0xc3080a, 255);
+                    }
                     if sort.is_none() {
                         self.hits.push((b, Intent::History(i)));
                     }
@@ -195,34 +224,19 @@ impl Ui {
                     self.sheet_sort(&["Race", "Summons", "Level", "Alphabetic"], *row);
                 }
             }
-            Content::Profile { lines, total } => {
-                self.sheet_label(
-                    "Profile",
-                    &format!("{} / {}", (v.row + 8).min(*total), total),
-                );
-                self.rect([0, 247, 520, 365], PAPER, 255);
-                for (i, line) in lines.iter().enumerate() {
-                    self.align([9, 249 + 45 * i as i32, 493, 45], INK, 27., line, 0.);
-                }
-                if *total > 8 {
-                    self.rect([508, 249, 7, 360], 0xaca7a9, 255);
-                    self.rect(
-                        [
-                            508,
-                            249 + (360 * v.row / total) as i32,
-                            7,
-                            (360 * 8 / total) as i32,
-                        ],
-                        INK,
-                        255,
-                    );
-                    for (y, pad) in [(247, Pad::UP), (429, Pad::DOWN)] {
-                        self.hits.push(([0, y, 520, 182], Intent::Key(pad)));
-                    }
-                }
+            Content::Profile {
+                lines,
+                total,
+                alignment,
+            } => {
+                self.profile_sheet(lines, *total, v.row, alignment, &v.keys);
             }
         }
-        self.sheet_footer(&v.help, &v.keys);
+        if matches!(v.content, Content::Profile { .. }) {
+            self.actions_at(&v.keys, 515, 676);
+        } else {
+            self.sheet_footer(&v.help, &v.keys);
+        }
         if v.tag == "status_transition" {
             self.hits.clear();
         }

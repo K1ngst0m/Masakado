@@ -1,0 +1,192 @@
+//! IV's battle card is assembled in lower-screen pixels. Keep the mask,
+//! diagonal gauge cutouts, face crop and level inset on the same grid.
+use super::*;
+use crate::{battle::Battle, pages::Hero};
+
+const W: i32 = 110;
+const H: i32 = 183;
+const BASE: i32 = 563;
+const STEP: i32 = W + 3;
+
+fn bounds(slot: usize, lift: i32) -> Box2 {
+    [38 + STEP * slot as i32, BASE - H - lift, W, H]
+}
+
+fn meter(value: u16, max: u16) -> i32 {
+    64 * i32::from(value.min(max)) / i32::from(max.max(1))
+}
+impl Ui {
+    fn card_art(&mut self, h: &Hero, order: Option<u16>, target: bool, subdued: bool) {
+        let p = &mut self.card_pixels;
+        p.fill(tiny_skia::Color::BLACK);
+        let art = &self.art;
+        art.sprite(p, "partypanel", 2, 0, [0, 0, 77, 39], 1.);
+        art.sprite(p, "partypanel", 2, 0, [0, 39, 77, 89], 1.);
+        art.sprite(p, "battlelow", 0, 1, [0, 0, 77, 39], 0.91);
+        art.sprite(p, "battlelow", 0, 6, [2, 14, 12, 7], 1.);
+        art.sprite(p, "battlelow", 0, 7, [2, 27, 12, 7], 1.);
+        for (n, (value, max)) in [(h.hp, h.max_hp), (h.mp, h.max_mp)].into_iter().enumerate() {
+            let y = n as i32 * 13;
+            art.sprite(p, "battlelow", 0, 8, [5, 22 + y, 69, 2], 1.);
+            let width = meter(value, max);
+            if width > 0 {
+                art.sprite(
+                    p,
+                    "battlelow",
+                    0,
+                    if n == 0 { 10 } else { 14 },
+                    [5, 22 + y, width, 2],
+                    1.,
+                );
+            }
+        }
+        // stbustup entry 1 sits at (-4,32) in slot zero. The panel itself
+        // begins at (3,2). Keep the hair crossing the lower edge of the MP bar.
+        art.portrait(p, h.species, [-7, 30, 91, 145], 1.);
+        art.sprite(p, "battlelow", 0, 5, [0, 116, 37, 11], 1.);
+        let light = if target {
+            self.glow
+        } else if h.smirk {
+            [48, 39, 0]
+        } else {
+            [0; 3]
+        };
+        if h.hp == 0 || subdued || light != [0; 3] {
+            for px in p.data_mut().chunks_exact_mut(4) {
+                if h.hp == 0 {
+                    let gray =
+                        ((u16::from(px[0]) + 2 * u16::from(px[1]) + u16::from(px[2])) / 7) as u8;
+                    px[..3].fill(gray);
+                } else if subdued {
+                    let gray = (u16::from(px[0]) + 2 * u16::from(px[1]) + u16::from(px[2])) / 4;
+                    for c in &mut px[..3] {
+                        *c = ((*c as u16 * 2 + gray + 110) / 5) as u8;
+                    }
+                }
+                for (c, v) in px[..3].iter_mut().zip(light) {
+                    *c = c.saturating_add(v);
+                }
+            }
+        }
+        if let Some(n) = order.filter(|_| h.hp != 0) {
+            art.sprite(
+                p,
+                "battlelow",
+                0,
+                if n == 0 { 17 } else { 18 },
+                [2, 40, 22, 12],
+                1.,
+            );
+            art.sprite(p, "battlelow", 0, 19 + n, [8, 41, 10, 10], 1.);
+        }
+        if h.hp == 0 || h.smirk {
+            art.sprite(
+                p,
+                "icon",
+                0,
+                if h.hp == 0 { 5 } else { 8 },
+                [3, 54, 16, 16],
+                1.,
+            );
+        }
+    }
+
+    pub(super) fn battle_cards(&mut self, b: &Battle) {
+        let focus = b.command_actor();
+        let mut frame = None;
+        for (i, h) in &b.members {
+            let i = *i;
+            let actor = focus == Some(i);
+            let target = b.target == Some(i);
+            let lift = (self.actor_motion.lift(i) * 8.).round() as i32;
+            let area @ [x, y, w, height] = bounds(i, lift);
+            if actor {
+                frame = Some(area);
+            }
+            let subdued = focus.is_some() && !actor && b.target.is_none();
+            let ink = if subdued { 0xd8d8d8 } else { 0xffffff };
+            self.card_art(h, b.order[i], target, subdued);
+            self.rect([x - 2, y - 2, w + 4, height + 4], 0xc6c5c6, 225);
+            crate::iv_art::blit(&mut self.canvas, &self.card_pixels, area, 1.);
+            self.iv_name([x + 3, y + 1, w - 6, 17], ink, &h.name, 0.5);
+            for (row, v) in [h.hp, h.mp].into_iter().enumerate() {
+                self.iv_number(
+                    [x + 65, y + 16 + row as i32 * 19, 42, 17],
+                    if row == 0 && u32::from(v) * 5 <= u32::from(h.max_hp) {
+                        0xff3931
+                    } else {
+                        ink
+                    },
+                    &v.to_string(),
+                    1.,
+                );
+            }
+            self.iv_number(
+                [x + 19, y + 166, 26, 14],
+                0xffffff,
+                &h.level.to_string(),
+                1.,
+            );
+            if b.target.is_some() {
+                self.hits.push((area, Intent::Ally(i)));
+            }
+            let anchor = x + (w - 128) / 2;
+            if let Some(pose) = self.feedback.visible.smirks[i] {
+                let mut rect = pose.bounds(anchor);
+                rect[1] += y + 24;
+                self.art
+                    .sprite(&mut self.canvas, "battlelow", 3, 2, rect, pose.alpha);
+            }
+            let damage = self.feedback.visible.damage[i];
+            if damage.amount != 0
+                && !damage.draw(
+                    &self.art,
+                    &mut self.canvas,
+                    &mut self.number,
+                    anchor,
+                    y + 96,
+                )
+            {
+                self.text(
+                    [x, y + 100, w, 46],
+                    if damage.amount < 0 { 0xff8866 } else { LIME },
+                    41.,
+                    &format!("{:+}", damage.amount),
+                );
+            }
+        }
+        // Draw after the neighbouring cards so their edges never clip the glow.
+        if let Some([x, y, w, h]) = frame {
+            for (index, r) in [
+                (75, [x - 9, y - 9, w + 18, 23]),
+                (74, [x - 9, y + h - 14, w + 18, 23]),
+                (76, [x - 9, y + 14, 10, h - 28]),
+                (77, [x + w - 1, y + 14, 10, h - 28]),
+            ] {
+                self.art
+                    .sprite(&mut self.canvas, "battlelow", 0, index, r, 1.);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn vitals_stay_inside_native_cutout() {
+        assert_eq!(
+            [meter(103, 103), meter(51, 102), meter(0, 0), meter(100, 1)],
+            [64, 32, 0, 64]
+        );
+    }
+    #[test]
+    fn handoff_and_selection_keep_distinct_slots() {
+        for i in 0..3 {
+            let [x, y, w, h] = bounds(i, 0);
+            assert!(x + w < bounds(i + 1, 8)[0]);
+            assert!(y + h < 570);
+            assert!(y > 340);
+        }
+    }
+}

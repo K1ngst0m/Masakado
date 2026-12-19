@@ -422,6 +422,7 @@ fn models(t: &Title) -> Option<HashMap<u16, u16>> {
 pub struct Atlas {
     eyes: Vec<Option<Pixmap>>,
     sprites: HashMap<&'static str, HashMap<(u16, u16), Pixmap>>,
+    captions: HashMap<(&'static str, bool), [u16; 2]>,
     commands: HashMap<(&'static str, bool), [Pixmap; 2]>,
     bust: Vec<u8>,
     models: HashMap<u16, u16>,
@@ -439,6 +440,7 @@ impl Atlas {
             ("battlelow", &[0, 1, 3]),
             ("partypanel", &[0, 1, 2]),
             ("commonbg", &[0]),
+            ("status", &[1]),
             ("common", &[0]),
             ("messagewindow", &[0, 2]),
             ("buttonhelp", &[0]),
@@ -458,10 +460,18 @@ impl Atlas {
                     continue;
                 };
                 for (index, r) in meta.entries.chunks_exact(20).enumerate() {
+                    if bank == "status"
+                        && !matches!(index, 32 | 80 | 154..=161 | 184 | 234 | 235 | 238 | 239)
+                    {
+                        continue;
+                    }
                     if bank == "quest" && !matches!(index, 5 | 6 | 42 | 43) {
                         continue;
                     }
                     if let Some(mut pic) = tile(&img, r) {
+                        if bank == "status" && matches!(index, 32 | 80 | 154 | 184) {
+                            pic = tint(pic, [255, 174, 0]);
+                        }
                         if bank == "quest" {
                             pic = tint(
                                 pic,
@@ -491,12 +501,30 @@ impl Atlas {
                 }
             }
         }
-        if let Some(img) = a
-            .sprites
-            .get_mut("battlelow")
-            .and_then(|s| s.get_mut(&(3, 2)))
-        {
-            *img = tint(img.clone(), [185, 255, 58]);
+        // Native textures contain grayscale masks. Apply IV's vertex colors
+        // once, before caching the command glyphs and their two button faces.
+        for (bank, index, color) in [
+            ("battlelow", 6, [255, 235, 57]),
+            ("battlelow", 7, [107, 186, 41]),
+            ("battlelow", 221, [74, 74, 74]),
+            ("battlelow", 222, [125, 224, 12]),
+            ("commandmenu", 34, [74, 74, 74]),
+            ("commandmenu", 35, [125, 224, 12]),
+        ] {
+            if let Some(image) = a.sprites.get_mut(bank).and_then(|b| b.get_mut(&(0, index))) {
+                if index == 34 || index == 221 {
+                    for (y, row) in image.data_mut().chunks_exact_mut(34 * 4).enumerate() {
+                        let tone = 28 + 55 * y as u16 / 33;
+                        for p in row.chunks_exact_mut(4) {
+                            for c in &mut p[..3] {
+                                *c = (*c as u16 * tone / 255) as u8;
+                            }
+                        }
+                    }
+                } else {
+                    *image = tint(image.clone(), color);
+                }
+            }
         }
         for (label, id) in [
             ("Skill", 36),
@@ -567,6 +595,41 @@ impl Atlas {
         a
     }
     fn icon(&mut self, label: &'static str, battle: bool, bank: &str, id: u16) {
+        // Battle and Camp have separate banks of outlined USA captions.
+        // A handful of localized command labels share an icon, not a name.
+        let pair = match (battle, label) {
+            (true, _) => [id - 16, id - 8],
+            (false, "Fusion") => [210, 211],
+            (false, "View") => [214, 215],
+            (false, "Main") => [145, 188],
+            (false, "Quest") => [144, 187],
+            (false, "Challenge") => [148, 191],
+            (false, "Register") => return self.command_icon(label, battle, bank, id),
+            _ => [id + 86, id + 129],
+        };
+        self.captions.insert((label, battle), pair);
+        self.command_icon(label, battle, bank, id);
+    }
+    pub fn caption(
+        &self,
+        dst: &mut Pixmap,
+        label: &str,
+        battle: bool,
+        rect: Box2,
+        active: bool,
+    ) -> bool {
+        self.captions.get(&(label, battle)).is_some_and(|pair| {
+            self.sprite(
+                dst,
+                if battle { "battlelow" } else { "commandmenu" },
+                0,
+                pair[active as usize],
+                rect,
+                1.,
+            )
+        })
+    }
+    fn command_icon(&mut self, label: &'static str, battle: bool, bank: &str, id: u16) {
         if let Some(img) = self.sprites.get(bank).and_then(|b| b.get(&(0, id))) {
             self.commands.insert(
                 (label, battle),

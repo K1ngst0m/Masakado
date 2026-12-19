@@ -1,12 +1,15 @@
 mod apps;
 mod book;
 mod camp;
+mod cards;
 mod change;
 mod combat;
 mod destinations;
 mod fill;
 mod hints;
+mod ink;
 mod mido;
+mod paper;
 mod scene;
 pub(crate) use scene::{sheet, Region};
 mod shop;
@@ -32,6 +35,7 @@ pub struct Ui {
     previews: std::collections::HashMap<u16, Option<Pixmap>>,
     font: FontArc,
     art: crate::iv_art::Atlas,
+    iv_font: ink::Fonts,
     motion: crate::motion::Motion,
     actor_motion: crate::motion::Motion,
     list_motion: crate::motion::Motion,
@@ -40,6 +44,7 @@ pub struct Ui {
     effects_tail: u8,
     glow: [u8; 3],
     feedback: crate::battle::FeedbackQueue,
+    card_pixels: Pixmap,
     number: Pixmap,
     animation: [bool; 2],
     eye: Pixmap,
@@ -68,12 +73,14 @@ impl Ui {
             effects_tail: 0,
             glow: [0; 3],
             feedback: Default::default(),
+            card_pixels: Pixmap::new(77, 128).unwrap(),
             number: Pixmap::new(96, 44).unwrap(),
             animation: [false; 2],
             eye: Pixmap::new(32, 16).unwrap(),
             terrain: Default::default(),
             panel: camp::Panel::new(&art, aspect),
             art,
+            iv_font: ink::Fonts::default(),
             canvas: Pixmap::new(1280, 720).unwrap(),
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
             hints: Default::default(),
@@ -110,7 +117,12 @@ impl Ui {
     fn text(&mut self, b: Box2, c: u32, px: f32, s: &str) {
         self.align(b, c, px, s, 0.5)
     }
-    fn align(&mut self, [x, y, w, h]: Box2, c: u32, px: f32, s: &str, align: f32) {
+    fn align(&mut self, b: Box2, c: u32, px: f32, s: &str, align: f32) {
+        if !self.iv_font.label(&mut self.canvas, b, c, px, s, align) {
+            self.fallback(b, c, px, s, align)
+        }
+    }
+    fn fallback(&mut self, [x, y, w, h]: Box2, c: u32, px: f32, s: &str, align: f32) {
         let font = self.font.as_scaled(px);
         let width = s
             .chars()
@@ -119,7 +131,7 @@ impl Ui {
         if width <= 0. {
             return;
         }
-        let ratio = ((w - 12) as f32 / width).min(1.);
+        let ratio = ((w - 12).max(1) as f32 / width).min(1.);
         let font = self.font.as_scaled(px * ratio);
         let mut cursor = (x as f32 + 6. + ((w - 12) as f32 - width * ratio) * align).round();
         let baseline = y as f32 + (h as f32 + font.ascent() + font.descent()) * 0.5;
@@ -171,6 +183,7 @@ impl Ui {
     ) {
         // The effect columns on the top screen finish fading eleven display
         // ticks after Back. Keep both cards and clickable rows off that image.
+        self.iv_font.prepare(title);
         let before = self.effects_tail;
         self.effects_tail = match view {
             View::Battle(b) if b.mode == 2 && !b.auto => 12,
@@ -185,7 +198,7 @@ impl Ui {
             View::Shop(v) if v.fitting => self.shop_speech_tail.saturating_sub(1),
             _ => 0,
         };
-        if matches!(view,View::Battle(b) if b.enemies.is_some()) {
+        if matches!(view,View::Battle(b) if b.enemies.is_some() || b.target.is_some()) {
             self.target_since.get_or_insert(frame);
         } else {
             self.target_since = None;
@@ -239,9 +252,7 @@ impl Ui {
         self.animation[0] |= self.motion.advance(context, row, frame);
         self.animation[1] |= self.list_motion.advance(list, entry, frame);
         let actor = match view {
-            View::Battle(b) if !b.auto && matches!(b.mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) => {
-                b.actor
-            }
+            View::Battle(b) => b.command_actor().unwrap_or(usize::MAX),
             _ => usize::MAX,
         };
         self.animation[0] |= self.actor_motion.advance(1, actor, frame);
@@ -364,48 +375,36 @@ impl Ui {
         for (i, label) in labels.iter().enumerate() {
             let active = i == selected;
             let x = left + step * i as i32;
-            let side = 66 + (16. * self.motion.lift(i)).round() as i32;
-            let top = y + 82 - side;
-            let box2 = [x + (step - side) / 2, top, side, side];
+            let lift = self.motion.lift(i);
+            let side = 74 + (20. * lift).round() as i32;
+            let floor = y + 112;
+            let top = floor - side;
+            let cx = x + step / 2;
+            let box2 = [cx - side / 2, top, side, side];
             let (bank, n) = if battle {
                 ("battlelow", 221)
             } else {
                 ("commandmenu", 34)
             };
-            self.plate(box2, active);
-            self.art.sprite(
-                &mut self.canvas,
-                bank,
-                0,
-                n + active as u16,
-                box2,
-                if active { 0.64 } else { 0.24 },
-            );
-            if active {
-                self.rect([box2[0] + 4, top + 4, side - 8, side - 8], 0x99ef29, 255);
-                self.art.sprite(
-                    &mut self.canvas,
-                    "partypanel",
-                    0,
-                    16,
-                    [box2[0] - 5, top - 4, side + 10, side + 9],
-                    0.96,
-                );
-            }
+            self.art
+                .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, 1.);
+            let size = 50 + (6. * lift).round() as i32;
             self.art.command(
                 &mut self.canvas,
                 label,
                 battle,
-                [box2[0] + 10, top + 10, side - 20, side - 20],
+                [cx - size / 2, top + 4, size, size],
                 active,
             );
-            self.rect([x + 1, y + 80, step - 2, 32], INK, 218);
-            self.text(
-                [x + 1, y + 80, step - 2, 32],
-                if active { LIME } else { PAPER },
-                27.,
-                label,
-            );
+            let width = 78 + (12. * lift).round() as i32;
+            let height = 26 + (4. * lift).round() as i32;
+            let bounds = [cx - width / 2, floor - height - 2, width, height];
+            if !self
+                .art
+                .caption(&mut self.canvas, label, battle, bounds, active)
+            {
+                self.iv_name(bounds, if active { 0 } else { 0xffffff }, label, 0.5);
+            }
             if enabled {
                 self.hits.push((
                     [x, y - 4, step, 116],
@@ -446,12 +445,14 @@ impl Ui {
     }
     fn move_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool) {
         let [x, y, w, h] = area;
-        self.rect(area, if on { 0x020304 } else { 0xe7e6e8 }, 250);
         if on {
-            self.rect([x, y, 4, h], LIME, 255);
+            self.rect(area, 0x000000, 255);
+            self.rect([x, y + h - 3, w, 3], 0xc3080a, 255);
         } else {
             self.art
-                .sprite(&mut self.canvas, "partypanel", 2, 0, area, 0.16);
+                .sprite(&mut self.canvas, "common", 0, 0, area, 0.89);
+            self.art
+                .sprite(&mut self.canvas, "partypanel", 2, 0, area, 0.12);
         }
         let mid = y + h / 2;
         if let Some(icon) = entry.icon {
@@ -464,28 +465,37 @@ impl Ui {
                 1.,
             );
         }
-        let fg = if on { LIME } else { INK };
-        self.align(
-            [x + 46, y, w - 157, h],
-            fg,
-            if on { 34. } else { 30. },
+        let right = x + w - 7;
+        let cost = entry.detail.strip_suffix(" MP");
+        let label_width = w - if cost.is_some() {
+            121
+        } else if entry.detail.is_empty() {
+            50
+        } else {
+            108
+        };
+        let label_h = if on { 30 } else { 26 };
+        self.iv_text(
+            [x + 44, mid - label_h / 2, label_width, label_h],
+            if on { 0xffffff } else { 0 },
             &entry.name,
             0.,
         );
-        if !entry.detail.is_empty() {
-            self.rect([x + w - 104, mid - 16, 95, 32], 0x010408, 238);
-            if let Some(cost) = entry.detail.strip_suffix(" MP") {
-                self.align([x + w - 104, mid - 17, 54, 34], PAPER, 29., cost, 1.);
-                self.text([x + w - 52, mid - 16, 44, 32], LIME, 23., "MP");
-            } else {
-                self.align(
-                    [x + w - 104, mid - 17, 93, 34],
-                    PAPER,
-                    28.,
-                    &entry.detail,
-                    1.,
-                )
-            }
+        if let Some(cost) = cost {
+            self.rect([right - 67, mid - 14, 67, 28], 0, 255);
+            self.iv_number([right - 64, mid - 12, 39, 24], 0xffffff, cost, 1.);
+            self.iv_name([right - 23, mid - 4, 22, 15], 0xc6ff69, "MP", 0.);
+        } else if let Some(n) = entry.detail.strip_prefix('×') {
+            let fg = if on { 0xffffff } else { 0 };
+            self.iv_name([right - 48, mid - 9, 14, 18], fg, "×", 0.);
+            self.iv_number([right - 35, mid - 12, 35, 24], fg, n, 1.);
+        } else if !entry.detail.is_empty() {
+            self.iv_name(
+                [right - 64, mid - 11, 64, 22],
+                if on { 0xffffff } else { 0 },
+                &entry.detail,
+                1.,
+            );
         }
     }
     fn chart(&mut self, c: &crate::chart::Chart, a: &[Action]) {
@@ -688,7 +698,9 @@ impl Ui {
         self.glow = self.target_since.map_or([0; 3], |t| {
             crate::targets::Targets::glow(frame.saturating_sub(t))
         });
-        let pop_changed = self.feedback.latch() | std::mem::take(&mut self.hints_changed);
+        let pop_changed = self.feedback.latch()
+            | std::mem::take(&mut self.hints_changed)
+            | (old_glow != self.glow && matches!(view, View::Battle(b) if b.target.is_some()));
         if !pop_changed && moving && self.previous == *view && self.gamepad == pad {
             match view {
                 View::Battle(b)

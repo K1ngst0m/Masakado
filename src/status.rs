@@ -31,11 +31,13 @@ pub enum Content {
     },
     Equipment(Vec<Entry>),
     History {
+        first: usize,
         entries: Vec<(u16, u16)>,
         selected: usize,
         sort: Option<usize>,
     },
     Profile {
+        alignment: &'static str,
         lines: Vec<String>,
         total: usize,
     },
@@ -261,9 +263,10 @@ impl Status {
                 if count > 1280 {
                     return None;
                 }
+                let scroll = m.plain_read32(h + 0x2260)?;
                 let selected = history_cursor(
                     m.plain_read32(h + 0x225c)?,
-                    m.plain_read32(h + 0x2260)?,
+                    scroll,
                     m.plain_read32(h + 0x2284)?,
                     count,
                 )?;
@@ -302,6 +305,7 @@ impl Status {
                     tag,
                     sort.unwrap_or(selected),
                     Content::History {
+                        first: if count > 0 { scroll as usize * 4 } else { 0 },
                         entries,
                         selected,
                         sort,
@@ -311,7 +315,25 @@ impl Status {
             5 if species != 0xffff => {
                 let row = m.plain_read32(h + 0x22cc)? as usize;
                 let (lines, total) = profile(m, species, row)?;
-                ("status_profile", row, Content::Profile { lines, total })
+                let (base, count) = crate::pages::table(m, 0, 0, 148)?;
+                if u32::from(species) >= count {
+                    return None;
+                }
+                let alignment = match byte(m, base + 148 * u32::from(species) + 5)? {
+                    1 => "NEUTRAL",
+                    4 => "LAW",
+                    5 => "CHAOS",
+                    _ => "",
+                };
+                (
+                    "status_profile",
+                    row,
+                    Content::Profile {
+                        lines,
+                        total,
+                        alignment,
+                    },
+                )
             }
             _ => return None,
         };
