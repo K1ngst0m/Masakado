@@ -361,15 +361,6 @@ impl View {
                     m.plain_read32(c + 0x18),
                     m.plain_read32(c + 0x24),
                 ) {
-                    (Self::Mido(page), Some(2 | 3), _)
-                        if page.tag == "mido"
-                            && ptr(m, 0x43dd68).and_then(|f| m.plain_read32(f + 0x400))
-                                == Some(2) =>
-                    {
-                        page.phase = 31;
-                        page.keys.clear();
-                        return;
-                    }
                     (Self::Mido(page), Some(7), Some(6)) if page.tag == "fusion_recommended" => {
                         page.phase = 31;
                         page.keys.clear();
@@ -472,19 +463,7 @@ impl View {
                 }
             }
             match self {
-                Self::Mido(page)
-                    if ptr(m, 0x43dd68)
-                        .and_then(|f| m.plain_read32(f + 0x400))
-                        .is_some_and(|phase| {
-                            // Method → Special passes through 0. On return
-                            // Switch and Sort outlive the results controller.
-                            matches!(phase, 31 | 32)
-                                || (phase == 0 && page.tag == "fusion_method")
-                                || (matches!(phase, 2 | 36)
-                                    && page.special
-                                    && page.tag == "fusion_result")
-                        }) =>
-                {
+                Self::Mido(page) if page.hold_sheet(m) => {
                     page.phase = 31;
                     page.keys.clear();
                     return;

@@ -511,6 +511,25 @@ impl Page {
         matches!(self.phase, 9 | 16 | 31 | 33)
     }
 
+    // The camp controller withdraws the list before publishing the
+    // replacement. Keep the old sheet read-only during just that handoff.
+    pub(crate) fn hold_sheet(&self, m: &Memory) -> bool {
+        let phase = ptr(m, 0x43dd68).and_then(|f| m.plain_read32(f + 0x400));
+        let camp = || ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18));
+        match (self.tag, phase) {
+            (_, Some(31 | 32)) => true,
+            ("fusion_confirm" | "fusion_inherit", Some(0 | 2 | 18 | 33)) => {
+                matches!(camp(), Some(2 | 32))
+            }
+            ("mido" | "fusion_method" | "compendium_method", Some(2)) => {
+                matches!(camp(), Some(2 | 3))
+            }
+            ("fusion_method", Some(0)) => true,
+            ("fusion_result", Some(2 | 36)) => self.special,
+            _ => false,
+        }
+    }
+
     // The pair cursor settles 20 ticks before the name band arrives,
     // then the left-side attributes finish sliding in another 12 ticks later.
     // Advance at guest cadence, including ticks without a host redraw.
