@@ -30,6 +30,10 @@ impl Ui {
         self.rect([0, 77, 1280, 3], 0xffa300, 255);
         self.iv_text([48, 27, 690, 40], 0xffae00, "System Settings", 0.);
         self.iv_text([850, 32, 375, 30], 0xffffff, "Game paused", 1.);
+        if let Some(editor) = &menu.editor {
+            self.bind_page(editor, &menu.prefs.bindings, pad);
+            return;
+        }
         self.silver_paper([47, TOP - 7, 706, STEP * ROWS.len() as i32 + 14]);
         let p = menu.prefs;
         let toggle = |on| if on { "On" } else { "Off" }.to_owned();
@@ -57,6 +61,7 @@ impl Ui {
                 ),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
+                Row::Controls => ("Control bindings", String::new()),
                 Row::Quit => ("Quit game", String::new()),
             };
             let y = TOP + i as i32 * STEP;
@@ -98,7 +103,8 @@ impl Ui {
         );
         self.rect([784, 227, 447, 43], 0xffa300, 255);
         self.iv_text([800, 232, 404, 32], 0, "Controls", 0.);
-        let key = |p| crate::desktop::legend(p, pad);
+        let p_bindings = menu.prefs.bindings;
+        let key = |p| p_bindings.legend(p, pad);
         let actions = [
             ("Confirm", key(Pad::A)),
             ("Back", key(Pad::B)),
@@ -134,6 +140,7 @@ impl Ui {
                 }
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
+                Row::Controls => "Change the keyboard and controller buttons used in game.",
                 Row::Quit => "Return to the desktop. Save in the game first to keep your progress.",
             }
         };
@@ -160,5 +167,84 @@ impl Ui {
                 self.iv_text([x, 402, 281, 31], if on { 0xb6ff40 } else { 0 }, label, 0.5);
             }
         }
+    }
+}
+
+impl Ui {
+    fn bind_page(
+        &mut self,
+        editor: &crate::desktop::bindings::Editor,
+        bindings: &crate::desktop::bindings::Bindings,
+        pad: Option<crate::desktop::Legends>,
+    ) {
+        use crate::desktop::bindings::{label, BUTTONS, FIRST, HEIGHT, KEYS};
+        self.rect([75, 86, 1130, 37], 0xffa300, 255);
+        for (x, title) in [(95, "Game action"), (540, "Keyboard"), (880, "Controller")] {
+            self.iv_text([x, 89, 295, 30], 0, title, 0.);
+        }
+        self.silver_paper([75, FIRST, 1130, HEIGHT * (KEYS + 1) as i32]);
+        for i in 0..=KEYS {
+            let y = FIRST + HEIGHT * i as i32;
+            let active = editor.row == i;
+            if active {
+                self.rect([75, y, 1130, HEIGHT], 0, 252);
+            } else if i % 2 == 1 {
+                self.rect([75, y, 1130, HEIGHT], 0, 22);
+            }
+            let ink = if active { 0xffffff } else { 0x111111 };
+            let title = match i {
+                KEYS => "",
+                2 => "Extra / Effects",
+                3 => "Camp / End",
+                _ => label(i),
+            };
+            self.iv_name([95, y + 2, 390, 22], ink, title, 0.);
+            for (dev, x) in [(false, 520), (true, 860)] {
+                if dev && (BUTTONS..KEYS).contains(&i) {
+                    continue;
+                }
+                let focus = active && dev == editor.pad;
+                let caption = if i == KEYS {
+                    if dev {
+                        "Done"
+                    } else {
+                        "Restore defaults"
+                    }
+                } else if focus && editor.waiting {
+                    if dev {
+                        "Press a button"
+                    } else {
+                        "Press a key"
+                    }
+                } else {
+                    bindings.caption(i, dev.then_some(pad.unwrap_or_default()))
+                };
+                if focus {
+                    self.rect([x, y + HEIGHT - 2, 335, 2], 0xcb0a02, 255);
+                    self.iv_name([x + 4, y + 2, 14, 22], 0xb6ff40, ">", 0.);
+                }
+                self.iv_name(
+                    [x + 20, y + 2, 310, 22],
+                    if focus { 0xb6ff40 } else { ink },
+                    caption,
+                    0.,
+                );
+            }
+        }
+        self.art
+            .sprite(&mut self.canvas, "common", 0, 0, [75, 621, 1130, 74], 1.);
+        let help = if editor.reserved {
+            "Reserved input. Try another or cancel with Esc or L3."
+        } else if editor.waiting {
+            "Used controls will swap. Cancel with Esc, L3 or a click."
+        } else {
+            "Choose a binding. Back returns to settings. Resume saves your changes."
+        };
+        self.iv_text(
+            [94, 641, 1094, 31],
+            if editor.reserved { 0xab1208 } else { 0 },
+            help,
+            0.,
+        );
     }
 }

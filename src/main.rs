@@ -99,6 +99,7 @@ fn run() -> Result<()> {
         s.gpu.compose_transfers();
     }
     let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console), o.aspect)?;
+    ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
     let mut controls = controls::Controls::default();
     let mut mapper = mapper::Mapper::default();

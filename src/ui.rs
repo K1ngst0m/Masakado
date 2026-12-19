@@ -69,6 +69,7 @@ pub struct Ui {
     previous: View,
     pub revision: u64,
     pub damage: Option<[[u32; 4]; 1]>,
+    bindings: crate::desktop::bindings::Bindings,
     gamepad: Option<crate::desktop::Legends>,
 }
 impl Ui {
@@ -107,6 +108,7 @@ impl Ui {
             previous: View::Hidden,
             revision: 1,
             damage: None,
+            bindings: Default::default(),
             gamepad: None,
         })
     }
@@ -188,7 +190,13 @@ impl Ui {
         }
     }
     fn key(&self, p: Pad) -> &'static str {
-        crate::desktop::legend(p, self.gamepad)
+        self.bindings.legend(p, self.gamepad)
+    }
+    pub fn bindings(&mut self, bindings: crate::desktop::bindings::Bindings) {
+        if self.bindings != bindings {
+            self.bindings = bindings;
+            self.hints_changed = true;
+        }
     }
     pub fn prepare(
         &mut self,

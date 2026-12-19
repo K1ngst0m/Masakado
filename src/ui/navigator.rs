@@ -121,10 +121,12 @@ impl Ui {
                 self.hits.push((area, Intent::Key(key)));
             }
         }
+        let pan;
         let help = if self.gamepad.is_some() {
             "Left stick / D-pad   Pan"
         } else {
-            "Drag / WASD   Pan"
+            pan = format!("Drag / {}   Pan", self.bindings.move_keys().join(" "));
+            &pan
         };
         self.iv_name([54, 680, 650, 22], 0xffffff, help, 0.);
         if c.player.is_none() {

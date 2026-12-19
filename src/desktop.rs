@@ -1,4 +1,5 @@
 use crate::{Options, Result};
+pub mod bindings;
 mod menu;
 #[path = "../engine/src/desktop/presenter.rs"]
 mod presenter;
@@ -54,6 +55,7 @@ pub struct Desktop {
     pub host_copy: u64,
     events: sdl3::EventPump,
     pad: Option<Gamepad>,
+    keyboard_active: bool,
     pads: Option<sdl3::GamepadSubsystem>,
     audio: Option<AudioStreamOwner>,
     playback: Playback,
@@ -144,6 +146,7 @@ impl Desktop {
             host_copy: 0,
             events,
             pad: None,
+            keyboard_active: false,
             pads,
             audio,
             playback,
@@ -169,7 +172,10 @@ impl Desktop {
         Ok(host)
     }
     pub fn gamepad(&self) -> Option<Legends> {
-        self.pad.as_ref().map(Legends::read)
+        self.pad
+            .as_ref()
+            .filter(|_| !self.keyboard_active)
+            .map(Legends::read)
     }
     fn connect(&mut self) {
         if self.pad.as_ref().is_some_and(Gamepad::connected) {
@@ -186,6 +192,7 @@ impl Desktop {
         let mut reconnect = false;
         self.clicked = false;
         for event in self.events.poll_iter() {
+            self.keyboard_active = keyboard_active(&event, self.keyboard_active);
             match event {
                 Event::Quit { .. }
                 | Event::KeyDown {
@@ -223,14 +230,13 @@ impl Desktop {
         let keys = self.events.keyboard_state();
         let held = |key| keys.is_scancode_pressed(key);
         let mut input = InputState::default();
-        for (k, b, pad) in BINDINGS {
-            if held(k) || self.pad.as_ref().is_some_and(|p| p.button(b)) {
-                input.buttons |= pad;
-            }
-        }
+        let (buttons, mapper, mut x, mut y) = self
+            .prefs
+            .bindings
+            .poll(held, |b| self.pad.as_ref().is_some_and(|p| p.button(b)));
+        input.buttons = buttons;
+        self.mapper = mapper;
         let axis = |a| self.pad.as_ref().map_or(0., |p| p.axis(a) as f32 / 32768.);
-        let key_axis = |a, b| held(a) as i8 as f32 - held(b) as i8 as f32;
-        let (mut x, mut y) = (key_axis(Key::D, Key::A), key_axis(Key::W, Key::S));
         if x == 0. && y == 0. {
             x = axis(Axis::LeftX);
             y = -axis(Axis::LeftY);
@@ -246,11 +252,6 @@ impl Desktop {
         self.peek = held(Key::Tab) || axis(Axis::TriggerLeft) > 0.5;
         let mouse = self.events.mouse_state();
         self.mouse_held = mouse.left();
-        self.mapper = held(Key::M)
-            || self
-                .pad
-                .as_ref()
-                .is_some_and(|p| p.button(Button::RightStick));
         let rect = viewport(self.canvas.window().size(), aspect);
         let (x, y) = ((mouse.x() - rect.x) / rect.w, (mouse.y() - rect.y) / rect.h);
         self.pointer = ((0.0..1.).contains(&x) && (0.0..1.).contains(&y)).then_some((x, y));
@@ -504,6 +505,17 @@ impl Desktop {
         Ok(())
     }
 }
+// Switching devices is presentation-only. A small stick drift or synthetic
+// cursor motion from the compositor must not change every key in the HUD.
+fn keyboard_active(event: &Event, previous: bool) -> bool {
+    match event {
+        Event::KeyDown { repeat: false, .. } | Event::MouseButtonDown { .. } => true,
+        Event::GamepadButtonDown { .. } => false,
+        Event::GamepadAxisMotion { value, .. } if value.unsigned_abs() >= 17000 => false,
+        _ => previous,
+    }
+}
+
 fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
     let height = (h as f32).min(w as f32 / aspect);
     let width = height * aspect;
@@ -517,20 +529,6 @@ fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
 
 // Dagda's positional bindings and physical button legends are independent.
 // Always look up the position used by poll(), including on a hotplug.
-const BINDINGS: [(Key, Button, Pad); 12] = [
-    (Key::Return, Button::South, Pad::A),
-    (Key::Escape, Button::East, Pad::B),
-    (Key::X, Button::North, Pad::X),
-    (Key::Y, Button::West, Pad::Y),
-    (Key::Q, Button::LeftShoulder, Pad::L),
-    (Key::E, Button::RightShoulder, Pad::R),
-    (Key::Space, Button::Start, Pad::START),
-    (Key::Backspace, Button::Back, Pad::SELECT),
-    (Key::Up, Button::DPadUp, Pad::UP),
-    (Key::Down, Button::DPadDown, Pad::DOWN),
-    (Key::Left, Button::DPadLeft, Pad::LEFT),
-    (Key::Right, Button::DPadRight, Pad::RIGHT),
-];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Legends([&'static str; 4]);
 impl Default for Legends {
@@ -561,50 +559,25 @@ impl Legends {
         l
     }
 }
-pub fn legend(pad: Pad, gamepad: Option<Legends>) -> &'static str {
-    if pad == Pad::ZL {
-        return if gamepad.is_some() { "R3" } else { "M" };
-    }
-    let Some(&(k, b, _)) = BINDINGS.iter().find(|(_, _, binding)| *binding == pad) else {
-        return "";
-    };
-    if let Some(Legends(face)) = gamepad {
-        match b {
-            Button::South => face[0],
-            Button::East => face[1],
-            Button::West => face[2],
-            Button::North => face[3],
-            Button::LeftShoulder => "LB",
-            Button::RightShoulder => "RB",
-            _ => "",
-        }
-    } else {
-        match k {
-            Key::Return => "Enter",
-            Key::Escape => "Esc",
-            Key::X => "X",
-            Key::Y => "Y",
-            Key::Q => "Q",
-            Key::E => "E",
-            _ => "",
-        }
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn physical_labels_follow_the_polled_position() {
+        let layout = bindings::Bindings::default();
         for (guest, button, keyboard, deck) in [
             (Pad::X, Button::North, "X", "Y"),
             (Pad::Y, Button::West, "Y", "X"),
             (Pad::A, Button::South, "Enter", "A"),
             (Pad::B, Button::East, "Esc", "B"),
         ] {
-            assert!(BINDINGS.iter().any(|(_, b, p)| *b == button && *p == guest));
-            assert_eq!(legend(guest, None), keyboard);
-            assert_eq!(legend(guest, Some(Legends::default())), deck);
+            assert_eq!(layout.poll(|_| false, |b| b == button).0, guest);
+            assert_eq!(layout.legend(guest, None), keyboard);
+            assert_eq!(layout.legend(guest, Some(Legends::default())), deck);
         }
-        assert_eq!(legend(Pad::X, Some(Legends(["B", "A", "Y", "X"]))), "X");
+        assert_eq!(
+            layout.legend(Pad::X, Some(Legends(["B", "A", "Y", "X"]))),
+            "X"
+        );
     }
 }

@@ -83,7 +83,12 @@ impl Desktop {
             let size = self.canvas.output_size()?;
             if dirty || shown != Some(size) {
                 if dirty {
-                    ui.pause_page(&mut pix, &menu, o, self.gamepad());
+                    let pad = if menu.editor.is_some() {
+                        self.pad.as_ref().map(Legends::read)
+                    } else {
+                        self.gamepad()
+                    };
+                    ui.pause_page(&mut pix, &menu, o, pad);
                     tex.update(None, pix.data(), 1280 * 4)?;
                     dirty = false;
                 }
@@ -92,7 +97,9 @@ impl Desktop {
                 self.canvas
                     .copy(&tex, None, viewport(size, crate::projection::WIDE))?;
                 if crate::developer_env("DUMP_MENU").is_some() {
-                    let name = if menu.confirm {
+                    let name = if let Some(e) = &menu.editor {
+                        format!("control-{}-{}-{}", e.row, e.pad, e.waiting)
+                    } else if menu.confirm {
                         "quit".into()
                     } else {
                         format!("row-{}", menu.index)
@@ -106,6 +113,26 @@ impl Desktop {
             let Some(event) = self.events.wait_event_timeout_ms(100) else {
                 continue;
             };
+            self.keyboard_active = keyboard_active(&event, self.keyboard_active);
+            // Consume the capture before interpreting host shortcuts, including
+            // F10. A held key must not bind itself on auto-repeat.
+            if let Some(e) = menu.editor.as_mut().filter(|e| e.waiting) {
+                let (key, button) = match event {
+                    Event::KeyDown { repeat: true, .. } => continue,
+                    Event::KeyDown {
+                        scancode: Some(key),
+                        repeat: false,
+                        ..
+                    } => (Some(key), None),
+                    Event::GamepadButtonDown { button, .. } => (None, Some(button)),
+                    _ => (None, None),
+                };
+                if key.is_some() || button.is_some() {
+                    e.capture(&mut menu.prefs.bindings, key, button);
+                    dirty = true;
+                    continue;
+                }
+            }
             let cmd = match event {
                 Event::Quit { .. }
                 | Event::KeyDown {
@@ -124,11 +151,13 @@ impl Desktop {
                     ..
                 } => {
                     let r = viewport(self.canvas.window().size(), crate::projection::WIDE);
-                    settings::click(
-                        ((x - r.x) * 1280. / r.w) as i32,
-                        ((y - r.y) * 720. / r.h) as i32,
-                        menu.confirm,
-                    )
+                    let x = ((x - r.x) * 1280. / r.w) as i32;
+                    let y = ((y - r.y) * 720. / r.h) as i32;
+                    if let Some(editor) = &menu.editor {
+                        editor.click(x, y)
+                    } else {
+                        settings::click(x, y, menu.confirm)
+                    }
                 }
                 Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => {
                     self.connect();
@@ -149,7 +178,13 @@ impl Desktop {
             };
             dirty = true;
             let dismiss_error = menu.error && cmd == Command::Back;
+            let was_controls = menu.editor.is_some();
             let Some(exit) = menu.apply(cmd) else {
+                if !was_controls && matches!(event, Event::GamepadButtonDown { .. }) {
+                    if let Some(editor) = &mut menu.editor {
+                        editor.pad = true;
+                    }
+                }
                 continue;
             };
             if !dismiss_error {
@@ -179,6 +214,7 @@ impl Desktop {
             s.set_interpolation(menu.prefs.interpolation);
         }
         self.prefs = menu.prefs;
+        ui.bindings(self.prefs.bindings);
         if let Some(stream) = &self.audio {
             stream.set_gain(self.prefs.gain())?;
         }

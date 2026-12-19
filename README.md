@@ -15,6 +15,8 @@ During live play, press **F6 or L3** to pause. Use the D-pad or left stick to ch
 
 Volume, mute, display mode and frame interpolation take effect on resume. Resolution and aspect ratio take effect at the next launch. Try **2x at 16:10 on Steam Deck**. The UI keeps its full resolution. Follow launcher uses fullscreen in Big Picture and a window elsewhere. F11 changes the current session only.
 
+Open **Control bindings** in the pause menu to change a gameplay key or controller button. Choose the keyboard or controller column, confirm, then press the new input. If another action uses it, the two bindings swap. Cancel capture with Esc, L3 or a click. The pause menu always uses its original controls. Resume to save changes. F1, F6, F10, F11, Tab, L3 and the triggers keep their system functions.
+
 Preferences live in `settings.toml` under the data directory. Explicit launch arguments take priority. Console mode, verification, headless runs and replays ignore this file.
 
 While the minimap is visible, click it or press M or the right stick to open Mapper. **The game keeps running.** Drag the map or pan with WASD, the arrows, the left stick or the D-pad.

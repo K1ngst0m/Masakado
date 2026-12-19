@@ -25,6 +25,7 @@ pub enum Window {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
+    pub bindings: crate::desktop::bindings::Bindings,
     pub window: Window,
     pub resolution: u32,
     pub aspect: usize,
@@ -35,6 +36,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            bindings: Default::default(),
             window: Window::Launcher,
             resolution: 3,
             aspect: 0,
@@ -57,7 +59,10 @@ fn document(data: &Path) -> Result<DocumentMut> {
 impl Settings {
     pub fn load(data: &Path) -> Result<Self> {
         let d = document(data)?;
-        let mut p = Self::default();
+        let mut p = Self {
+            bindings: crate::desktop::bindings::Bindings::load(&d),
+            ..Self::default()
+        };
         let flag = |name| d.get(name).and_then(|item| item.as_bool());
         if flag("fullscreen") == Some(true) {
             p.window = Window::Fullscreen;
@@ -87,6 +92,7 @@ impl Settings {
             return Ok(());
         }
         let mut d = document(data)?;
+        self.bindings.write(&old.bindings, &mut d)?;
         if old.window != self.window {
             d["fullscreen"] = value(self.window == Window::Fullscreen);
             d["follow_launcher"] = value(self.window == Window::Launcher);
@@ -136,9 +142,10 @@ pub enum Row {
     Interpolation,
     Volume,
     Mute,
+    Controls,
     Quit,
 }
-pub const ROWS: [Row; 8] = [
+pub const ROWS: [Row; 9] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
@@ -146,10 +153,12 @@ pub const ROWS: [Row; 8] = [
     Row::Interpolation,
     Row::Volume,
     Row::Mute,
+    Row::Controls,
     Row::Quit,
 ];
 pub struct Menu {
     pub prefs: Settings,
+    pub editor: Option<crate::desktop::bindings::Editor>,
     pub index: usize,
     pub confirm: bool,
     pub quit: bool,
@@ -175,6 +184,7 @@ impl Menu {
     pub fn new(prefs: Settings, interpolation_available: bool) -> Self {
         Self {
             prefs,
+            editor: None,
             index: 0,
             confirm: false,
             quit: false,
@@ -184,6 +194,12 @@ impl Menu {
     }
     pub fn apply(&mut self, command: Command) -> Option<Exit> {
         use Command::*;
+        if let Some(editor) = &mut self.editor {
+            if editor.apply(command, &mut self.prefs.bindings) {
+                self.editor = None;
+            }
+            return None;
+        }
         if self.confirm {
             match command {
                 Back => self.confirm = false,
@@ -226,6 +242,7 @@ impl Menu {
         let accept = matches!(command, Confirm | Click(..));
         match ROWS[self.index] {
             Row::Resume if accept => return Some(Exit::Resume),
+            Row::Controls if accept => self.editor = Some(Default::default()),
             Row::Quit if accept => {
                 self.confirm = true;
                 self.quit = false;
@@ -253,7 +270,7 @@ impl Menu {
 }
 
 pub const TOP: i32 = 117;
-pub const STEP: i32 = 58;
+pub const STEP: i32 = 52;
 pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {
     if modal {
         return match (x, y) {

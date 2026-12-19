@@ -59,7 +59,7 @@ impl Ui {
             pair = format!("{legend}/{}", self.key(second));
             legend = &pair;
         }
-        let cap = 32.max(12 * legend.len() as i32 + 10);
+        let cap = (12 * legend.chars().count() as i32 + 10).clamp(32, 118);
         let label = if label == "Fast-forward" {
             "FFWD"
         } else {
