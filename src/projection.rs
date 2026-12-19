@@ -160,3 +160,71 @@ pub fn sheet_message(
         }
     }
 }
+
+// Transform the individual profile primitives before blending. Angel's
+// left wing starts at x124, under the name and the HP/MP and affinity
+// strips. No rectangle cut out of the finished frame can move those
+// strips independently.
+pub fn profile(
+    aspect: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+    if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
+        return;
+    }
+    sheet_footer(1., regs, vs, vertices);
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
+    let dim = regs[REG_TEXTURE0_DIMENSIONS];
+
+    if z == 125. / 256. && dim == 0x01000100 {
+        // Use a single origin even when the art spans several textures.
+        for v in vertices {
+            v[0][0] = 400. + (v[0][0] - 400.) * BASE / aspect;
+        }
+        return;
+    }
+    if x >= right
+        || y < 36.
+        || bottom > 218.
+        || !(z == 35. / 256. || z == 40. / 256.)
+        || !matches!(dim, 0x00400020 | 0x00400040 | 0x01000100)
+    {
+        return;
+    }
+    let (w, h) = crate::ui::extent(aspect);
+    let w = w as f32;
+    let h = h as f32;
+    let top = (720. - h) * 0.5;
+    let start = top + h * 35. / 240.;
+    // Stat bars are solid untextured quads at the same depth as the
+    // numeric glyphs. The plate extends 22 source pixels off the left
+    // edge, so include that bleed in its destination width.
+    let (left, dy, sx, sy) = if y >= 199. {
+        (0., 192., 1.4, 1.25)
+    } else if y >= 115. {
+        (
+            268. + 22. * (252. / 202.),
+            start,
+            252. / 202.,
+            (214. - start) / 81.,
+        )
+    } else {
+        (0., start, 1.4, (190. - start) / 79.)
+    };
+    let origin = if y >= 199. {
+        200.
+    } else if y >= 115. {
+        115.
+    } else {
+        36.
+    };
+    for v in vertices {
+        let p = &mut v[0];
+        p[0] = (left + p[0] * sx + (w - 1280.) * 0.5) * 400. / w;
+        p[1] = (dy + (p[1] - origin) * sy - top) * 240. / h;
+    }
+}

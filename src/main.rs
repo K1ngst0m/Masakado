@@ -170,11 +170,10 @@ fn run() -> Result<()> {
                 game::View::Shop(v) if v.fitting && v.message() => {
                     Some((1., projection::sheet_message))
                 }
-                _ if ui::sheet_dialogue(&view) => Some((1., projection::sheet_message)),
                 _ if ui::sheet(&view)
                     || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open") =>
                 {
-                    Some((1., projection::sheet_footer))
+                    Some((o.aspect, projection::profile))
                 }
                 _ => None,
             };

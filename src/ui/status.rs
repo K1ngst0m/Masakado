@@ -54,7 +54,7 @@ impl Ui {
             }
             Content::Skills { entries, .. } | Content::Equipment(entries) => {
                 let skills = matches!(v.content, Content::Skills { .. });
-                self.sheet_label(if skills { "Skills" } else { "Equipment" }, &v.name);
+                self.sheet_label(if skills { "Skills" } else { "Equipment" });
                 let step = if matches!(v.content, Content::Skills { hero: false, .. }) {
                     36
                 } else {

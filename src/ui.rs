@@ -18,7 +18,7 @@ mod paper;
 mod pause;
 mod roster;
 mod scene;
-pub(crate) use scene::{sheet, sheet_dialogue, Region};
+pub(crate) use scene::{sheet, Region};
 mod shop;
 mod skills;
 mod status;

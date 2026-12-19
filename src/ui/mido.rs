@@ -63,12 +63,6 @@ impl Ui {
         let height = if v.tag == "fusion_notice" { 252 } else { 504 };
         self.rect([0, 216, 520, height], 0, 255);
         self.iv_name([9, 220, 214, 22], 0xffad00, title, 0.);
-        if let Some(d) = v.results.first() {
-            self.iv_name([226, 223, 30, 18], 0xffb500, "Lv.", 0.);
-            self.iv_number([254, 219, 32, 23], 0xffffff, &d.level.to_string(), 1.);
-            self.iv_name([294, 221, 92, 21], 0xffb500, &d.race, 0.);
-            self.iv_name([392, 220, 122, 22], 0xffffff, &d.name, 0.);
-        }
     }
     fn ingredient(&mut self, d: &Demon, x: i32, y: i32, on: bool) {
         self.iv_name(
@@ -105,12 +99,6 @@ impl Ui {
     }
     fn combinations(&mut self, v: &Page) {
         let notice = v.tag == "fusion_notice";
-        if v.reveal > 21 {
-            if v.reveal <= 27 {
-                self.rect([0, 70, 267, 146], INK, 255);
-            }
-            self.rect([267, 70, 253, 146], INK, 255);
-        }
         self.fusion_band("Combination", v);
         let count = if notice { 3 } else { 6 };
         let first = v.window.min(v.row).max((v.row + 1).saturating_sub(count));
@@ -475,7 +463,7 @@ impl Ui {
             return;
         }
         if v.tag == "fusion_notice" {
-            self.actions_at(&v.keys, 515, 676);
+            self.actions_at(&v.keys, 515, 469);
             self.hits.truncate(start);
             return;
         }

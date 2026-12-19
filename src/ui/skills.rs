@@ -1,10 +1,9 @@
 use super::*;
 impl Ui {
-    pub(super) fn sheet_label(&mut self, title: &str, right: &str) {
+    pub(super) fn sheet_label(&mut self, title: &str) {
         self.rect([0, 216, 520, 504], 0x09080a, 255);
         self.rect([0, 216, 520, 31], 0xffa400, 255);
         self.align([6, 215, 283, 32], INK, 25., title, 0.);
-        self.align([287, 215, 226, 32], INK, 24., right, 1.);
     }
     pub(super) fn sheet_sort(&mut self, labels: &[&str], row: usize) {
         self.rect([0, 247, 520, 367], INK, 168);
