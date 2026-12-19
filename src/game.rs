@@ -16,6 +16,7 @@ pub enum View {
     Challenges(crate::quest::Challenges),
     Camp(crate::camp::Camp),
     Inventory(crate::camp::Inventory),
+    Skills(crate::camp::Skills),
     Battle(Battle),
     Apps(pages::Apps),
     Lesson(pages::Lesson),
@@ -183,6 +184,10 @@ impl View {
                 None => ("challenges", q.start + q.row),
             },
             Self::Camp(c) => c.tag(),
+            Self::Skills(v) => match v.sort {
+                Some(i) => ("skill_sort", i),
+                None => ("camp_skills", v.start + v.row),
+            },
             Self::Inventory(c) => ("inventory", c.row),
             Self::Level(v) => ("level", v.row),
             Self::Battle(v) => v.tag(),

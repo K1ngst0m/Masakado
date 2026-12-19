@@ -178,6 +178,12 @@ impl Ui {
         self.feedback.sample(view, m, frame);
         self.terrain.prepare(title, m);
         let members = match view {
+            View::Skills(v) => {
+                for (h, _) in &v.list {
+                    self.art.prepare(title, h.species);
+                }
+                return;
+            }
             View::Battle(b) => &b.members,
             View::Camp(c) => {
                 for h in c.reserves.iter().flatten() {
@@ -829,6 +835,7 @@ impl Ui {
             View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
             View::Inventory(v) => self.inventory(v),
+            View::Skills(v) => self.skills(v),
             View::Apps(v) => {
                 let locked = v.mode == 4;
                 let active = v.mode == 3;

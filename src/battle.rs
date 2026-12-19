@@ -324,11 +324,18 @@ mod tests {
 }
 
 pub(crate) fn skill(m: &Memory, id: u32) -> Option<(String, u32)> {
-    let (base, n) = table(m, 4, 0, 104)?;
-    if id == 0 || id > 500 || id > n {
+    // Passive skills occupy a second, shorter table. Its +34 field
+    // describes the passive and is not an MP cost.
+    let (section, stride, index) = match id {
+        1..=400 => (0, 104, id - 1),
+        401..=500 => (1, 60, id - 401),
+        _ => return None,
+    };
+    let (base, n) = table(m, 4, section, stride)?;
+    if index >= n {
         return None;
     }
-    let at = base + (id - 1) * 104;
+    let at = base + index * stride;
     if half(m, at + 32)? as u32 != id {
         return None;
     }
@@ -336,7 +343,14 @@ pub(crate) fn skill(m: &Memory, id: u32) -> Option<(String, u32)> {
     if !(0x100000..0x430000).contains(&addr) {
         return None;
     }
-    Some((string(m, addr, 48)?, byte(m, at + 34)? as u32))
+    Some((
+        string(m, addr, 48)?,
+        if section == 1 {
+            0
+        } else {
+            byte(m, at + 34)? as u32
+        },
+    ))
 }
 
 pub(crate) fn skill_flags(m: &Memory, id: u32) -> Option<u8> {
@@ -347,7 +361,6 @@ pub(crate) fn skill_flags(m: &Memory, id: u32) -> Option<u8> {
     byte(m, base + (id - 1) * 104 + 40)
 }
 pub(crate) fn skill_help(m: &Memory, id: u32) -> Option<String> {
-    let flags = skill_flags(m, id)?;
     let (base, count) = table(m, 17, 1, 102)?;
     if !(1..=count).contains(&id) {
         return None;
@@ -357,6 +370,10 @@ pub(crate) fn skill_help(m: &Memory, id: u32) -> Option<String> {
         return None;
     }
     let template = string(m, at + 2, 100)?;
+    if !template.contains('<') {
+        return (template != "Dummy").then_some(template);
+    }
+    let flags = skill_flags(m, id)?;
     let element = [
         "Fire", "Ice", "Elec", "Force", "Almighty", "Light", "Dark", "Phys", "Gun", "Ailment",
         "Healing", "Support", "Other",

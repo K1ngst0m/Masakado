@@ -5,7 +5,8 @@ impl Ui {
     // The live quest sheet fills the guest top screen. Fit the entire image
     // beside the list at the same scale in the capture and both SDL paths.
     pub fn detail_rect(&self) -> Option<[f32; 4]> {
-        matches!(self.previous, View::Challenges(_)).then_some([20., 110., 720., 432.])
+        matches!(self.previous, View::Challenges(_) | View::Skills(_))
+            .then_some([20., 110., 720., 432.])
     }
     pub(super) fn travel_help(&mut self, [x, y, w, h]: Box2, lines: &[String; 2]) {
         self.plate([x, y, w, h], false);
@@ -83,10 +84,7 @@ impl Ui {
         }
         self.travel_help([32, 518, 690, 88], &v.help);
     }
-    pub(super) fn challenges(&mut self, v: &Challenges) {
-        self.canvas
-            .data_mut()
-            .copy_from_slice(self.panel.backdrop.data());
+    pub(super) fn detail_window(&mut self) {
         self.plate([16, 106, 728, 440], false);
         // Transparent window onto the live detail sheet.
         for row in self
@@ -98,6 +96,12 @@ impl Ui {
         {
             row[20 * 4..740 * 4].fill(0);
         }
+    }
+    pub(super) fn challenges(&mut self, v: &Challenges) {
+        self.canvas
+            .data_mut()
+            .copy_from_slice(self.panel.backdrop.data());
+        self.detail_window();
         self.rect([20, 56, 1238, 42], 0x090a0b, 242);
         self.rect([20, 96, 1238, 2], 0xffa800, 255);
         self.align([36, 54, 635, 42], GOLD, 33., "Challenge Quest", 0.);

@@ -77,10 +77,14 @@ impl Camp {
     pub fn read(m: &Memory) -> Option<View> {
         let c = ptr(m, 0x43da90)?;
         let mode = m.plain_read32(c + 0x18)?;
-        if !matches!(mode, 6 | 10 | 11 | 15 | 24 | 42) || ptr(m, 0x44de2c).is_some() {
+        if !matches!(mode, 6 | 10 | 11 | 14 | 15 | 21 | 24 | 41 | 42) || ptr(m, 0x44de2c).is_some()
+        {
             return None;
         }
         let root = ptr(m, 0x43da2c)?;
+        if matches!(mode, 14 | 21 | 41) {
+            return Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills);
+        }
         if byte(m, root + 0x10)? != 2 {
             return None;
         }
@@ -129,20 +133,14 @@ impl Camp {
             if row >= count || count > 200 {
                 return None;
             }
-            let entry = c + 0xe3c + 8 * row;
-            let id = m.plain_read32(entry)?;
-            let (name, cost) = crate::battle::skill(m, id)?;
-            let caster = match m.plain_read32(entry + 4)? {
-                u32::MAX => Hero::read(m)?,
-                i @ 0..24 => unit(m, s, i as u8)?,
-                _ => return None,
-            };
-            let desc = crate::battle::skill_help(m, id).unwrap_or_default();
+            let (caster, entry) =
+                field_skill(m, c, s, row.checked_add(m.plain_read32(c + 0x200)?)?)?;
+            let desc = crate::battle::skill_help(m, entry.id?).unwrap_or_default();
             help = format!(
-                "{}    {}    {} MP\n{}",
+                "{}    {}    {}\n{}",
                 caster.name,
-                name,
-                cost,
+                entry.name,
+                entry.detail,
                 desc.replace('\n', "    ")
             );
         }
@@ -321,6 +319,90 @@ impl Inventory {
         Some(Self {
             list,
             row: row as usize,
+            keys,
+            help,
+            macca: m.plain_read32(s + 0x8c)?,
+        })
+    }
+}
+
+// Keep the controller order, including repeated skills owned by different units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skills {
+    pub list: Vec<(Hero, crate::battle::Entry)>,
+    pub row: usize,
+    pub start: usize,
+    pub count: usize,
+    pub sort: Option<usize>,
+    pub keys: Vec<Action>,
+    pub help: String,
+    pub macca: u32,
+}
+
+fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<(Hero, crate::battle::Entry)> {
+    if index >= 200 {
+        return None;
+    }
+    let at = c + 0xe3c + index * 8;
+    let id = m.plain_read32(at)?;
+    let (name, cost) = crate::battle::skill(m, id)?;
+    let owner = match m.plain_read32(at + 4)? {
+        u32::MAX => Hero::read(m)?,
+        i @ 0..24 => unit(m, s, i as u8)?,
+        _ => return None,
+    };
+    Some((
+        owner,
+        crate::battle::Entry {
+            name,
+            icon: crate::battle::skill_flags(m, id).map(|f| (f & 31) as u16),
+            detail: format!("{cost} MP"),
+            id: Some(id),
+        },
+    ))
+}
+impl Skills {
+    fn read(m: &Memory, c: u32, s: u32, root: u32, mode: u32) -> Option<Self> {
+        let sort = if mode == 41 {
+            if !matches!(m.plain_read32(c + 0x24)?, 14 | 21) {
+                return None;
+            }
+            let z = ptr(m, 0x43dd24)?;
+            let i = m.plain_read32(z + 0x7a8)?;
+            if i >= 6 || m.plain_read32(z + 0x798)? != 6 {
+                return None;
+            }
+            Some(i as usize)
+        } else {
+            None
+        };
+        let count = m.plain_read32(c + 0x1f4)?;
+        let row = m.plain_read32(c + 0x1fc)?;
+        let start = m.plain_read32(c + 0x200)?;
+        if !(1..=200).contains(&count) || start >= count || row >= 11 || start + row >= count {
+            return None;
+        }
+        let list = (start..count.min(start + 11))
+            .map(|i| field_skill(m, c, s, i))
+            .collect::<Option<Vec<_>>>()?;
+        let help = if sort.is_some() {
+            format!(
+                "{}\n{}",
+                string(m, root + 0x4d0, 64)?,
+                string(m, root + 0x510, 64)?
+            )
+        } else {
+            crate::battle::skill_help(m, list[row as usize].1.id?).unwrap_or_default()
+        };
+        let View::Actions(keys) = crate::game::read_actions(m, true)? else {
+            return None;
+        };
+        Some(Self {
+            list,
+            row: row as usize,
+            start: start as usize,
+            count: count as usize,
+            sort,
             keys,
             help,
             macca: m.plain_read32(s + 0x8c)?,

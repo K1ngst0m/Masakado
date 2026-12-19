@@ -125,6 +125,11 @@ impl Controls {
                 None if to < v.rows.len() => (v.row, to),
                 _ => return,
             },
+            (View::Skills(v), Intent::Move(to)) => match v.sort {
+                Some(i) if to < 6 => (i, to),
+                None if to < v.count => (v.start + v.row, to),
+                _ => return,
+            },
             (View::Inventory(v), Intent::Move(to)) if to < v.list.len() => (v.row, to),
             (View::Camp(c), Intent::Move(to)) if to < 6 && c.stock.sort.is_some() => {
                 (c.stock.sort.unwrap(), to)
