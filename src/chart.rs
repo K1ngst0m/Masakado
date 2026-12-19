@@ -1,7 +1,7 @@
 //! Field HUD. Use the displayed atlas, rooms and visibility cells together.
 //! The destination can change several ticks before a new floor is ready.
 use crate::game::{ptr, string};
-use crate::pages::{byte, half};
+use crate::pages::{area_section, byte, half, table};
 use std::collections::BTreeSet;
 use tiny_skia::Pixmap;
 use zakuro_core::memory::Memory;
@@ -20,6 +20,7 @@ struct Tile {
 pub struct Chart {
     pub atlas: u32,
     pub title: String,
+    pub viewed: Option<String>,
     pub category: u8,
     pub player: Option<[i32; 2]>,
     pub floor: i8,
@@ -81,6 +82,52 @@ fn screen(m: &Memory, addr: u32) -> Option<i32> {
     let x = m.plain_read32(addr)? as i32;
     (x.unsigned_abs() < 65536).then_some(x)
 }
+
+// The field title follows Flynn even while browsing another floor.
+// MapNaviTable joins room categories to the same area names as the
+// save previews. Floor numbers alone skip levels and can span two areas.
+fn floor_names(
+    rooms: &BTreeSet<u8>,
+    cells: &BTreeSet<(u8, i32, i32)>,
+    rows: impl Iterator<Item = (u8, u16)>,
+    mut section: impl FnMut(u16) -> Option<String>,
+) -> Option<String> {
+    let mut names = Vec::new();
+    for (id, sub) in rows {
+        if !rooms.contains(&id)
+            || cells
+                .range((id, i32::MIN, i32::MIN)..=(id, i32::MAX, i32::MAX))
+                .next()
+                .is_none()
+        {
+            continue;
+        }
+        if let Some(label) = section(sub) {
+            let label = label.trim_start_matches("- ").trim();
+            if !label.is_empty() && !names.iter().any(|s| s == label) {
+                names.push(label.to_owned());
+            }
+        }
+    }
+    (!names.is_empty()).then(|| names.join(" / "))
+}
+
+fn viewed_area(
+    m: &Memory,
+    atlas: u32,
+    rooms: &BTreeSet<u8>,
+    cells: &BTreeSet<(u8, i32, i32)>,
+) -> Option<String> {
+    let (base, count) = table(m, 43, 0, 20)?;
+    let rows = (0..count.min(256)).filter_map(|i| {
+        let row = base + i * 20;
+        if u32::from(half(m, row)?) != atlas {
+            return None;
+        }
+        Some((u8::try_from(half(m, row + 4)?).ok()?, half(m, row + 2)?))
+    });
+    floor_names(rooms, cells, rows, |sub| area_section(m, atlas as u16, sub))
+}
 impl Chart {
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, 0x44cdf0)?;
@@ -113,11 +160,17 @@ impl Chart {
         }
         let mut tiles = Vec::new();
         let mut markers = Vec::new();
+        let mut on_floor = BTreeSet::new();
         // Draw active atlas markers above the masked rooms. Forest links
         // sit between two room grids and belong to neither of them.
         let rooms = (0..count).map(|i| (p + 0x5ad0 + i * 76, true));
         let marks = (0..marks).map(|i| (p + 0xec8 + i * 76, false));
         for (t, room) in rooms.chain(marks) {
+            // The game culls off-screen rooms during a drag. Identify
+            // the floor before culling, then require explored cells.
+            if room && player.is_none() && byte(m, t + 6)? as i8 == floor {
+                on_floor.insert(byte(m, t + 4)?);
+            }
             if half(m, t + 52)? == 0 {
                 continue;
             }
@@ -158,9 +211,13 @@ impl Chart {
         if cells.is_empty() || title.is_empty() {
             return None;
         }
+        let viewed = player.is_none().then(|| {
+            viewed_area(m, atlas, &on_floor, &cells).unwrap_or_else(|| "Another floor".into())
+        });
         Some(Self {
             atlas,
             title,
+            viewed,
             category,
             player,
             floor,
@@ -341,6 +398,31 @@ pub(crate) fn facing(heading: i32) -> usize {
 mod tests {
     use super::*;
     #[test]
+    fn browsing_names_only_explored_sections_on_the_viewed_floor() {
+        let rooms = BTreeSet::from([67, 68]);
+        let mut cells = BTreeSet::from([(68, -24, 0), (69, 24, 0)]);
+        let names = |cells: &BTreeSet<_>| {
+            floor_names(
+                &rooms,
+                cells,
+                [(67, 1), (68, 2), (68, 2), (69, 3)].into_iter(),
+                |sub| {
+                    Some(
+                        ["", "- Floor of Fame", "- 1st Stratum", "- 2nd Stratum"][usize::from(sub)]
+                            .into(),
+                    )
+                },
+            )
+        };
+        assert_eq!(names(&cells).as_deref(), Some("1st Stratum"));
+        cells.insert((67, 0, 48));
+        assert_eq!(
+            names(&cells).as_deref(),
+            Some("Floor of Fame / 1st Stratum")
+        );
+        assert_eq!(names(&BTreeSet::new()), None);
+    }
+    #[test]
     fn relocated_sheets_follow_the_displayed_map() {
         assert!(map_sheet(*b"am010\0", 10));
         assert!(map_sheet(*b"am013\0", 13));
@@ -359,6 +441,7 @@ mod tests {
         let chart = Chart {
             atlas: 13,
             title: String::new(),
+            viewed: None,
             category: 81,
             player: None,
             floor: 1,

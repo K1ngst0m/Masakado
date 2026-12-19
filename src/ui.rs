@@ -64,7 +64,7 @@ pub struct Ui {
     eye: Pixmap,
     terrain: crate::chart::Terrain,
     sign: navigator::SignFade,
-    map_panel: Option<(String, Pixmap)>,
+    map_panel: Option<(String, bool, Pixmap)>,
     hints: hints::Hints,
     hints_changed: bool,
     secondary: Vec<Action>,

@@ -244,15 +244,20 @@ fn place(m: &Memory, map: u16, sub: u16) -> Option<String> {
         .map(|i| base + i * 44)
         .find(|at| half(m, at + 32) == Some(map))?;
     let mut name = string(m, at, 32)?;
+    if let Some(section) = area_section(m, map, sub) {
+        name.push(' ');
+        name.push_str(&section);
+    }
+    Some(name)
+}
+pub(crate) fn area_section(m: &Memory, map: u16, sub: u16) -> Option<String> {
     for i in 0..175 {
         let p = 0x448e18 + i * 92;
         if m.plain_read32(p)? == map as u32 && m.plain_read32(p + 4)? == sub as u32 {
-            name.push(' ');
-            name.push_str(&string(m, p + 28, 64)?);
-            break;
+            return string(m, p + 28, 64);
         }
     }
-    Some(name)
+    None
 }
 pub(crate) fn unit(m: &Memory, s: u32, index: u8) -> Option<Hero> {
     if index >= 24 {

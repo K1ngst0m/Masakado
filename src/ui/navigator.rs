@@ -133,9 +133,15 @@ impl Ui {
         }
         const CX: i32 = Pane::MINI.center[0];
         const CY: i32 = Pane::MINI.center[1];
+        let label = c.viewed.as_ref().unwrap_or(&c.title);
+        let browsing = c.viewed.is_some();
         // Composite the static IV backdrop and name once per floor.
         // Copy the rendered texels directly on subsequent movement ticks.
-        if let Some((_, bg)) = self.map_panel.as_ref().filter(|(t, _)| t == &c.title) {
+        if let Some((_, _, bg)) = self
+            .map_panel
+            .as_ref()
+            .filter(|(t, other, _)| t == label && *other == browsing)
+        {
             for (idx, row) in bg.data().chunks_exact(300 * 4).enumerate() {
                 let start = ((CY as usize - 147 + idx) * 1280 + CX as usize - 150) * 4;
                 self.canvas.data_mut()[start..start + row.len()].copy_from_slice(row);
@@ -154,7 +160,12 @@ impl Ui {
                 let v = 51 - (d * 49 / 40) as u32;
                 self.rect([CX - 148, CY - 145 + d, 296, 1], v * 0x10101, 255);
             }
-            self.iv_text([CX - 144, CY - 139, 288, 28], 0xffffff, &c.title, 0.5);
+            self.iv_text(
+                [CX - 144, CY - 139, 288, 28],
+                if browsing { 0xffbf42 } else { 0xffffff },
+                label,
+                0.5,
+            );
             for y in [CY - 102, CY + 100] {
                 self.rect([CX - 148, y, 296, 2], 0xe8e8e8, 194);
             }
@@ -162,7 +173,7 @@ impl Ui {
                 .canvas
                 .clone_rect(tiny_skia::IntRect::from_xywh(CX - 150, CY - 147, 300, 253).unwrap())
             {
-                self.map_panel = Some((c.title.clone(), bg));
+                self.map_panel = Some((label.clone(), browsing, bg));
             }
         }
         self.plot(c, Pane::MINI);
@@ -181,7 +192,12 @@ impl Ui {
         self.rect([48, 51, 960, 618], 0xaaaaaa, 255);
         self.art
             .sprite(&mut self.canvas, "commonbg", 0, 0, [48, 54, 960, 612], 1.);
-        self.iv_text([58, 16, 940, 30], 0xffffff, &c.title, 0.5);
+        self.iv_text(
+            [58, 16, 940, 30],
+            0xffffff,
+            c.viewed.as_ref().unwrap_or(&c.title),
+            0.5,
+        );
         self.plot(c, Pane::FULL);
         self.rect([1022, 54, 208, 36], 0xffa000, 255);
         self.iv_text([1022, 58, 208, 27], 0, "Mapper", 0.5);
@@ -250,9 +266,14 @@ impl Ui {
             pan = format!("Drag / {}   Pan", self.bindings.move_keys().join(" "));
             &pan
         };
-        self.iv_name([54, 680, 650, 22], 0xffffff, help, 0.);
-        if c.player.is_none() {
-            self.iv_name([630, 680, 378, 22], 0xffab00, "Viewing another floor", 1.);
+        self.iv_name([54, 680, 426, 22], 0xffffff, help, 0.);
+        if c.viewed.is_some() {
+            self.iv_name(
+                [490, 680, 518, 22],
+                0xffbf42,
+                &format!("You are in {}", c.title),
+                1.,
+            );
         }
     }
     fn plot(&mut self, c: &crate::chart::Chart, pane: Pane) {
