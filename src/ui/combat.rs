@@ -10,6 +10,7 @@ const FOOT: i32 = 708;
 thread_local! {
     static ACTION_LABEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static INFO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PLAYER_RIBBON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LEFT_PLATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub fn observe_battle(
@@ -41,11 +42,38 @@ pub fn observe_battle(
         }
         return;
     }
+    // The animated stripe precedes two solid end caps and the central
+    // title. Both turns reuse the caps. The first half of the stripe
+    // uses U=0 for Player and U=188/256 for Enemy, even as it expands.
+    let [x, y, z, ..] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
+    if z == 195. / 256.
+        && [x, y, right, bottom] == [106., 88., 200., 152.]
+        && regs[REG_TEXTURE0_DIMENSIONS] == 0x01000100
+    {
+        let [u, v, ..] = vertices[0][2];
+        PLAYER_RIBBON.set(u == 0. && v == 0.5);
+        return;
+    }
     if vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
-    let [x, y, z, ..] = vertices[0][0];
-    let [right, bottom, ..] = vertices[3][0];
+    // Skill input goes live before PLAYER TURN fades. Centre its native
+    // lettering over the free space left of the list. Keep the ribbon at
+    // full width by moving only the inner edges of its two solid caps.
+    if z == 185. / 256.
+        && y == 104.
+        && bottom == 136.
+        && PLAYER_RIBBON.get()
+        && matches!((x, right), (-24., 92.) | (90., 310.) | (308., 424.))
+    {
+        for vertex in vertices {
+            if (0. ..400.).contains(&vertex[0][0]) {
+                vertex[0][0] -= 54.;
+            }
+        }
+        return;
+    }
     // The full-width Info band slides up while Auto starts, and can
     // return after B has restored manual controls. Only its top-screen
     // background quad, not the battle mode, follows the actual message.
@@ -84,6 +112,7 @@ pub(super) struct Clearance {
 }
 impl Clearance {
     pub(super) fn sample(&mut self, view: &View, height: i32) -> bool {
+        PLAYER_RIBBON.set(false);
         let plate = LEFT_PLATE.replace(false);
         let info = INFO.replace(false);
         let label = ACTION_LABEL.replace(false);
@@ -639,6 +668,38 @@ mod tests {
             ui.clearance.sample(&view, 800);
         }
         assert_eq!(ui.action_label_y(), 212.);
+    }
+    #[test]
+    fn turn_ribbon_leaves_the_skill_list_active_without_moving_enemy_turn() {
+        use zakuro_gpu::{registers::REG_TEXTURE0_DIMENSIONS, shader::ShaderUnit};
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        for (u, shift) in [(0., 54.), (188., 0.)] {
+            let mut stripe = [[[0.; 4]; 16]; 4];
+            stripe[0][0] = [106., 88., 195. / 256., 1.];
+            stripe[3][0] = [200., 152., 195. / 256., 1.];
+            stripe[0][2] = [u / 256., 0.5, 0., 1.];
+            observe_battle(212., &regs, &vs, &mut stripe);
+            for (left, right, l, r) in [
+                (-24., 92., -24., 92. - shift),
+                (90., 310., 90. - shift, 310. - shift),
+                (308., 424., 308. - shift, 424.),
+            ] {
+                let mut quad = [[[0.; 4]; 16]; 4];
+                for (i, v) in quad.iter_mut().enumerate() {
+                    v[0] = [
+                        if i % 2 == 0 { left } else { right },
+                        if i < 2 { 104. } else { 136. },
+                        185. / 256.,
+                        1.,
+                    ];
+                }
+                observe_battle(212., &regs, &vs, &mut quad);
+                assert_eq!(quad.map(|v| v[0][0]), [l, r, l, r]);
+            }
+        }
     }
     #[test]
     fn only_the_guest_left_plate_requests_space() {
