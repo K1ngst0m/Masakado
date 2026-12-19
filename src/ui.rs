@@ -59,6 +59,7 @@ pub struct Ui {
     glow: [u8; 3],
     feedback: crate::battle::FeedbackQueue,
     conditions: roster::Conditions,
+    award: growth::Award,
     card_pixels: Pixmap,
     number: Pixmap,
     animation: [bool; 2],
@@ -95,6 +96,7 @@ impl Ui {
             glow: [0; 3],
             feedback: Default::default(),
             conditions: Default::default(),
+            award: Default::default(),
             card_pixels: Pixmap::new(77, 128).unwrap(),
             number: Pixmap::new(96, 44).unwrap(),
             animation: [false; 2],
@@ -305,6 +307,7 @@ impl Ui {
         self.animation[0] |= self.entrance.sample(view, m, frame);
         self.feedback.sample(view, m, frame);
         self.hints_changed |= self.conditions.sample(view, m, frame);
+        self.hints_changed |= self.award.sample(view, frame);
         self.terrain.prepare(title, m);
         let members = match view {
             View::Status(v) => {
@@ -618,6 +621,7 @@ impl Ui {
             View::Battle(b) => self.battle(b),
             View::ResultNext => self.actions_at(&[Action(Pad::A, "Next")], 795, 14),
             View::Level(v) => self.level(v),
+            View::AppAward(_, keys) => self.app_award(keys),
             View::Hidden => (),
             View::Field(c, a) => self.chart(c, a),
             View::Actions(a) => self.actions(a),

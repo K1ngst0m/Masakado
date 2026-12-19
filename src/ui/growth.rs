@@ -1,5 +1,40 @@
 use super::*;
 use crate::pages::Lesson;
+
+// Match the four display ticks between IV's results update and scanout.
+// Only the counter is delayed. The action strip always belongs to this tick.
+#[derive(Default)]
+pub(super) struct Award {
+    queue: Option<[u32; 4]>,
+    visible: u32,
+}
+impl Award {
+    pub(super) fn sample(&mut self, view: &View, frame: u64) -> bool {
+        let View::AppAward(points, _) = view else {
+            self.queue = None;
+            return false;
+        };
+        let row = self.queue.get_or_insert([*points; 4]);
+        let next = std::mem::replace(&mut row[frame as usize % 4], *points);
+        std::mem::replace(&mut self.visible, next) != next
+    }
+}
+
+#[test]
+fn award_follows_the_results_counter_and_resets_after_exit() {
+    let mut award = Award::default();
+    for frame in 0..=8 {
+        award.sample(
+            &View::AppAward(if frame < 3 { 76 } else { 77 }, vec![]),
+            frame,
+        );
+        assert_eq!(award.visible, if frame < 7 { 76 } else { 77 });
+    }
+    award.sample(&View::Hidden, 9);
+    award.sample(&View::AppAward(86, vec![]), 10);
+    assert_eq!(award.visible, 86);
+}
+
 impl Ui {
     fn result_label(&mut self, index: u16, b: Box2, fallback: &str, color: u32) {
         if !self
@@ -8,6 +43,22 @@ impl Ui {
         {
             self.iv_text(b, color, fallback, 0.5);
         }
+    }
+
+    pub(super) fn app_award(&mut self, keys: &[Action]) {
+        let x = 508;
+        let h = self.viewport[1];
+        let y = (720 - h) / 2 + h * 20 / 240 - 19;
+        self.rect([x, y, 304, 39], 0xffa400, 255);
+        self.result_label(198, [x + 12, y + 4, 236, 32], "App Points", 0);
+        self.rect([x + 204, y + 2, 98, 35], 0xffffff, 255);
+        self.iv_number(
+            [x + 208, y + 7, 85, 24],
+            0,
+            &self.award.visible.to_string(),
+            1.,
+        );
+        self.actions(keys);
     }
 
     pub(super) fn level(&mut self, v: &crate::pages::Level) {

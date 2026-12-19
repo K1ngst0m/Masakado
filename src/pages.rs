@@ -195,7 +195,22 @@ fn consecutive_level_ups_use_distinct_rewards() {
 
 pub fn level(m: &Memory) -> Option<View> {
     let r = ptr(m, 0x44dc20)?;
-    if m.plain_read32(r + 0x352c)? != 10 {
+    let stage = m.plain_read32(r + 0x352c)?;
+    if stage == 18 && matches!(m.plain_read32(r + 0x3534)?, 1 | 2) {
+        // The save has the final balance even before stat allocation.
+        // The award screen animates the live 20.12 fixed-point value.
+        let points = m.plain_read32(r + 0xd550)? >> 12;
+        let keys = match crate::game::read_actions(m, false) {
+            Some(View::Actions(keys)) => keys,
+            Some(View::ResultNext) => vec![crate::game::Action(
+                zakuro_core::services::hid::PadState::A,
+                "Next",
+            )],
+            _ => vec![],
+        };
+        return Some(View::AppAward(points, keys));
+    }
+    if stage != 10 {
         return None;
     }
     let record = reward(m, r)?;

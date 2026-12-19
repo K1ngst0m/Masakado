@@ -29,6 +29,7 @@ pub enum View {
     Lesson(pages::Lesson),
     SkillChange(crate::change::SkillChange),
     Level(Level),
+    AppAward(u32, Vec<Action>),
     ResultNext,
     Choice {
         battle: bool,
@@ -412,6 +413,7 @@ impl View {
                 ),
             },
             Self::Level(v) => ("level", v.row),
+            Self::AppAward(points, _) => ("app_award", *points as usize),
             Self::Battle(v) => v.tag(),
             Self::SkillChange(v) => v.tag(),
             Self::Lesson(v) => match (v.stage, v.phase, &v.answers) {

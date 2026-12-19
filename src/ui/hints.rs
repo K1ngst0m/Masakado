@@ -37,7 +37,7 @@ impl Ui {
         }
         let elapsed = h.last.map_or(FADE, |t| frame.saturating_sub(t));
         h.alpha = (FADE.saturating_sub(elapsed) * 255 / FADE) as u8;
-        h.fast = matches!(view, View::Actions(a) if a.iter().any(|Action(k,s)| *s=="Fast-forward" && buttons.contains(*k)));
+        h.fast = matches!(view, View::Actions(a) | View::AppAward(_, a) if a.iter().any(|Action(k,s)| *s=="Fast-forward" && buttons.contains(*k)));
         self.hints_changed |=
             (h.held, h.alpha, h.fast) != (self.hints.held, self.hints.alpha, self.hints.fast);
         self.hints = h;
@@ -134,7 +134,11 @@ impl Ui {
         // Keep the live description underneath. Fade just this strip, never its hits.
         let range = 1280 * 4 * 8..1280 * 4 * 48;
         let base = (!self.hints.held).then(|| self.canvas.data()[range.clone()].to_vec());
-        let mut right = 875;
+        let mut right = if matches!(self.previous, View::AppAward(..)) {
+            1252
+        } else {
+            875
+        };
         let first = self.hits.len();
         for i in 0..self.secondary.len() {
             let Action(key, label) = self.secondary[i];
