@@ -2,6 +2,7 @@ mod camp;
 mod destinations;
 mod fill;
 mod mido;
+mod shop;
 use crate::{
     controls::Intent,
     game::{Action, View},
@@ -852,6 +853,7 @@ impl Ui {
             View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
             View::Inventory(v) => self.inventory(v),
+            View::Shop(v) => self.shop(v),
             View::Mido(v) => self.mido(v),
             View::Skills(v) => self.skills(v),
             View::Apps(v) => {

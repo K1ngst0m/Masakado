@@ -119,6 +119,10 @@ impl Controls {
             {
                 (b.target.unwrap(), to)
             }
+            (View::Shop(v), Intent::Move(to)) => {
+                let Some(pair) = v.movement(to) else { return };
+                pair
+            }
             (View::Mido(v), Intent::Camp(to)) if v.horizontal && to < v.rows.len() => (v.row, to),
             (View::Mido(v), Intent::Move(to)) if !v.horizontal && to < v.rows.len() => (v.row, to),
             (View::Town(v), Intent::Move(to)) if to < v.rows.len() => (v.row, to),

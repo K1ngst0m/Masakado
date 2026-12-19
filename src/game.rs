@@ -14,6 +14,7 @@ pub enum View {
     },
     Town(crate::town::Town),
     Challenges(crate::quest::Challenges),
+    Shop(crate::shop::Shop),
     Mido(crate::mido::Page),
     Camp(crate::camp::Camp),
     Inventory(crate::camp::Inventory),
@@ -169,6 +170,7 @@ fn name(m: &Memory) -> Option<View> {
 impl View {
     pub fn read(m: &Memory) -> Self {
         engage(m)
+            .or_else(|| crate::shop::Shop::read(m).map(Self::Shop))
             .or_else(|| choices(m))
             .or_else(|| pages::files(m))
             .or_else(|| pages::lesson(m))
@@ -192,6 +194,7 @@ impl View {
                 Some(i) => ("quest_sort", i),
                 None => ("challenges", q.start + q.row),
             },
+            Self::Shop(v) => (v.tag, v.cursor()),
             Self::Mido(v) => (v.tag, v.row),
             Self::Camp(c) => c.tag(),
             Self::Skills(v) => match v.sort {
@@ -269,6 +272,17 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [5, 0, 0x30, 0] => Action(Pad::L, "Brief"),
             [6, 0, 0x30, 0] => Action(Pad::R, "Brief"),
             [1, 0, 0x32, 0] => Action(Pad::A, "Give"),
+            [1, 0, 0x35, 0] => Action(Pad::A, "Settle"),
+            [pad @ (5 | 6), 0, code @ (0x36..=0x39 | 0x0f..=0x12), 0] => {
+                let key = if *pad == 5 { Pad::L } else { Pad::R };
+                let label = if *code >= 0x36 {
+                    ["All", "Weapon", "Armor", "Items"][usize::from(*code - 0x36)]
+                } else {
+                    ["Head", "Body", "Legs", "Acc."][usize::from(*code - 0x0f)]
+                };
+                Action(key, label)
+            }
+            [4, 0, 0x13, 0] => Action(Pad::Y, "Current"),
             [1, 0, 0x31, 0] => Action(Pad::A, "Take"),
             [1, 0, 0x33, 0] => Action(Pad::A, "Abandon"),
             [4, 0, 0x33, 0] => Action(Pad::Y, "Abandon"),
@@ -305,7 +319,7 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
     (!commands.is_empty()).then_some(View::Actions(commands))
 }
 
-fn choices(m: &Memory) -> Option<View> {
+pub(crate) fn choices(m: &Memory) -> Option<View> {
     let window = ptr(m, 0x43e190)?;
     if m.plain_read32(window + 8)? & 0xffff != 0x0b01 {
         return None;

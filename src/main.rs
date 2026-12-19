@@ -15,6 +15,7 @@ mod projection;
 mod quest;
 #[path = "../engine/src/scene.rs"]
 mod scene;
+mod shop;
 mod stock;
 mod targets;
 mod town;

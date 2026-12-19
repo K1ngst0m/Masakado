@@ -190,6 +190,12 @@ impl Camp {
 mod tests {
     use super::*;
     #[test]
+    fn weapon_hit_counts_use_both_nibbles() {
+        assert_eq!(hit_range(0x11).as_deref(), Some("1"));
+        assert_eq!(hit_range(0x31).as_deref(), Some("1~3"));
+        assert_eq!(hit_range(0x13), None);
+    }
+    #[test]
     fn mido_unlock_moves_burroughs_without_hiding_the_root() {
         let before = commands(0, 0, 7).unwrap().1;
         let after = commands(0, 0, 8).unwrap().1;
@@ -207,9 +213,20 @@ mod tests {
     }
 }
 
+fn hit_range(packed: u8) -> Option<String> {
+    let (min, max) = (packed & 15, packed >> 4);
+    if min == 0 || min > max {
+        return None;
+    }
+    Some(if min == max {
+        min.to_string()
+    } else {
+        format!("{min}~{max}")
+    })
+}
 // ItemHelpMess stores the English USA descriptions as two-byte characters.
 // Read the displayed template and replace the target and inventory limit.
-fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
+pub(crate) fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
     let file = ptr(m, 0x493830 + 15 * 16)?;
     let size = m.plain_read32(0x493834 + 15 * 16)?;
     if m.plain_read32(file + 4)? != u32::from_le_bytes(*b"MSG2")
@@ -243,7 +260,7 @@ fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
                 0xf87d if idx + 4 <= len => {
                     idx += 2;
                     match half(m, start + idx)? {
-                        0 => {
+                        0 if id <= 60 => {
                             let skill = half(m, record + 98)?;
                             if skill != 0 {
                                 let flags = crate::battle::skill_flags(m, skill as u32)?;
@@ -257,7 +274,61 @@ fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
                                 out.push_str("1 ally")
                             }
                         }
-                        1 => out.push_str(&byte(m, record + 113)?.to_string()),
+                        1 if id <= 60 => out.push_str(&byte(m, record + 113)?.to_string()),
+                        code @ 7..=11 if (61..=830).contains(&id) => {
+                            let value = byte(m, record + 97 + u32::from(code - 7))? as i8;
+                            if value == 0 {
+                                out.push_str("±0")
+                            } else {
+                                out.push_str(&format!("{value:+}"))
+                            }
+                        }
+                        12 if (61..=830).contains(&id) => {
+                            let mut effects = vec![];
+                            let names = [
+                                "Phys", "Gun", "Fire", "Ice", "Elec", "Force", "Light", "Dark",
+                            ];
+                            for (value, name) in [(0x17ce, "Resist"), (0x0832, "Weak")] {
+                                for (i, element) in names.iter().enumerate() {
+                                    if half(m, record + 116 + 2 * i as u32)? == value {
+                                        effects.push(format!("{element} {name}"))
+                                    }
+                                }
+                            }
+                            if effects.is_empty() {
+                                return None;
+                            }
+                            out.push_str(&effects.join("    "));
+                        }
+                        13 if id == 661 => out.push_str("None"),
+                        code @ 2..=6 if (61..=830).contains(&id) => {
+                            // Equipment uses a separate 168-byte item record.
+                            if u32::from(half(m, record + 80)?) != id {
+                                return None;
+                            }
+                            match code {
+                                2 => out.push_str(&half(m, record + 84)?.to_string()),
+                                3 => out.push_str(&hit_range(byte(m, record + 88)?)?),
+                                4 => out.push_str(
+                                    *[
+                                        "Fire", "Ice", "Elec", "Force", "Almighty", "Light",
+                                        "Dark", "Phys", "Gun",
+                                    ]
+                                    .get(usize::from(byte(m, record + 96)? & 31))?,
+                                ),
+                                5 => out.push_str(match byte(m, record + 89)? {
+                                    0 => "1 enemy",
+                                    6 => "Multi-enemies",
+                                    _ => return None,
+                                }),
+                                6 => out.push_str(match byte(m, record + 91)? {
+                                    0 => "None",
+                                    7 => "Sleep",
+                                    _ => return None,
+                                }),
+                                _ => return None,
+                            }
+                        }
                         _ => return None,
                     }
                 }
