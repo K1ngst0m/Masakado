@@ -11,12 +11,7 @@ pub(crate) struct Region {
 pub(crate) fn sheet(view: &View) -> bool {
     match view {
         View::Status(_) | View::Skills(_) | View::Book(_) => true,
-        View::Mido(v) => {
-            matches!(
-                v.tag,
-                "fusion_pairs" | "fusion_notice" | "fusion_inherit" | "fusion_confirm"
-            ) || v.tag == "fusion_sort" && !v.pairs.is_empty()
-        }
+        View::Mido(v) => v.sheet(),
         _ => false,
     }
 }

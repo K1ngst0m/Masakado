@@ -194,7 +194,9 @@ fn name(m: &Memory) -> Option<View> {
 }
 impl View {
     pub fn refresh(&mut self, m: &Memory) {
-        let mut next = Self::read(m);
+        let returning =
+            matches!(self, Self::Mido(v) if matches!(v.tag, "fusion_recommended" | "mido"));
+        let mut next = Self::read_after(m, returning);
         // Swap slides the whole top screen in and out. Repartitioning it
         // mid-slide would split the arena and leave disconnected stat rows.
         // Returning from a detail tab reuses phase 0, but the portrait
@@ -217,6 +219,24 @@ impl View {
         }
         if let (Self::Mido(previous), Self::Mido(incoming)) = (&*self, &mut next) {
             incoming.advance_reveal(previous);
+        }
+        // The brief to Mido still shows the proposed skills. Keep them
+        // above the dialogue until the actual fusion sequence starts.
+        if let Self::Mido(page) = self {
+            if matches!(page.tag, "fusion_confirm" | "fusion_pledge")
+                && matches!(next, Self::Actions(_) | Self::Hidden)
+                && matches!(
+                    ptr(m, 0x43dd68).and_then(|f| m.plain_read32(f + 0x400)),
+                    Some(21 | 22)
+                )
+            {
+                page.tag = "fusion_pledge";
+                page.keys = match next {
+                    Self::Actions(keys) => keys,
+                    _ => Vec::new(),
+                };
+                return;
+            }
         }
         // After the final spoken line a disabled skill strip can briefly
         // return before results. Wait for a live turn before restoring HUD.
@@ -241,6 +261,18 @@ impl View {
                     m.plain_read32(c + 0x18),
                     m.plain_read32(c + 0x24),
                 ) {
+                    (Self::Mido(page), Some(7), Some(6)) if page.tag == "fusion_recommended" => {
+                        page.phase = 31;
+                        page.keys.clear();
+                        return;
+                    }
+                    (Self::Status(page), Some(8 | 9), Some(7 | 8))
+                        if ptr(m, 0x43dd68).and_then(|f| m.plain_read32(f + 0x400)) == Some(2) =>
+                    {
+                        page.tag = "status_transition";
+                        page.keys.clear();
+                        return;
+                    }
                     // The guest removes its command strip before the next
                     // sheet opens. Retire input immediately but keep the
                     // selected command and roster over the empty grid.
@@ -354,6 +386,9 @@ impl View {
         *self = next;
     }
     pub fn read(m: &Memory) -> Self {
+        Self::read_after(m, false)
+    }
+    fn read_after(m: &Memory, returning: bool) -> Self {
         engage(m)
             .or_else(|| crate::shop::Shop::read(m).map(Self::Shop))
             .or_else(|| crate::book::Book::read(m).map(Self::Book))
@@ -364,7 +399,8 @@ impl View {
             .or_else(|| pages::files(m))
             .or_else(|| pages::level(m))
             .or_else(|| choices(m))
-            .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
+            .or_else(|| crate::status::Status::recommended_tab(m).map(Self::Status))
+            .or_else(|| crate::mido::Page::read(m, returning).map(Self::Mido))
             .or_else(|| crate::status::Status::read(m).map(Self::Status))
             .or_else(|| crate::play_log::PlayLog::read(m))
             .or_else(|| crate::camp::Camp::read(m))
@@ -488,7 +524,9 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
     }
     let b = bytes(m, root + 0x494, 60)?;
     // The Tavern owns its keys during the first four ticks of entry.
-    if b[48] != 1 || (phase == 1 && !changing && b[8..12] != [4, 0, 0x50, 0]) {
+    if b[48] != 1
+        || (phase == 1 && !changing && b[8..12] != [4, 0, 0x50, 0] && b[12..16] != [3, 0, 0x24, 0])
+    {
         return None;
     }
     let mut commands = Vec::new();
@@ -500,6 +538,10 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [4, 0, 0x40, 0] => Action(Pad::Y, "Old"),
             [4, 0, 0x41, 0] => Action(Pad::Y, "New"),
             [3, 0, 0x23, 0] => Action(Pad::X, "Reg. All"),
+            // The wide Change Skill key takes the adjacent strip slot too.
+            [9, 0, 0x44, 0] => Action(Pad::X, "Change Skill"),
+            [0, 0, 0, 0] if b[8..12] == [9, 0, 0x44, 0] => continue,
+            [3, 0, 0x24, 0] => Action(Pad::X, "Skip"),
             [8, 0, 0x2d, 0] => Action(Pad::Y, "Run Search"),
             [3, 0, 0x43, 0] => Action(Pad::X, "Equal"),
             [2, 0, 0x27, 0] => Action(Pad::B, "Reset"),

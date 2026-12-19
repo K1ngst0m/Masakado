@@ -8,6 +8,7 @@ use crate::{
 use zakuro_core::memory::Memory;
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Page {
     pub tag: &'static str,
     pub heading: String,
@@ -216,6 +217,56 @@ fn dropdown(
         .collect()
 }
 
+// The shortcut from Recommended bypasses both search cursors. C+AD is
+// the absolute recommended row, or 3 on the command rail. F+9431 stays
+// set across X, manual selection and Y returning to the preview.
+fn recommended_lesson(m: &Memory, f: u32, c: u32, phase: u32) -> Option<Fusion> {
+    let index = byte(m, c + 0xad)?;
+    if index >= 3 {
+        return None;
+    }
+    let at = f + 0x9438 + 8 * u32::from(index);
+    let raw = u64::from(m.plain_read32(at)?) | (u64::from(m.plain_read32(at + 4)?) << 32);
+    let recipe = Recipe::read(raw)?;
+    let result = recipe.result;
+    let skills = |at: u32, n: u32| {
+        (0..n)
+            .map(|i| half(m, at + 2 * i).filter(|id| (1..=500).contains(id)))
+            .collect::<Option<Vec<_>>>()
+    };
+    if phase == 19 {
+        // The automatic preview has no staged count in F. The status
+        // widget publishes all visible skills, including zero-cost passives.
+        let h = ptr(m, 0x44e190)?;
+        let n = m.plain_read32(h + 0x4f0)?;
+        let row = m.plain_read32(h + 0x4f4)?;
+        if half(m, h + 0x47e)? != result || n > 8 || row >= n {
+            return None;
+        }
+        return Some(Fusion::Lesson {
+            recipe,
+            source: vec![],
+            row: row as usize,
+            staged: skills(h + 0x482, n)?,
+            confirm: true,
+        });
+    }
+    let w = |off| m.plain_read32(f + off);
+    let n = w(0x9220)?;
+    let row = w(0x9224)?.checked_add(w(0x9228)?)?;
+    let staged = w(0x926c)?;
+    if !matches!(w(0x9204)?, 6 | 7) || n > 96 || row >= n || staged > 8 {
+        return None;
+    }
+    Some(Fusion::Lesson {
+        recipe,
+        source: skills(f + 0x9020, n)?,
+        row: row as usize,
+        staged: skills(f + 0x9010, staged)?,
+        confirm: false,
+    })
+}
+
 fn keys_for_lobby(keys: &[Action]) -> bool {
     keys.iter().any(|k| k.1 == "Back")
         && !keys
@@ -396,14 +447,20 @@ impl Page {
             }
         }
     }
-    pub fn read(m: &Memory) -> Option<Self> {
+    pub fn read(m: &Memory, returning: bool) -> Option<Self> {
         let f = ptr(m, 0x43dd68)?;
         let c = ptr(m, 0x43da90)?;
         let root = ptr(m, 0x43da2c)?;
         let s = ptr(m, 0x43e2ac)?;
         let w = |off| m.plain_read32(f + off);
         let phase = w(0x400)?;
-        let current = Fusion::read(f, |a| m.plain_read32(a))?;
+        let active = if phase == 33 { w(0x408)? } else { phase };
+        let shortcut = matches!(active, 15 | 16 | 19) && byte(m, f + 0x9431)? == 1;
+        let current = if shortcut {
+            recommended_lesson(m, f, c, active)?
+        } else {
+            Fusion::read(f, |a| m.plain_read32(a))?
+        };
         let Some(View::Actions(keys)) = read_actions(m, true) else {
             return None;
         };
@@ -483,8 +540,14 @@ impl Page {
                 // On entry the field strip (Zoom) and the tutorial confirmation
                 // can coexist with fully populated recommended recipes. The
                 // lobby only accepts input once its own Back key is present.
+                let selected = byte(m, c + 0xad)? as usize;
+                let changing_sheet =
+                    selected < list.len() && v.keys.iter().any(|key| key.1 == "Profile");
+                // On the way back the command rail is live while the
+                // Profile and Skill hints retract. Initial entry stays gated.
+                let back_on_rail = returning && selected == 3 && m.plain_read32(c + 0x6c)? == 4;
                 if m.plain_read32(c + 0x18)? != 6
-                    || byte(m, root + 0x10)? != 2
+                    || (!changing_sheet && !back_on_rail && byte(m, root + 0x10)? != 2)
                     || !keys_for_lobby(&v.keys)
                 {
                     return None;
@@ -510,6 +573,15 @@ impl Page {
                 for r in list {
                     v.results.push(demon(r.result, false)?);
                     v.pairs.push(parents(&r)?);
+                    let at = s + 0xc20e + 52 * u32::from(r.result);
+                    v.unregistered.push(byte(m, at)? & 2 == 0);
+                }
+                if n == 4 && selected < v.results.len() {
+                    v.tag = "fusion_recommended";
+                    v.horizontal = false;
+                    v.row = selected;
+                    v.rows = v.results.iter().map(|d| d.name.clone()).collect();
+                    v.help = pair_help(m);
                 }
             }
             Fusion::Conditions { row, child } => {
@@ -680,7 +752,11 @@ impl Page {
                 v.results.push(result);
                 v.candidates = source.into_iter().map(entry).collect::<Option<_>>()?;
                 v.staged = staged.into_iter().map(entry).collect::<Option<_>>()?;
-                v.row = if confirm { w(0x91c0)? as usize } else { row };
+                v.row = if confirm && !shortcut {
+                    w(0x91c0)? as usize
+                } else {
+                    row
+                };
                 let source = if confirm { &v.staged } else { &v.candidates };
                 v.rows = source.iter().map(|e| e.name.clone()).collect();
                 if let Some(e) = source.get(v.row) {

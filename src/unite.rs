@@ -6,7 +6,7 @@ pub struct Recipe {
     pub result: u16,
 }
 impl Recipe {
-    fn read(raw: u64) -> Option<Self> {
+    pub(crate) fn read(raw: u64) -> Option<Self> {
         let [a, b, result] = [0, 15, 34].map(|k| ((raw >> k) & 0x3ffu64) as u16);
         if [a, b, result].contains(&0) {
             return None;

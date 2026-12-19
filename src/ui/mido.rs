@@ -1,6 +1,20 @@
 use super::*;
 use crate::mido::{Demon, Page};
 
+impl Page {
+    pub(super) fn sheet(&self) -> bool {
+        matches!(
+            self.tag,
+            "fusion_pledge"
+                | "fusion_recommended"
+                | "fusion_pairs"
+                | "fusion_notice"
+                | "fusion_inherit"
+                | "fusion_confirm"
+        ) || (self.tag == "fusion_sort" && !self.pairs.is_empty())
+    }
+}
+
 impl Ui {
     pub(super) fn mido_header(&mut self, x: i32, y: i32, w: i32, title: &str, tail: &str) {
         self.rect([x, y, w, 36], 0x040507, 255);
@@ -293,6 +307,81 @@ impl Ui {
         }
         self.sheet_footer(&v.help, &[]);
     }
+    fn fusion_pledge(&mut self, v: &Page) {
+        self.rect([0, 216, 520, 246], 0, 255);
+        self.iv_name([9, 220, 220, 22], 0xffad00, "Skills", 0.);
+        self.silver_paper([0, 246, 520, 216]);
+        let h = (216 / v.capacity.clamp(4, 8) as i32).min(38);
+        for (i, e) in v.staged.iter().take(8).enumerate() {
+            let y = 246 + i as i32 * h;
+            self.inherit_skill(e, [0, y, 520, h - 1], false, false);
+            self.rect([0, y + h - 1, 520, 1], 0x666666, 255);
+        }
+        self.actions_at(&v.keys, 515, 465);
+    }
+    fn recommended_sheet(&mut self, v: &Page) {
+        self.fusion_band("Recommended", v);
+        self.iv_name(
+            [290, 220, 220, 22],
+            PAPER,
+            &format!("Fusion Lv. {}", v.limit),
+            1.,
+        );
+        self.silver_paper([0, 246, 520, 366]);
+        for (x, label) in [(0, "1st"), (174, "2nd"), (348, "Result")] {
+            self.rect([x, 246, 172, 28], 0xff9c00, 255);
+            self.iv_text([x, 248, 172, 24], 0, label, 0.5);
+        }
+        for (i, (pair, result)) in v.pairs.iter().zip(&v.results).take(3).enumerate() {
+            let active = i == v.row;
+            let y = 278 + 110 * i as i32;
+            let b = [0, y, 520, 107];
+            self.mido_row(b, active);
+            for (j, d) in pair.iter().chain([result]).enumerate() {
+                let x = 174 * j as i32;
+                let ink = if active { PAPER } else { INK };
+                self.art
+                    .eye(&mut self.canvas, d.id, [x + 11, y + 8, 72, 36], 1.);
+                self.iv_name(
+                    [x + 87, y + 15, 72, 21],
+                    if active { 0xffb400 } else { 0x5a3510 },
+                    &format!("Lv. {}", d.level),
+                    0.,
+                );
+                self.iv_name([x + 11, y + 49, 153, 20], ink, &d.race, 0.);
+                self.iv_name(
+                    [x + 11, y + 74, 153, 24],
+                    if active && j == 2 { LIME } else { ink },
+                    &d.name,
+                    0.,
+                );
+                if j == 2 && v.unregistered.get(i) == Some(&true) {
+                    self.art.sprite(
+                        &mut self.canvas,
+                        "quest",
+                        0,
+                        151,
+                        [x + 94, y + 1, 54, 16],
+                        1.,
+                    );
+                    self.art.sprite(
+                        &mut self.canvas,
+                        "quest",
+                        0,
+                        150,
+                        [x + 95, y + 2, 45, 14],
+                        1.,
+                    );
+                }
+                if j != 2 {
+                    self.rect([x + 172, y + 5, 2, 97], 0x777777, 145);
+                }
+            }
+            self.hits.push((b, Intent::Move(i)));
+        }
+        self.sheet_footer(&v.help, &[]);
+    }
+
     fn recommended(&mut self, v: &Page) {
         self.mido_header(
             20,
@@ -315,6 +404,9 @@ impl Ui {
             self.text([89, y, 27, 54], INK, 24., "+");
             self.text([177, y, 29, 54], INK, 24., "=");
             self.component(215, y, d, false, false);
+            if v.tag == "mido" {
+                self.hits.push(([20, y, 430, 54], Intent::Preview(i)));
+            }
         }
         let n = v.rows.len() as i32;
         for (i, label) in v.rows.iter().enumerate() {
@@ -449,11 +541,9 @@ impl Ui {
     }
     pub(super) fn mido(&mut self, v: &Page) {
         let start = self.hits.len();
-        let sheet = matches!(
-            v.tag,
-            "fusion_pairs" | "fusion_notice" | "fusion_inherit" | "fusion_confirm"
-        ) || v.tag == "fusion_sort" && !v.pairs.is_empty();
         match v.tag {
+            "fusion_pledge" => return self.fusion_pledge(v),
+            "fusion_recommended" => self.recommended_sheet(v),
             "fusion_pairs" | "fusion_notice" | "fusion_open" => self.combinations(v),
             "fusion_inherit" | "fusion_confirm" => self.inheritance(v),
             "mido" | "fusion_method" | "compendium_method" => self.recommended(v),
@@ -468,7 +558,7 @@ impl Ui {
             self.hits.truncate(start);
             return;
         }
-        if sheet {
+        if v.sheet() {
             self.actions_at(&v.keys, 515, 676);
         } else {
             self.actions_at(&v.keys, 1258, 438);

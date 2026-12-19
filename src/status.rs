@@ -143,6 +143,31 @@ impl Status {
         })
     }
 
+    // Recommended recipes publish their detail tab without leaving
+    // phase 2. The final confirmation can do the same during phase 19.
+    // In that phase the skill tab is still the editable fusion page.
+    pub fn recommended_tab(m: &Memory) -> Option<Self> {
+        let f = ptr(m, 0x43dd68)?;
+        let c = ptr(m, 0x43da90)?;
+        let h = ptr(m, 0x44e190)?;
+        if !matches!(
+            (
+                m.plain_read32(c + 0x18)?,
+                m.plain_read32(f + 0x400)?,
+                byte(m, h + 0x3fc)?
+            ),
+            (8, 2, 1 | 4 | 5) | (32, 19, 4 | 5)
+        ) {
+            return None;
+        }
+        let name = crate::mido::Demon::read(m, half(m, h + 0x47e)?)?.name;
+        let keys = match read_actions(m, true) {
+            Some(View::Actions(keys)) => keys,
+            _ => vec![],
+        };
+        Self::detail(m, ptr(m, 0x43e2ac)?, h, name, keys)
+    }
+
     pub fn read(m: &Memory) -> Option<Self> {
         let Some(c) = ptr(m, 0x43da90) else {
             return Self::swap(m);

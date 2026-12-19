@@ -23,6 +23,7 @@ pub enum Intent {
     Ally(usize),
     Enemy(usize),
     Move(usize),
+    Preview(usize),
     Stat(usize, Pad),
     Engage,
     Key(Pad),
@@ -72,7 +73,10 @@ impl Controls {
             self.pulse -= 1;
         }
         let page = (
-            view.tag().0,
+            match view {
+                View::Mido(v) if v.tag == "fusion_recommended" => "mido",
+                _ => view.tag().0,
+            },
             match view {
                 View::Battle(b) => b.actor,
                 View::Camp(c) => c.stock.phase as usize,
@@ -251,6 +255,17 @@ impl Controls {
                 let Some(pair) = v.movement(to) else { return };
                 pair
             }
+            // Open a recommendation from the rail for inspection. Only
+            // a subsequent click on the sheet can accept the recipe.
+            (View::Mido(v), Intent::Preview(to))
+                if matches!(v.tag, "mido" | "fusion_recommended") && to < v.results.len() =>
+            {
+                let from = if v.horizontal { v.results.len() } else { v.row };
+                if from == to {
+                    return;
+                }
+                (from, to)
+            }
             (View::Mido(v), Intent::Camp(to))
                 if v.horizontal && (v.start..v.start + v.rows.len()).contains(&to) =>
             {
@@ -405,6 +420,54 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recommended_shortcut_stops_on_the_requested_preview() {
+        let mut c = Controls::default();
+        let demon = crate::mido::Demon {
+            id: 292,
+            name: "Nozuchi".into(),
+            race: "Snake".into(),
+            level: 18,
+        };
+        let mut v = crate::mido::Page {
+            tag: "mido",
+            phase: 2,
+            horizontal: true,
+            rows: ["Fusion", "Book", "Status", "Talk"]
+                .map(String::from)
+                .to_vec(),
+            pairs: vec![[demon.clone(), demon.clone()]; 3],
+            results: vec![demon; 3],
+            ..Default::default()
+        };
+        let mut ui = crate::ui::Ui::new(None, 1.6).unwrap();
+        let lobby = View::Mido(v.clone());
+        ui.update(&lobby, 1, None);
+        let click = ui.hit((220. / 1280., 125. / 720.), false);
+        assert_eq!(click, Some(Intent::Preview(1)));
+        let mut input = InputState::default();
+        c.apply(&lobby, &mut input, click);
+        assert_eq!(input.buttons, Pad::UP);
+        v.tag = "fusion_recommended";
+        v.horizontal = false;
+        v.rows.truncate(3);
+        for row in [2, 1] {
+            v.row = row;
+            for _ in 0..9 {
+                input = InputState::default();
+                c.apply(&View::Mido(v.clone()), &mut input, None);
+                assert!(!input.buttons.contains(Pad::A));
+            }
+            assert_eq!(input.buttons, if row == 2 { Pad::UP } else { Pad::empty() });
+        }
+        let sheet = View::Mido(v);
+        ui.update(&sheet, 25, None);
+        let click = ui.hit((220. / 1280., 444. / 720.), false);
+        assert_eq!(click, Some(Intent::Move(1)));
+        c.apply(&sheet, &mut input, click);
+        assert_eq!(input.buttons, Pad::A);
+    }
+
     #[test]
     fn pointer_confirm_releases_when_the_choice_opens() {
         let mut c = Controls::default();
