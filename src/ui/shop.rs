@@ -68,10 +68,21 @@ impl Ui {
         self.align([1065, y, 108, 34], INK, 25., value, 1.);
         self.align([1173, y, 77, 34], INK, 25., "Have", 1.);
     }
-    fn shop_line(&mut self, b: Box2, item: &crate::shop::Item, current: Option<u32>, active: bool) {
+    fn shop_line(
+        &mut self,
+        b: Box2,
+        item: &crate::shop::Item,
+        current: Option<u32>,
+        active: bool,
+        equipment: bool,
+    ) {
         let [x, y, w, h] = b;
         self.plate(b, active);
-        let power = item.power.map(|p| (p, current.unwrap_or(p)));
+        let power = if equipment && item.armor.is_some() {
+            item.armor.map(|v| (u32::from(v[0]), u32::from(v[0])))
+        } else {
+            item.power.map(|p| (p, current.unwrap_or(p)))
+        };
         let left = if item.new {
             self.rect([x + 8, y + (h - 24) / 2, 48, 24], 0xb40b08, 255);
             self.text([x + 7, y + (h - 24) / 2, 50, 24], 0xffef4a, 21., "NEW");
@@ -113,7 +124,16 @@ impl Ui {
             };
             self.text([right - 267, y, 78, h], color, 26., &value.to_string());
         }
-        if current.is_some() {
+        if equipment {
+            let value = if let Some([_, mp]) = item.armor {
+                mp.to_string()
+            } else if let (Some(power), Some(base)) = (item.power, current) {
+                format!("{:+}", i64::from(power) - i64::from(base))
+            } else {
+                String::new()
+            };
+            self.align([right - 190, y, 108, h], GOLD, 27., &value, 1.);
+        } else if current.is_some() {
             let value = item.price;
             self.align([right - 190, y, 108, h], GOLD, 27., &value.to_string(), 1.);
         }
@@ -130,13 +150,19 @@ impl Ui {
     pub(super) fn shop(&mut self, v: &crate::shop::Shop) {
         self.shop_header(v.title, v.money);
         let appraisal = v.tag == "shop_appraise";
+        let armor = v.equipment && v.items.first().is_some_and(|i| i.armor.is_some());
         let stat = match v.title {
+            _ if armor => "HP",
             "Head" | "Upper Body" | "Lower Body" => "HP",
             "Accessory" => "MP",
             _ if v.items.iter().any(|i| i.power.is_some()) => "Power",
             _ => "",
         };
-        let value = if appraisal {
+        let value = if armor {
+            "MP"
+        } else if v.equipment {
+            "Change"
+        } else if appraisal {
             "Result"
         } else if v.sale {
             "Value"
@@ -150,7 +176,7 @@ impl Ui {
             .unwrap_or_default();
         let mut y = 110;
         if let Some(i) = &v.equipped {
-            self.shop_line([755, y, 500, 41], i, None, false);
+            self.shop_line([755, y, 500, 41], i, None, false, v.equipment);
             self.rect([755, y, 5, 41], GOLD, 255);
             y += 45;
         }
@@ -169,8 +195,8 @@ impl Ui {
                 {
                     let raised = if active { 9 } else { 0 };
                     let b = [755 - raised, y + n as i32 * step, 500 + raised, step - 2];
-                    self.shop_line(b, i, Some(current), active);
-                    if v.tag == "shop_list" {
+                    self.shop_line(b, i, Some(current), active, v.equipment);
+                    if matches!(v.tag, "shop_list" | "equipment") {
                         self.hits.push((b, Intent::Move(n + v.start)));
                     }
                 }

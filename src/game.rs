@@ -287,12 +287,13 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [6, 0, 0x30, 0] => Action(Pad::R, "Brief"),
             [1, 0, 0x32, 0] => Action(Pad::A, "Give"),
             [1, 0, 0x35, 0] => Action(Pad::A, "Settle"),
-            [pad @ (5 | 6), 0, code @ (0x36..=0x39 | 0x0f..=0x12), 0] => {
+            [pad @ (5 | 6), 0, code @ (0x36..=0x39 | 0x0c..=0x12), 0] => {
                 let key = if *pad == 5 { Pad::L } else { Pad::R };
                 let label = if *code >= 0x36 {
                     ["All", "Weapon", "Armor", "Items"][usize::from(*code - 0x36)]
                 } else {
-                    ["Head", "Body", "Legs", "Acc."][usize::from(*code - 0x0f)]
+                    ["Sword", "Gun", "Bullet", "Head", "Body", "Legs", "Acc."]
+                        [usize::from(*code - 0x0c)]
                 };
                 Action(key, label)
             }

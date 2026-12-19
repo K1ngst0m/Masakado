@@ -21,6 +21,11 @@ impl Town {
         if !matches!(m.plain_read32(t + 0xac)?, 6 | 7) {
             return None;
         }
+        // Mikado keeps its cursor and destination table while Camp owns
+        // the screen, even across transitions with no active child.
+        if ptr(m, 0x43da90).is_some() {
+            return None;
+        }
         let area = m.plain_read32(t + 0x3c)?;
         let count = m.plain_read32(t + 0xbc)?;
         let row = m.plain_read32(t + 0xcc)?;

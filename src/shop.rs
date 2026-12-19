@@ -12,6 +12,7 @@ pub struct Item {
     pub id: u16,
     pub have: u32,
     pub power: Option<u32>,
+    pub armor: Option<[u16; 2]>,
     pub price: u32,
     pub new: bool,
     pub icon: u16,
@@ -19,7 +20,31 @@ pub struct Item {
     record: u32,
 }
 
+pub const GEAR: [&str; 7] = [
+    "Sword",
+    "Gun",
+    "Bullet",
+    "Head",
+    "Upper Body",
+    "Lower Body",
+    "Accessory",
+];
+
+// Gun and bullet are absent from the early-game command rail. Inventory
+// records, however, keep their positions even when a command is missing.
+pub fn slots(count: usize) -> Option<&'static [usize]> {
+    match count {
+        5 => Some(&[0, 3, 4, 5, 6]),
+        7 => Some(&[0, 1, 2, 3, 4, 5, 6]),
+        _ => None,
+    }
+}
 impl Item {
+    pub fn equipped(m: &Memory, s: u32, k: usize) -> Option<Self> {
+        let id = half(m, s + 0x90 + 2 * k as u32)?;
+        Item::read(m, s, id, false, false)
+    }
+
     fn read(m: &Memory, s: u32, id: u16, new: bool, sale: bool) -> Option<Self> {
         let (section, stride, first, price_at) = match id {
             1..=60 => (1, 128, 1, 120),
@@ -84,6 +109,11 @@ impl Item {
             new,
             record,
             power,
+            armor: if matches!(kind, 4..=7) {
+                Some([half(m, record + 102)?, half(m, record + 104)?])
+            } else {
+                None
+            },
             have,
         })
     }
@@ -99,6 +129,7 @@ pub struct Menu {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shop {
     pub sale: bool,
+    pub equipment: bool,
     pub title: &'static str,
     pub money: u32,
     pub items: Vec<Item>,
@@ -120,9 +151,88 @@ impl Shop {
     pub fn movement(&self, to: usize) -> Option<(usize, usize)> {
         match self.menu.as_ref() {
             Some(x) if to < x.rows.len() => Some((x.row, to)),
-            None if self.tag == "shop_list" && to < self.count => Some((self.start + self.row, to)),
+            None if matches!(self.tag, "shop_list" | "equipment") && to < self.count => {
+                Some((self.start + self.row, to))
+            }
             _ => None,
         }
+    }
+    fn item_help(&mut self, m: &Memory) -> Option<()> {
+        let entry = self.items.get(self.row)?;
+        let description = crate::camp::description(m, entry.id.into(), entry.record)
+            .unwrap_or_else(|| entry.name.clone());
+        let mut lines = description.lines();
+        self.help = std::array::from_fn(|_| lines.next().unwrap_or_default().to_owned());
+        Some(())
+    }
+    pub fn equipment(m: &Memory, c: u32, sort: bool) -> Option<Self> {
+        let s = ptr(m, 0x43e2ac)?;
+        let k =
+            *slots(m.plain_read32(c + 0x6c)? as usize)?.get(m.plain_read32(c + 0x7c)? as usize)?;
+        let grid = c + 0x2a4 + 0x64 * k as u32;
+        if !matches!(m.plain_read32(grid)?, 6 | 7) {
+            return None;
+        }
+        let count = m.plain_read32(grid + 0x1c)?;
+        let start = m.plain_read32(grid + 0x24)?;
+        let row = m.plain_read32(grid + 0x20)?;
+        let visible = m.plain_read32(grid + 0x10)?;
+        let offsets = [0, 120, 240, 290, 410, 530, 650, 770];
+        if count > offsets[k + 1] - offsets[k]
+            || !(1..=10).contains(&visible)
+            || row >= visible
+            || start > count
+            || visible > count - start
+        {
+            return None;
+        }
+        let mut items = Vec::with_capacity(visible as usize);
+        for i in start..start + visible {
+            let id = half(m, c + 0x1e7c + 2 * (offsets[k] + i))?;
+            items.push(Item::read(m, s, id, false, false)?);
+        }
+        let keys = match read_actions(m, true) {
+            Some(View::Actions(a)) => a,
+            _ => vec![],
+        };
+        let mut page = Self {
+            tag: "equipment",
+            equipment: true,
+            title: GEAR[k],
+            money: m.plain_read32(s + 0x8c)?,
+            items,
+            equipped: Item::equipped(m, s, k),
+            row: row as usize,
+            start: start as usize,
+            count: count as usize,
+            keys,
+            ..Default::default()
+        };
+        if sort {
+            let labels: &[&str] = match k {
+                0 => &["ATK", "Range", "Attacks", "Alphabetic"],
+                3 | 5 => &["HP", "STR", "DEX", "MAG", "AGI", "LUC", "Alphabetic"],
+                4 => &["HP", "Element Type", "Alphabetic"],
+                6 => &["Function", "Alphabetic"],
+                _ => return None,
+            };
+            let z = ptr(m, 0x43dd24)?;
+            let root = ptr(m, 0x43da2c)?;
+            let selected = m.plain_read32(z + 0x7a8)? as usize;
+            if m.plain_read32(z + 0x798)? as usize != labels.len() || selected >= labels.len() {
+                return None;
+            }
+            page.help = [0x4d0, 0x510].map(|o| string(m, root + o, 64).unwrap_or_default());
+            page.menu = Some(Menu {
+                caption: "Sort",
+                row: selected,
+                rows: labels.iter().map(|v| v.to_string()).collect(),
+            });
+            page.tag = "equipment_sort";
+        } else {
+            page.item_help(m)?;
+        }
+        Some(page)
     }
     pub fn read(m: &Memory) -> Option<Self> {
         let q = ptr(m, ptr(m, 0x44e050)? + 0x18)?;
@@ -303,11 +413,7 @@ impl Shop {
             }
             _ => return None,
         }
-        let entry = page.items.get(page.row)?;
-        let description = crate::camp::description(m, entry.id.into(), entry.record)
-            .unwrap_or_else(|| entry.name.clone());
-        let mut lines = description.lines();
-        page.help = std::array::from_fn(|_| lines.next().unwrap_or_default().to_owned());
+        page.item_help(m)?;
         Some(page)
     }
 }

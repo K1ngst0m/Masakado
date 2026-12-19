@@ -11,6 +11,7 @@ use zakuro_core::memory::Memory;
 pub struct Camp {
     pub members: Vec<(usize, Hero)>,
     pub stock: Stock,
+    pub loadout: Vec<Option<crate::shop::Item>>,
     pub reserves: Vec<Option<Hero>>,
     pub labels: Vec<String>,
     pub row: usize,
@@ -25,7 +26,7 @@ fn commands(
     count: u32,
 ) -> Option<(&'static str, &'static [&'static str])> {
     Some(match (section, parent, count) {
-        (0, _, 8) | (3, 6, 8) => (
+        (0 | 3 | 20, _, 8) => (
             "Camp",
             &[
                 "Skill",
@@ -38,7 +39,7 @@ fn commands(
                 "Burroughs",
             ],
         ),
-        (0, _, 7) => (
+        (0 | 20, _, 7) | (3, 1 | 2 | 4..=6, 7) => (
             "Camp",
             &[
                 "Skill",
@@ -51,8 +52,13 @@ fn commands(
             ],
         ),
         (0, _, 5) => ("Camp", &["Skill", "Item", "Equip", "Status", "Burroughs"]),
+        (3 | 5, 3, 5) => (
+            "Equip",
+            &["Sword", "Head", "Upper Body", "Lower Body", "Accessory"],
+        ),
+        (3 | 5, 3, 7) => ("Equip", &crate::shop::GEAR),
         (3, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
-        (3, 2, 2) => ("Stock", &["Summon", "Delete"]),
+        (3 | 20, 2, 2) => ("Stock", &["Summon", "Delete"]),
         (3, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
         (3, 4 | 6 | 7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
         _ => return None,
@@ -67,6 +73,7 @@ impl Camp {
         match self.parent {
             "Burroughs" => ("burroughs", self.row),
             "Item" => ("camp_item", self.row),
+            "Equip" => ("camp_equip", self.row),
             "Stock" => ("camp_stock", self.row),
             "Summon" => ("summon", selected),
             "Use item" => ("recipient", selected),
@@ -77,19 +84,33 @@ impl Camp {
     pub fn read(m: &Memory) -> Option<View> {
         let c = ptr(m, 0x43da90)?;
         let mode = m.plain_read32(c + 0x18)?;
-        if !matches!(mode, 6 | 10 | 11 | 14 | 15 | 21 | 24 | 41 | 42) || ptr(m, 0x44de2c).is_some()
+        // The byte three places after the parent is the child cursor.
+        // Reading the whole word loses the command rail on its second row.
+        let parent_id = u32::from(byte(m, c + 0x9c)?);
+        let section = m.plain_read32(c + 0x24)?;
+        if parent_id == 3 && matches!((mode, section), (4, 6) | (5 | 40, 26)) {
+            let mut gear = crate::shop::Shop::equipment(m, c, false)?;
+            gear.tag = "equipment_transition";
+            gear.keys.clear();
+            return Some(View::Shop(gear));
+        }
+        if !matches!(mode, 6 | 10 | 11 | 14 | 15 | 21 | 24 | 26 | 41 | 42)
+            || ptr(m, 0x44de2c).is_some()
         {
             return None;
         }
         let root = ptr(m, 0x43da2c)?;
+        if parent_id == 3 && (mode == 26 || mode == 41 && section == 26) {
+            return crate::shop::Shop::equipment(m, c, mode == 41).map(View::Shop);
+        }
         if matches!(mode, 14 | 21 | 41) {
             return Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills);
         }
-        if byte(m, root + 0x10)? != 2 {
+        if byte(m, root + 0x10)? != 2 && !(mode == 6 && byte(m, root + 0x10)? == 1) {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
-        if mode == 10 && m.plain_read32(c + 0x24)? == 4 && m.plain_read32(c + 0x9c)? == 1 {
+        if mode == 10 && m.plain_read32(c + 0x24)? == 4 && parent_id == 1 {
             return Inventory::read(m, c, s).map(View::Inventory);
         }
         let g = ptr(m, 0x43dcf0)?;
@@ -98,7 +119,7 @@ impl Camp {
             (6, section) | (42, section @ 6) => {
                 let (name, labels) = commands(
                     if mode == 42 { 0 } else { section },
-                    m.plain_read32(c + 0x9c)?,
+                    parent_id,
                     m.plain_read32(c + 0x6c)?,
                 )?;
                 let row = m.plain_read32(c + 0x7c)? as usize;
@@ -147,7 +168,7 @@ impl Camp {
         if help.is_empty() && mode == 6 {
             return None;
         }
-        let keys = match actions(m) {
+        let keys = match crate::game::read_actions(m, mode == 6) {
             Some(View::Actions(a)) => a,
             _ => Vec::new(),
         };
@@ -177,6 +198,14 @@ impl Camp {
             members,
             stock,
             reserves,
+            loadout: if parent == "Equip" {
+                crate::shop::slots(labels.len())?
+                    .iter()
+                    .map(|&k| crate::shop::Item::equipped(m, s, k))
+                    .collect()
+            } else {
+                vec![]
+            },
             labels,
             row,
             help,
@@ -189,6 +218,20 @@ impl Camp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn equip_slots_and_return_to_camp() {
+        assert_eq!(commands(3, 3, 5).unwrap().1[1], "Head");
+        assert_eq!(commands(5, 3, 5).unwrap().0, "Equip");
+        assert_eq!(commands(3, 3, 8).unwrap().1[3], "Equip");
+        assert_eq!(commands(20, 4, 8).unwrap().1[4], "Status");
+        assert_eq!(commands(20, 2, 2).unwrap().1[1], "Delete");
+        for n in [5, 7] {
+            let labels = commands(3, 3, n).unwrap().1;
+            for (&label, &slot) in labels.iter().zip(crate::shop::slots(n as usize).unwrap()) {
+                assert_eq!(label, crate::shop::GEAR[slot]);
+            }
+        }
+    }
     #[test]
     fn weapon_hit_counts_use_both_nibbles() {
         assert_eq!(hit_range(0x11).as_deref(), Some("1"));

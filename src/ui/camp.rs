@@ -128,27 +128,76 @@ impl Ui {
                 false,
             );
         }
-        self.band(
-            216,
-            "Stock",
-            Some((c.stock.order.iter().flatten().count(), c.stock.capacity)),
-        );
-        let rows = c.stock.capacity.div_ceil(4);
-        let step = if c.stock.compact {
-            (202 / rows.max(3)).min(68)
+        if c.parent == "Equip" {
+            self.band(216, "Equipped", None);
+            for (i, (label, entry)) in c.labels.iter().zip(&c.loadout).enumerate() {
+                let active = c.row == i;
+                let x = 42 + 604 * i32::from(i >= (c.labels.len() - 4));
+                let j = if i < c.labels.len() - 4 {
+                    i
+                } else {
+                    i - (c.labels.len() - 4)
+                };
+                let y = 258 + 50 * j as i32;
+                let b = [x, y, 592, 46];
+                self.plate(b, active);
+                self.align([x + 15, y, 148, 46], GOLD, 27., label, 0.);
+                if let Some(item) = entry {
+                    self.art.sprite(
+                        &mut self.canvas,
+                        "icon",
+                        1,
+                        item.icon,
+                        [x + 166, y + 9, 28, 28],
+                        1.,
+                    );
+                    self.align(
+                        [x + 200, y, 267, 46],
+                        if active { LIME } else { PAPER },
+                        28.,
+                        &item.name,
+                        0.,
+                    );
+                    if let Some(power) = item.power {
+                        let stat = match label.as_str() {
+                            "Accessory" => "MP",
+                            "Head" | "Upper Body" | "Lower Body" => "HP",
+                            _ => "ATK",
+                        };
+                        self.align(
+                            [x + 465, y, 112, 46],
+                            PAPER,
+                            26.,
+                            &format!("{stat}  {power}"),
+                            1.,
+                        );
+                    }
+                }
+                self.hits.push((b, Intent::Camp(i)));
+            }
         } else {
-            (202 / rows).min(101)
-        };
-        for (i, entry) in c.reserves.iter().enumerate() {
-            let in_party = c.stock.order[i].is_some_and(|id| c.stock.party.contains(&Some(id)));
-            self.camp_cell(
-                c,
-                Cell::Stock(i),
-                255 + (i / 4 * step) as i32,
-                step as i32 - 4,
-                entry.as_ref(),
-                in_party,
+            self.band(
+                216,
+                "Stock",
+                Some((c.stock.order.iter().flatten().count(), c.stock.capacity)),
             );
+            let rows = c.stock.capacity.div_ceil(4);
+            let step = if c.stock.compact {
+                (202 / rows.max(3)).min(68)
+            } else {
+                (202 / rows).min(101)
+            };
+            for (i, entry) in c.reserves.iter().enumerate() {
+                let in_party = c.stock.order[i].is_some_and(|id| c.stock.party.contains(&Some(id)));
+                self.camp_cell(
+                    c,
+                    Cell::Stock(i),
+                    255 + (i / 4 * step) as i32,
+                    step as i32 - 4,
+                    entry.as_ref(),
+                    in_party,
+                );
+            }
         }
         if !c.labels.is_empty() {
             self.commands(&c.labels, c.row, false, c.stock.sort.is_none());
