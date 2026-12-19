@@ -494,14 +494,24 @@ fn healing_target(units: &[Option<Recipient>; 4], hp: bool, effect: u8) -> Optio
     )
 }
 
-fn usable(m: &Memory, record: u32, party: &[Option<Recipient>; 4]) -> Option<bool> {
-    // Skills, revivals and other special effects have separate predicates.
+fn usable(
+    m: &Memory,
+    record: u32,
+    party: &[Option<Recipient>; 4],
+    fallen: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    // Skill stones use the underlying spell predicate.
     if half(m, record + 0x62)? != 0 {
         return None;
     }
     let hp = half(m, record + 0x64)? != 0 || byte(m, record + 0x68)? != 0;
     let mp = half(m, record + 0x66)? != 0 || byte(m, record + 0x69)? != 0;
-    let mask = cure_mask(byte(m, record + 0x6a)? & 0x7f)?;
+    let effect = byte(m, record + 0x6a)? & 0x7f;
+    // Defeated demons leave the active slots before the next command.
+    if effect == 1 {
+        return fallen();
+    }
+    let mask = cure_mask(effect)?;
     Some(
         party
             .iter()
@@ -510,6 +520,28 @@ fn usable(m: &Memory, record: u32, party: &[Option<Recipient>; 4]) -> Option<boo
     )
 }
 
+fn battle_item(m: &Memory, q: u32, index: u32, (base, n): (u32, u32)) -> Option<(u32, u32)> {
+    let id = u32::from(half(m, q + 0x440 + 2 * index)?);
+    if !(1..=n).contains(&id) {
+        return None;
+    }
+    let record = base + 128 * (id - 1);
+    (u32::from(half(m, record + 96)?) == id).then_some((id, record))
+}
+
+// Mode 21 owns a separate grid. Q+2f4 keeps the absolute item index
+// while the cursor moves through the party, stock or a detail tab.
+pub(crate) fn revival_help(m: &Memory, s: u32, q: u32) -> Option<[String; 2]> {
+    let index = m.plain_read32(q + 0x2f4)?;
+    if index >= m.plain_read32(q + 0x2bc)?.min(124) {
+        return None;
+    }
+    let (id, record) = battle_item(m, q, index, table(m, 8, 1, 128)?)?;
+    let name = string(m, record, 32)?;
+    let count = half(m, s + 0x9962 + 2 * id)?;
+    let help = crate::camp::description(m, id, record).unwrap_or_default();
+    Some([format!("{name} ×{count}"), help.replace('\n', "    ")])
+}
 fn items(m: &Memory, q: u32, battle: &mut Battle) -> Option<(Vec<Entry>, usize)> {
     let start = m.plain_read32(q + 0x2c4)?;
     let count = m.plain_read32(q + 0x2bc)?;
@@ -526,22 +558,21 @@ fn items(m: &Memory, q: u32, battle: &mut Battle) -> Option<(Vec<Entry>, usize)>
     let mut rows = Vec::new();
     let mut selected = None;
     let party = recipients(m, q);
+    let fallen = std::cell::OnceCell::new();
+    let has_fallen = || *fallen.get_or_init(|| crate::camp::Patients::has_fallen(m, s));
     let mut dimmed = 0;
     for i in start..start + visible {
-        let id = half(m, q + 0x440 + 2 * i)? as u32;
-        if id == 0 || id > n {
-            return None;
-        }
-        let record = base + (id - 1) * 128;
-        if u32::from(half(m, record + 96)?) != id {
-            return None;
-        }
+        let (id, record) = battle_item(m, q, i, (base, n))?;
         if i == start + row {
             selected = Some((id, record));
         }
         let name = string(m, record, 32)?;
         let owned = half(m, s + 0x9962 + 2 * id)?;
-        if party.as_ref().and_then(|p| usable(m, record, p)) == Some(false) {
+        if party
+            .as_ref()
+            .and_then(|p| usable(m, record, p, has_fallen))
+            == Some(false)
+        {
             dimmed |= 1 << (i - start);
         }
         rows.push(Entry {

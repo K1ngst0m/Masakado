@@ -91,6 +91,7 @@ fn profile(m: &Memory, id: u16, first: usize) -> Option<(Vec<String>, usize)> {
 #[derive(Clone, Copy, PartialEq)]
 enum Exchange {
     Battle,
+    Revive(u32),
     Summon,
     Delete,
 }
@@ -197,7 +198,7 @@ impl Status {
             match m.plain_read32(q + 8)? {
                 6 => return Self::enemies(m, q),
                 7 => 20, // Analyze → Demon uses the camp Status grid.
-                26 => return Self::swap(m),
+                mode @ (21 | 26) => return Self::battle_roster(m, q, mode),
                 _ => return None,
             }
         };
@@ -353,13 +354,18 @@ impl Status {
         })
     }
 
-    // The battle Swap task uses the stock and status controllers without
+    // Battle Swap and Revival Leaf use the stock and status controllers without
     // allocating Camp. Its action strip persists after the roster closes.
-    fn swap(m: &Memory) -> Option<Self> {
+    fn battle_roster(m: &Memory, q: u32, mode: u32) -> Option<Self> {
         let g = ptr(m, 0x43dcf0)?;
         let s = ptr(m, 0x43e2ac)?;
-        let grid = Stock::swap(g, s, ptr(m, 0x43dd24), |a| m.plain_read32(a))?;
-        Self::exchange_grid(m, g, s, grid, Exchange::Battle)
+        let grid = Stock::battle(mode, g, s, ptr(m, 0x43dd24), |a| m.plain_read32(a))?;
+        let action = if mode == 21 {
+            Exchange::Revive(q)
+        } else {
+            Exchange::Battle
+        };
+        Self::exchange_grid(m, g, s, grid, action)
     }
 
     fn roster(m: &Memory, s: u32, grid: &Stock) -> Option<Vec<Option<Hero>>> {
@@ -397,6 +403,8 @@ impl Status {
             tab != 0 || matches!(grid.phase, 0 | 21) || matches!(m.plain_read32(h + 0x400)?, 1 | 2);
         let help = if transition || changing_sort {
             Default::default()
+        } else if let (Exchange::Revive(q), None) = (action, grid.sort) {
+            crate::battle::revival_help(m, s, q).unwrap_or_default()
         } else if grid.sort.is_some() || member.is_none() {
             let r = ptr(m, 0x43da2c)?;
             [0x4d0, 0x510].map(|o| string(m, r + o, 64).unwrap_or_default())
@@ -404,7 +412,7 @@ impl Status {
             normal_attack_help(m)
         };
         Some(Self {
-            tag: if action != Exchange::Battle {
+            tag: if matches!(action, Exchange::Summon | Exchange::Delete) {
                 match (action, transition, grid.sort.is_some()) {
                     (_, true, _) => "status_transition",
                     (Exchange::Delete, _, true) => "delete_sort",
@@ -418,6 +426,12 @@ impl Status {
                 "swap_open"
             } else if transition {
                 "status_transition"
+            } else if matches!(action, Exchange::Revive(_)) {
+                if grid.sort.is_some() {
+                    "battle_revive_sort"
+                } else {
+                    "battle_revive"
+                }
             } else if grid.sort.is_some() {
                 "battle_swap_sort"
             } else {

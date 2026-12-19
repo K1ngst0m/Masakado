@@ -29,6 +29,13 @@ pub struct Stock {
     pub sort: Option<usize>,
     pub phase: u32,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Owner {
+    Camp(u32),
+    Swap,
+    Revive,
+}
+
 impl Stock {
     /// g is [43dcf0], s is [43e2ac], sort is [43dd24] if present.
     /// Camp modes 6, 24, 42 decimal respectively own the preview, summon and sort.
@@ -39,27 +46,36 @@ impl Stock {
         camp: u32,
         read: impl Fn(u32) -> Option<u32>,
     ) -> Option<Self> {
-        Self::read_grid(g, s, sort, Some(camp), read)
+        Self::read_grid(g, s, sort, Owner::Camp(camp), read)
     }
 
-    pub(crate) fn swap(
+    pub(crate) fn battle(
+        mode: u32,
         g: u32,
         s: u32,
         sort: Option<u32>,
         read: impl Fn(u32) -> Option<u32>,
     ) -> Option<Self> {
-        Self::read_grid(g, s, sort, None, read)
+        let owner = match (mode, read(g.checked_add(0x66c)?)?) {
+            (26, 2 | 3) => Owner::Swap,
+            (21, 8) => Owner::Revive,
+            _ => return None,
+        };
+        Self::read_grid(g, s, sort, owner, read)
     }
 
     fn read_grid(
         g: u32,
         s: u32,
         sort: Option<u32>,
-        owner: Option<u32>,
+        owner: Owner,
         read: impl Fn(u32) -> Option<u32>,
     ) -> Option<Self> {
-        let swap = owner.is_none();
-        let camp = owner.unwrap_or_default();
+        let swap = owner == Owner::Swap;
+        let camp = match owner {
+            Owner::Camp(mode) => mode,
+            _ => 0,
+        };
         if g == 0 || s == 0 {
             return None;
         }
@@ -67,7 +83,8 @@ impl Stock {
         let phase = get(0x1c)?;
         let modal = phase == 15;
         match (camp, phase) {
-            (_, 0 | 4 | 6 | 8 | 15 | 21) if swap && matches!(get(0x66c)?, 2 | 3) => (),
+            (_, 0 | 4 | 6 | 8 | 15 | 21) if swap => (),
+            (_, 0 | 8 | 15 | 21) if owner == Owner::Revive => (),
             (6, 0 | 1)
             | (11 | 15, 8 | 19)
             | (15, 15) // Sort opened while selecting a field skill recipient
@@ -171,7 +188,7 @@ impl Stock {
             // On a row change the current layout publishes its destination
             // in state 6. The other can still be in 7 after a zoom, with a
             // stale cursor. Use it only to distinguish entry from movement.
-            if !swap && camp != 25 {
+            if matches!(owner, Owner::Camp(k) if k != 25) {
                 match get(active)? {
                     7 => (),
                     6 if get(other) == Some(7) => (),
@@ -217,7 +234,7 @@ impl Stock {
             _ => (None, None),
         };
         let mut dimmed = 0;
-        let recipients = if matches!(camp, 11 | 15 | 24 | 25) || swap {
+        let recipients = if matches!(camp, 11 | 15 | 24 | 25) || !matches!(owner, Owner::Camp(_)) {
             let mut mask = 0;
             for (i, value) in get(0x678)?.to_le_bytes().iter().enumerate() {
                 if *value != 0 {
@@ -272,7 +289,7 @@ impl Stock {
 mod tests {
     use super::*;
     fn swap_grid(phase: u32, compact: bool) -> Stock {
-        Stock::swap(0x100, 0x1000, None, |p| {
+        Stock::battle(26, 0x100, 0x1000, None, |p| {
             if p == 0xa194 {
                 return Some(0x080201ff);
             }
@@ -300,6 +317,38 @@ mod tests {
             })
         })
         .unwrap()
+    }
+
+    #[test]
+    fn revival_follows_the_display_order_after_a_ko_and_cannot_be_mistaken_for_swap() {
+        // Balor: the empty third party cell used to contain stock ID 1,
+        // now the first selectable reserve ahead of the deployed copies.
+        for compact in [false, true] {
+            let read = |p| {
+                Some(match p {
+                    0xa194 => 0x0800ff03,
+                    _ => match p - 0x100 {
+                        0x1c | 0x66c => 8,
+                        0x28 => 5,
+                        0x40 => u32::from(compact) << 16,
+                        0x738 | 0x73c | 0xa28 | 0xa8c => 1,
+                        0x740 => 3,
+                        0x748 => 0,
+                        0x750 => 4,
+                        0x758 => 2,
+                        0x760 | 0x768 | 0x770 => u32::MAX,
+                        _ => 0,
+                    },
+                })
+            };
+            let g = Stock::battle(21, 0x100, 0x1000, None, read).unwrap();
+            assert_eq!(g.party, [Some(3), None, Some(0)]);
+            assert_eq!(g.selected, Some(Cell::Stock(0)));
+            assert_eq!(g.order[0], Some(1));
+            assert_eq!(g.recipients, Some(1 << 4));
+            assert_eq!(g.source, None);
+            assert!(Stock::battle(26, 0x100, 0x1000, None, read).is_none());
+        }
     }
 
     #[test]

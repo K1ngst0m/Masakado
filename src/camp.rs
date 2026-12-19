@@ -667,6 +667,9 @@ pub struct Patients {
     conditions: u16,
 }
 impl Patients {
+    pub(crate) fn has_fallen(m: &Memory, s: u32) -> Option<bool> {
+        Some(Self::read(m, s)?.fallen)
+    }
     fn read(m: &Memory, s: u32) -> Option<Self> {
         let mut v = Self::default();
         for i in 0..=24 {

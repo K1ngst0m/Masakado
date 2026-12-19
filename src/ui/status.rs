@@ -331,6 +331,43 @@ mod tests {
     }
 
     #[test]
+    fn revival_click_only_confirms_the_eligible_slot() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        for (n, cell) in [Cell::Party(2), Cell::Stock(1), Cell::Stock(0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut view = swap(8, cell, false);
+            let View::Status(s) = &mut view else {
+                unreachable!()
+            };
+            s.tag = "battle_revive";
+            let Content::Roster { grid, .. } = &mut s.content else {
+                unreachable!()
+            };
+            grid.recipients = Some(1 << 4);
+            grid.dimmed = !(1 << 4);
+            ui.update(&view, n as u64 + 1, None);
+            let (x, y) = match cell {
+                Cell::Party(i) => (i * 129 + 50, 270),
+                Cell::Stock(i) => (i * 129 + 50, 372),
+            };
+            let click = ui.hit((x as f32 / 1280., y as f32 / 720.), false);
+            assert_eq!(click, Some(Intent::Roster(cell)));
+            let mut input = InputState::default();
+            Controls::default().apply(&view, &mut input, click);
+            assert_eq!(
+                input.buttons,
+                if cell == Cell::Stock(0) {
+                    Pad::A
+                } else {
+                    Pad::empty()
+                }
+            );
+        }
+    }
+
+    #[test]
     fn status_sort_cannot_accept_a_row_until_the_strip_is_live() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut controls = Controls::default();
