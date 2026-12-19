@@ -42,8 +42,8 @@ fn low_hp_preserves_fixed_point_boundaries() {
         assert!(!low_hp(last + 1, max));
     }
 }
-// Poison, Sleep, Medusa’s gaze and Sick. Smirk has its own light and badge.
-const VISIBLE_AILMENTS: u16 = 0x20 | 0x80 | 0x100 | 0x200;
+// Poison, Panic, Sleep, Medusa's gaze and Sick. Smirk has its own light and badge.
+const VISIBLE_AILMENTS: u16 = 0x20 | 0x40 | 0x80 | 0x100 | 0x200;
 
 impl Hero {
     pub fn read(m: &Memory) -> Option<Self> {

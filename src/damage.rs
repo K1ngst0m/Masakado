@@ -7,6 +7,7 @@ pub struct Feedback {
     pub amount: i32,
     pub alpha: u8,
     mp: bool,
+    pub above: bool,
 }
 
 fn byte_alpha(bits: u32) -> Option<u8> {
@@ -14,8 +15,8 @@ fn byte_alpha(bits: u32) -> Option<u8> {
     (a > 0. && a <= 1.).then(|| (a * 255.).round() as u8)
 }
 
-// A second hit on the same card is offset by (+14, +17) and
-// has its own alpha clock. Keep both until the guest retires each.
+// IV offsets a second hit either down-right or above the first roll.
+// Each keeps its own fade clock. Do not discard the upper hit on slot 3.
 fn card_slot(x: f32, y: f32) -> Option<usize> {
     if !(0.0..316.).contains(&x) {
         return None;
@@ -23,6 +24,7 @@ fn card_slot(x: f32, y: f32) -> Option<usize> {
     let card = x as usize / 79;
     match y {
         90.0..=120.0 => Some(card),
+        81.0 if x == 39. + 79. * card as f32 => Some(card + 4),
         128.0 if x == 54. + 79. * card as f32 => Some(card + 4),
         _ => None,
     }
@@ -135,6 +137,7 @@ impl Feedback {
             };
             let f = &mut party[slot];
             if alpha >= f.alpha {
+                f.above = y == 81.;
                 f.amount = sign * n as i32;
                 f.mp = mp;
                 f.alpha = alpha;
@@ -273,6 +276,38 @@ mod tests {
         }
     }
     #[test]
+    fn upper_hit_keeps_its_own_amount_and_opacity_on_the_last_card() {
+        let pool = Feedback::read(4, |p| {
+            let row = p.checked_sub(4 + 0x8208)?;
+            let (x, y, n, a): (f32, f32, u32, f32) = match row / 0x400 {
+                0 => (277., 111., 86, 0.25),
+                1 => (276., 81., 83, 0.625),
+                _ => return None,
+            };
+            Some(match row % 0x400 {
+                0 => 21,
+                4 => 1000,
+                0x90 => 1002,
+                0x124 => 1,
+                0x118 => x.to_bits(),
+                0x11c => y.to_bits(),
+                0x20 => a.to_bits(),
+                0x13c => n,
+                _ => return None,
+            })
+        });
+        assert_eq!(
+            (pool[3].amount, pool[3].alpha, pool[3].above),
+            (-86, 64, false)
+        );
+        assert_eq!(
+            (pool[7].amount, pool[7].alpha, pool[7].above),
+            (-83, 159, true)
+        );
+        assert_eq!(card_slot(159., 206.), None);
+    }
+
+    #[test]
     fn chakra_drop_retains_guest_amount_and_mp_suffix() {
         let pool = Feedback::read(4, |p| {
             Some(match p.checked_sub(4 + 0x8208)? {
@@ -292,7 +327,8 @@ mod tests {
             Feedback {
                 amount: 16,
                 alpha: 255,
-                mp: true
+                mp: true,
+                above: false,
             }
         );
         assert_eq!(pool[0], Feedback::default());
@@ -333,6 +369,7 @@ mod tests {
                 amount: 50,
                 alpha: 128,
                 mp: false,
+                above: false,
             }
         );
         assert_eq!(pool(1, 1., false)[1].amount, -50);

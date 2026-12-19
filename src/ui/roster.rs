@@ -4,11 +4,17 @@ use super::*;
 use crate::{camp::Camp, pages::Hero, stock::Cell};
 
 impl Hero {
+    // Pulinpa persists through both damage rolls. IV replaces it with
+    // the KO cross only when the condition changes after the last hit.
+    pub(super) fn knocked_out(&self) -> bool {
+        self.hp == 0 && self.ailments & 0x40 == 0
+    }
     pub(super) fn badges(&self) -> impl Iterator<Item = u16> {
-        let alive = self.hp != 0;
+        let alive = !self.knocked_out();
         [
             (!alive).then_some(5),
             (alive && self.ailments & 0x80 != 0).then_some(0),
+            (alive && self.ailments & 0x40 != 0).then_some(1),
             (alive && self.ailments & 0x20 != 0).then_some(2),
             (alive && self.ailments & 0x200 != 0).then_some(4),
             (alive && self.smirk).then_some(8),
@@ -32,6 +38,7 @@ impl Hero {
         }
         match self.badge(alternate) {
             Some(0) => Some([79, 221, 228]),
+            Some(1) => Some([246, 29, 255]),
             Some(2) => Some([183, 83, 211]),
             Some(4) => Some([128, 100, 14]),
             _ => None,
@@ -353,8 +360,11 @@ mod condition_tests {
         assert_eq!(h.badge(0), Some(4));
         h.ailments = 0;
         assert_eq!(h.tint(1 << 3), None);
-        h.ailments = 0x220;
         h.hp = 0;
+        h.ailments = 0x40;
+        assert_eq!(h.badges().collect::<Vec<_>>(), [1]);
+        assert_eq!(h.tint(0), Some([246, 29, 255]));
+        h.ailments = 0x220;
         assert_eq!(h.badges().collect::<Vec<_>>(), [5]);
         assert_eq!(h.tint(1 << 3), None);
     }

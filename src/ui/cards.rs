@@ -79,9 +79,9 @@ impl Ui {
         } else {
             [0; 3]
         };
-        if h.hp == 0 || subdued || light != [0; 3] {
+        if h.knocked_out() || subdued || light != [0; 3] {
             for px in p.data_mut().chunks_exact_mut(4) {
-                if h.hp == 0 {
+                if h.knocked_out() {
                     let gray =
                         ((u16::from(px[0]) + 2 * u16::from(px[1]) + u16::from(px[2])) / 7) as u8;
                     px[..3].fill(gray);
@@ -108,8 +108,8 @@ impl Ui {
             art.sprite(p, "battlelow", 0, 19 + n, [8, 41, 10, 10], 1.);
         }
         for (row, icon) in h.badges().enumerate() {
-            let badge = if icon == 0 {
-                // Sleep sits opposite the turn number even during a skipped turn.
+            let badge = if matches!(icon, 0 | 1 | 5) {
+                // Keep Sleep, Panic and KO opposite the turn number.
                 [61, 40, 16, 16]
             } else {
                 [3, 54 + 17 * row as i32, 16, 16]
@@ -200,7 +200,8 @@ impl Ui {
                 let (left, top, width, height, center) = if !split {
                     (anchor + 1, y + 96, 126, 58, y + 78)
                 } else {
-                    let top = y + if slot == i { 54 } else { 109 };
+                    let upper = (slot == i) != self.feedback.visible.damage[i + 4].above;
+                    let top = y + if upper { 54 } else { 109 };
                     (x + 23, top + 21, 82, 35, top + 10)
                 };
                 if let Some(label) = label {
