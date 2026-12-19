@@ -116,7 +116,7 @@ impl Camp {
             return Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills);
         }
         let strip = byte(m, root + 0x10)?;
-        if strip != 2 && !(mode == 6 && strip == 1) && mode != 15 {
+        if strip != 2 && !(mode == 6 && strip == 1) && !matches!(mode, 11 | 15) {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
@@ -178,7 +178,7 @@ impl Camp {
         if help.is_empty() && mode == 6 {
             return None;
         }
-        let keys = if matches!(stock.phase, 0 | 19) || mode == 15 && strip != 2 {
+        let keys = if matches!(stock.phase, 0 | 19) || matches!(mode, 11 | 15) && strip != 2 {
             Vec::new()
         } else {
             match crate::game::read_actions(m, mode == 6) {

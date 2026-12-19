@@ -263,6 +263,26 @@ impl View {
                     {
                         next = Self::Hidden;
                     }
+                    // Keep the selection visible through item use and tab
+                    // handoff, with no lingering mouse or shoulder actions.
+                    (Self::Camp(v), Some(4), Some(11)) | (Self::Camp(v), Some(10 | 11), _)
+                        if v.parent == "Use item" =>
+                    {
+                        v.keys.clear();
+                        return;
+                    }
+                    (Self::Inventory(v), Some(5), Some(10))
+                    | (Self::Inventory(v), Some(11), Some(5))
+                        if v.sort.is_none() =>
+                    {
+                        v.keys.clear();
+                        return;
+                    }
+                    (Self::Status(v), Some(11 | 15 | 24), _) => {
+                        v.tag = "status_transition";
+                        v.keys.clear();
+                        return;
+                    }
                     (Self::Skills(v), Some(15), Some(5)) if v.sort.is_none() => {
                         v.keys.clear();
                         return;

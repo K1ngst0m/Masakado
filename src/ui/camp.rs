@@ -249,7 +249,7 @@ impl Ui {
                 self.align([231, y, 689, step], color, 32., &e.name, 0.);
                 self.rect([944, y + 3, 151, step - 6], 0x121115, 221);
                 self.align([947, y, 140, step], PAPER, 30., &e.detail, 1.);
-                if v.sort.is_none() {
+                if v.sort.is_none() && !v.keys.is_empty() {
                     self.hits.push((b, Intent::Move(v.start + i)));
                 }
             }

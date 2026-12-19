@@ -276,7 +276,7 @@ impl Controls {
                 None if to < v.count => (v.start + v.row, to),
                 _ => return,
             },
-            (View::Inventory(v), Intent::Move(to)) => match v.sort {
+            (View::Inventory(v), Intent::Move(to)) if !v.keys.is_empty() => match v.sort {
                 Some(i) if to < 3 => (i, to),
                 None if (v.start..v.start + v.list.len()).contains(&to) => (v.start + v.row, to),
                 _ => return,
@@ -288,6 +288,13 @@ impl Controls {
                 let Some(from) = c.stock.selected else {
                     return;
                 };
+                if from == to
+                    && c.stock
+                        .recipients
+                        .is_some_and(|mask| mask & (1 << to.index()) == 0)
+                {
+                    return;
+                }
                 (from.index(), to.index())
             }
             (View::Camp(c), Intent::Camp(to))

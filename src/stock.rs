@@ -66,10 +66,9 @@ impl Stock {
         match (camp, phase) {
             (_, 0 | 4 | 6 | 8 | 15 | 21) if swap && matches!(get(0x66c)?, 2 | 3) => (),
             (6, 0 | 1)
-            | (11 | 20, 8)
-            | (15, 8 | 19)
-            | (20, 0 | 15 | 21)
-            | (24, 8 | 4 | 6 | 15)
+            | (11 | 15, 8 | 19)
+            | (20, 0 | 8 | 15 | 21)
+            | (24, 0 | 8 | 4 | 6 | 15 | 21)
             | (25, 0 | 8 | 15 | 18 | 21)
             | (42, 15) => (),
             _ => return None,
@@ -91,7 +90,7 @@ impl Stock {
         let indices = read(s.checked_add(0x9194)?)?.to_le_bytes();
         // The high half of G+518 counts animation ticks. During battle it
         // runs 0..8 on zoom and holds at 4 with a detail tab open.
-        let capacity = if swap || camp == 25 {
+        let capacity = if swap || matches!(camp, 11 | 15 | 24 | 25) {
             usize::from(indices[3])
         } else {
             (get(0x518)? >> 16) as usize
@@ -208,7 +207,7 @@ impl Stock {
             }
             _ => (None, None),
         };
-        let recipients = if matches!(camp, 15 | 25) || swap {
+        let recipients = if matches!(camp, 11 | 15 | 24 | 25) || swap {
             let mut mask = 0;
             for (i, value) in get(0x678)?.to_le_bytes().iter().enumerate() {
                 if *value != 0 {
@@ -220,7 +219,7 @@ impl Stock {
                     mask |= 1 << (4 + i);
                 }
             }
-            Some(if swap {
+            Some(if swap || camp == 24 {
                 // Exclude the inactive half of the grid, even when the
                 // corresponding eligibility bytes still contain ones.
                 match phase {
@@ -304,8 +303,8 @@ mod tests {
         assert_eq!(g.recipients, Some(0xe));
     }
 
-    fn roster(phase: u32, mask: u32, column: u32) -> Stock {
-        Stock::read(0x100, 0x1000, None, 15, |addr| match addr {
+    fn roster(camp: u32, phase: u32, mask: u32, column: u32) -> Stock {
+        Stock::read(0x100, 0x1000, None, camp, |addr| match addr {
             0xa194 => Some(0x08020100),
             _ => Some(match addr - 0x100 {
                 0x1c => phase,
@@ -325,15 +324,21 @@ mod tests {
     }
     #[test]
     fn visual_order_owns_the_recipient_mask() {
-        let g = roster(8, 0x01010000, 2);
+        let g = roster(15, 8, 0x01010000, 2);
         assert_eq!(g.selected, Some(Cell::Party(2)));
         assert_eq!(g.order[1], Some(3));
         assert_eq!(g.recipients, Some(0b00101100));
     }
     #[test]
+    fn revival_bead_marks_only_the_fallen_reserve() {
+        let g = roster(11, 8, 0, 0);
+        assert_eq!(g.recipients, Some(1 << Cell::Stock(1).index()));
+        assert_eq!(roster(11, 19, 0, 0).selected, Some(Cell::Party(0)));
+    }
+    #[test]
     fn a_healed_character_can_retain_focus() {
         for phase in [19, 8] {
-            let g = roster(phase, 0, 3);
+            let g = roster(15, phase, 0, 3);
             assert_eq!(g.selected, Some(Cell::Party(3)));
             assert_eq!(g.recipients.unwrap() & 15, 0);
         }

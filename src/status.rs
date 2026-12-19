@@ -95,6 +95,13 @@ fn profile(m: &Memory, id: u16, first: usize) -> Option<(Vec<String>, usize)> {
     Some((lines.into_iter().skip(first).take(8).collect(), total))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Exchange {
+    Battle,
+    Summon,
+    Delete,
+}
+
 impl Status {
     // The old Sort and Profile keys can persist until after the question.
     // Keep the selected demon and the prompt together while input ownership
@@ -108,7 +115,7 @@ impl Status {
         let s = ptr(m, 0x43e2ac)?;
         let grid = Stock::read(g, s, ptr(m, 0x43dd24), 25, |p| m.plain_read32(p))?;
         if grid.phase != 18 {
-            return Self::exchange_grid(m, g, s, grid, true);
+            return Self::exchange_grid(m, g, s, grid, Exchange::Delete);
         }
         let slots = Self::roster(m, s, &grid)?;
         let unit = slots.get(grid.selected?.index())?.clone()?;
@@ -148,7 +155,7 @@ impl Status {
             return Self::swap(m);
         };
         let mode = m.plain_read32(c + 0x18)?;
-        if !matches!(mode, 20 | 29 | 33 | 24) {
+        if !matches!(mode, 11 | 15 | 20 | 29 | 33 | 24) {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
@@ -177,17 +184,17 @@ impl Status {
             let name = crate::mido::Demon::read(m, half(m, h + 0x47e)?)?.name;
             return Self::detail(m, s, h, name, keys);
         }
-        if mode == 24 && m.plain_read32(g + 0x24)? != 21 {
+        // L/R opens the same tabs while targeting an item or field skill.
+        // Leave the ordinary target grid with Camp, including the healing pulse.
+        if matches!(mode, 11 | 15) && (m.plain_read32(g + 0x24)? != 21 || byte(m, h + 0x3fc)? == 0)
+        {
             return None;
         }
         let grid = Stock::read(g, s, ptr(m, 0x43dd24), mode, |p| m.plain_read32(p))?;
-        let mut slots = vec![None; 4];
-        for (i, member) in party(m)? {
-            slots[i] = Some(member);
+        if mode == 24 {
+            return Self::exchange_grid(m, g, s, grid, Exchange::Summon);
         }
-        for index in &grid.order {
-            slots.push(index.and_then(|i| unit(m, s, i)));
-        }
+        let slots = Self::roster(m, s, &grid)?;
         let row = grid.selected.map_or(0, Cell::index);
         let name = slots
             .get(row)?
@@ -254,7 +261,7 @@ impl Status {
         }
         let s = ptr(m, 0x43e2ac)?;
         let grid = Stock::swap(g, s, ptr(m, 0x43dd24), |a| m.plain_read32(a))?;
-        Self::exchange_grid(m, g, s, grid, false)
+        Self::exchange_grid(m, g, s, grid, Exchange::Battle)
     }
 
     fn roster(m: &Memory, s: u32, grid: &Stock) -> Option<Vec<Option<Hero>>> {
@@ -266,9 +273,9 @@ impl Status {
         Some(slots)
     }
 
-    // Camp Delete and battle Swap share the same card layout, sort list,
-    // selection masks and tabs. Only Swap can have two active cursors.
-    fn exchange_grid(m: &Memory, g: u32, s: u32, grid: Stock, deleting: bool) -> Option<Self> {
+    // Summon, Delete and battle Swap share the same roster and tabs.
+    // The source and destination cursors are independent during exchanges.
+    fn exchange_grid(m: &Memory, g: u32, s: u32, grid: Stock, action: Exchange) -> Option<Self> {
         let h = ptr(m, 0x44e190)?;
         let slots = Self::roster(m, s, &grid)?;
         let row = grid.selected.map_or(0, Cell::index);
@@ -304,13 +311,13 @@ impl Status {
             ]
         };
         Some(Self {
-            tag: if deleting {
-                if transition {
-                    "status_transition"
-                } else if grid.sort.is_some() {
-                    "delete_sort"
-                } else {
-                    "delete_demon"
+            tag: if action != Exchange::Battle {
+                match (action, transition, grid.sort.is_some()) {
+                    (_, true, _) => "status_transition",
+                    (Exchange::Delete, _, true) => "delete_sort",
+                    (Exchange::Delete, _, false) => "delete_demon",
+                    (_, _, true) => "summon_sort",
+                    (_, _, false) => "summon",
                 }
             } else if grid.phase == 21 && tab == 0 {
                 "swap_close"
