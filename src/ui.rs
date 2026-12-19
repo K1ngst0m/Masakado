@@ -43,6 +43,7 @@ pub struct Ui {
     list_motion: crate::motion::Motion,
     target_since: Option<u64>,
     shop_speech_tail: u8,
+    app_flash: apps::Flash,
     effects_tail: u8,
     glow: [u8; 3],
     feedback: crate::battle::FeedbackQueue,
@@ -72,6 +73,7 @@ impl Ui {
             list_motion: Default::default(),
             target_since: None,
             shop_speech_tail: 0,
+            app_flash: Default::default(),
             effects_tail: 0,
             glow: [0; 3],
             feedback: Default::default(),
@@ -186,6 +188,14 @@ impl Ui {
         // The effect columns on the top screen finish fading eleven display
         // ticks after Back. Keep both cards and clickable rows off that image.
         self.iv_font.prepare(title);
+        let purchase = if matches!(view, View::Apps(v) if v.mode == 5) {
+            crate::game::ptr(m, 0x43dc88)
+                .and_then(|p| m.plain_read32(p + 0x49c))
+                .map(f32::from_bits)
+        } else {
+            None
+        };
+        self.animation[0] |= self.app_flash.sample(frame, purchase);
         let before = self.effects_tail;
         self.effects_tail = match view {
             View::Battle(b) if b.mode == 2 && !b.auto => 12,
