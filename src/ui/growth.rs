@@ -213,6 +213,14 @@ impl Ui {
                 &v.new[j].to_string(),
                 0.5,
             );
+            if let Some(gain) = v.new[j].checked_sub(v.old[j]).filter(|&n| n > 0) {
+                self.iv_name(
+                    [width - 100, cy - 11, 74, 22],
+                    if selected { color } else { 0x326700 },
+                    &format!("+{gain}"),
+                    1.,
+                );
+            }
             self.hits.push((area, Intent::Stat(j, Pad::empty())));
             for (x, dir, index) in [
                 (center + 52, Pad::LEFT, 279),
@@ -435,6 +443,36 @@ mod tests {
             assert_eq!(input.buttons, Pad::DOWN);
         }
     }
+    #[test]
+    fn level_header_preserves_both_weapon_ratings_above_the_editable_rows() {
+        let page = View::Level(crate::pages::Level {
+            help: Default::default(),
+            keys: vec![],
+            row: 0,
+            left: 0,
+            total: 5,
+            old: [7, 7, 78, 14, 14, 187, 102],
+            new: [12, 7, 78, 14, 14, 194, 105],
+        });
+        for aspect in [1.6, 5. / 3., 16. / 9., 21. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            ui.update(&page, 1, None);
+            let regions = ui.regions();
+            let mut last = 0;
+            for x in [8, 112] {
+                let [left, y, w, h] = regions
+                    .iter()
+                    .find(|r| r.source == [x, 200, 100, 16])
+                    .unwrap()
+                    .dest;
+                assert!(left > 0 && left + w <= ui.growth_width());
+                assert!(y >= last && y + h <= 216);
+                assert_eq!(w * 16, h * 100);
+                last = y + h;
+            }
+        }
+    }
+
     #[test]
     fn stat_arrow_moves_before_edit_and_never_confirms() {
         let mut ui = Ui::new(None, 1.6).unwrap();

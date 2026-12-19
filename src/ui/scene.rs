@@ -67,20 +67,30 @@ impl Ui {
                 add([0, 0, 216, 240], [0, top, w, h]);
             }
             View::Level(_) => {
-                // The level sheet extends 25 pixels beyond the usual stat
-                // bars. Retain the +N cells and the full-height portrait.
+                // The editable rows already carry the five stats and their
+                // bonuses. Keep both weapon ratings at the same scale, even
+                // when a gun has not been equipped yet.
                 let seam = self.growth_width();
-                let width = 1280 - seam;
                 let y = top + (34 * h + 120) / 240;
-                add([216, 0, 184, 240], [seam, top, width, h]);
+                add([216, 0, 184, 240], [seam, top, 1280 - seam, h]);
                 add([0, 0, 216, 34], [0, top, seam, y - top]);
                 let height = 216 - y;
-                let side = seam * 42 / 100;
+                let side = (190 * height + 40) / 81;
                 add([0, 34, 190, 81], [0, y, side, height]);
-                add([0, 115, 216, 83], [side + 2, y, side, height]);
-                let x = side * 2 + 4;
-                add([6, 198, 105, 20], [x, y + height / 2 - 30, seam - x, 22]);
-                add([18, 218, 173, 22], [x, y + height / 2 + 4, seam - x, 16]);
+                let mid = (side + seam) / 2;
+                let step = height / 3;
+                for (i, x) in [8, 112].into_iter().enumerate() {
+                    add(
+                        [x, 200, 100, 16],
+                        [mid - 100, y + i as i32 * step + (step - 32) / 2, 200, 32],
+                    );
+                }
+                let w = (seam - side - 20).min(260);
+                let dh = (w * 22 + 86) / 173;
+                add(
+                    [18, 218, 173, 22],
+                    [mid - w / 2, 216 - (step + dh) / 2, w, dh],
+                );
             }
             View::Apps(v) if matches!(v.mode, 4 | 7) => {
                 add([0, 163, 400, 77], [0, 474, 1280, 246]);
