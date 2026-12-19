@@ -19,6 +19,7 @@ pub(crate) use navigator::observe_field;
 mod paper;
 mod pause;
 mod play_log;
+mod reserve;
 mod roster;
 mod scene;
 pub(crate) use scene::{sheet, Region};
@@ -62,6 +63,7 @@ pub struct Ui {
     feedback: crate::battle::FeedbackQueue,
     conditions: roster::Conditions,
     award: growth::Award,
+    reserve: reserve::Reserve,
     allot_age: u8,
     card_pixels: Pixmap,
     number: Pixmap,
@@ -102,6 +104,7 @@ impl Ui {
             feedback: Default::default(),
             conditions: Default::default(),
             award: Default::default(),
+            reserve: Default::default(),
             allot_age: 0,
             card_pixels: Pixmap::new(77, 128).unwrap(),
             number: Pixmap::new(96, 44).unwrap(),
@@ -322,6 +325,7 @@ impl Ui {
         self.feedback.sample(view, m, frame);
         self.hints_changed |= self.conditions.sample(view, m, frame);
         self.hints_changed |= self.award.sample(view, frame);
+        self.hints_changed |= self.reserve.sample(view, m, frame);
         // At the start of phase 4 the guest still displays all five rows.
         // Wait for the caption to cover Luck before showing the compact table.
         self.allot_age = match view {
@@ -642,7 +646,10 @@ impl Ui {
             View::SkillChange(v) => self.change_skill(v),
             View::Lesson(v) => self.lesson(v),
             View::Battle(b) => self.battle(b),
-            View::ResultNext => self.actions_at(&[Action(Pad::A, "Next")], 795, 14),
+            View::ResultNext => {
+                self.reserve_strip();
+                self.actions_at(&[Action(Pad::A, "Next")], 795, 14);
+            }
             View::Level(v) => self.level(v),
             View::Allot(v, None) if self.allot_age < 18 => self.actions(&v.keys),
             View::Allot(v, answers) => self.review(v, answers.as_ref()),
