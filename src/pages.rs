@@ -458,7 +458,8 @@ pub fn lesson(m: &Memory) -> Option<View> {
     let l = ptr(m, 0x44dc20)?;
     let stage = m.plain_read32(l + 0x352c)?;
     let phase = m.plain_read32(l + 0x3534)?;
-    if !matches!((stage, phase), (11, 0..=3) | (13, 0..=4) | (17, 0..=5 | 10 | 20 | 99..=101)) {
+    if !matches!((stage, phase), (11, 0..=3 | 10) | (13, 0..=4) | (17, 0..=5 | 10 | 20 | 99..=101))
+    {
         return None;
     }
     let stock = byte(m, l + 0x3654)?;
