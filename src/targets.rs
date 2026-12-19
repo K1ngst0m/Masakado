@@ -9,6 +9,101 @@ pub struct Targets {
     pub horde: Option<[u16; 5]>,
 }
 
+/// The sprite clock keeps running when the cursor switches enemies and
+/// when the next party member takes over. Use display time only during
+/// transitions where the eye sprite has not been installed yet.
+pub fn eye_light(read: impl Fn(u32) -> Option<u32>, frame: u64) -> [u8; 3] {
+    let phase = if read(0x368c) == Some(21) && read(0x3690) == Some(292) {
+        read(0x36e8).and_then(phase)
+    } else {
+        None
+    };
+    light(phase.unwrap_or(frame))
+}
+
+/// Convert the packed sprite clock at U+0x36e8 to display ticks.
+/// Check [U+0x368c] == 21 and [U+0x3690] == 292 in the caller.
+/// The effect runs across selections and through a change of actor.
+fn phase(packed: u32) -> Option<u64> {
+    let t = packed >> 16;
+    let index = match packed as u16 {
+        10 if t <= 20 => (44 + t) % 62,
+        11 if t <= 40 => 3 + t,
+        _ => return None,
+    };
+    Some(u64::from(index) * 2)
+}
+
+// Measured from a held selection. One sample lasts two display ticks.
+// Index zero corresponds to the first stable positions after the opening slide.
+fn light(ticks: u64) -> [u8; 3] {
+    const ADD: [[u8; 3]; 62] = [
+        [85, 168, 29],
+        [87, 171, 29],
+        [88, 175, 30],
+        [88, 176, 30],
+        [88, 176, 30],
+        [88, 176, 30],
+        [88, 175, 30],
+        [88, 172, 29],
+        [87, 171, 29],
+        [86, 170, 29],
+        [85, 168, 29],
+        [84, 166, 28],
+        [83, 164, 28],
+        [80, 162, 28],
+        [80, 160, 27],
+        [80, 159, 27],
+        [80, 158, 27],
+        [79, 156, 27],
+        [78, 155, 26],
+        [78, 153, 26],
+        [77, 151, 26],
+        [76, 149, 24],
+        [75, 148, 24],
+        [72, 146, 24],
+        [72, 144, 24],
+        [72, 142, 24],
+        [71, 141, 24],
+        [71, 140, 24],
+        [70, 138, 24],
+        [69, 136, 23],
+        [68, 135, 23],
+        [67, 133, 23],
+        [64, 131, 22],
+        [64, 129, 22],
+        [64, 128, 22],
+        [64, 126, 21],
+        [63, 124, 21],
+        [62, 122, 21],
+        [61, 121, 21],
+        [61, 120, 20],
+        [60, 118, 20],
+        [59, 116, 20],
+        [56, 114, 20],
+        [56, 113, 19],
+        [56, 111, 19],
+        [56, 111, 19],
+        [56, 114, 20],
+        [60, 118, 20],
+        [61, 121, 21],
+        [63, 124, 21],
+        [64, 128, 22],
+        [64, 131, 22],
+        [68, 135, 23],
+        [70, 138, 24],
+        [71, 141, 24],
+        [72, 144, 24],
+        [75, 148, 24],
+        [77, 151, 26],
+        [78, 155, 26],
+        [80, 158, 27],
+        [80, 160, 27],
+        [83, 164, 28],
+    ];
+    ADD[((ticks / 2) % 62) as usize]
+}
+
 impl Targets {
     // read takes aligned addresses only. During player input only mode 19 owns these slots.
     pub fn read(
@@ -71,8 +166,7 @@ impl Targets {
     pub fn single(&self) -> Option<usize> {
         (self.marks.count_ones() == 1).then(|| self.marks.trailing_zeros() as usize)
     }
-    // The selected eye's brightness repeats after 62 pairs of display ticks.
-    // Pass ticks since entering selection. Approximate the two slopes of the original.
+    // Approximation for the separate friendly target highlight.
     pub fn glow(ticks: u64) -> [u8; 3] {
         let phase = ((ticks / 2 + 57) % 62) as i32;
         let g = if phase < 42 {
@@ -149,6 +243,35 @@ mod tests {
         assert!(t.selectable(1));
         assert!(!t.selectable(2));
         assert_eq!(t.species[1], 320);
+    }
+
+    #[test]
+    fn eye_light_uses_sprite_clock_across_target_changes() {
+        let sample = |id, word, frame| {
+            eye_light(
+                |offset| match offset {
+                    0x368c => Some(21),
+                    0x3690 => Some(id),
+                    0x36e8 => Some(word),
+                    _ => None,
+                },
+                frame,
+            )
+        };
+        assert_eq!(sample(292, 18 << 16 | 10, 68), [85, 168, 29]);
+        assert_eq!(sample(292, 18 << 16 | 10, 7), [85, 168, 29]);
+        assert_eq!(sample(292, 20 << 16 | 10, 0), light(4));
+        assert_eq!(sample(292, 11, 0), light(6));
+        assert_eq!(sample(292, 40 << 16 | 11, 0), light(86));
+        assert_eq!(sample(292, 10, 0), light(88));
+        for (id, word) in [
+            (291, 10),
+            (292, 21 << 16 | 10),
+            (292, 41 << 16 | 11),
+            (292, 12),
+        ] {
+            assert_eq!(sample(id, word, 128), light(4));
+        }
     }
 
     #[test]

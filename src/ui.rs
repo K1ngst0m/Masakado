@@ -50,7 +50,8 @@ pub struct Ui {
     motion: crate::motion::Motion,
     actor_motion: crate::motion::Motion,
     list_motion: crate::motion::Motion,
-    target_since: Option<u64>,
+    ally_since: Option<u64>,
+    target_light: [u8; 3],
     shop_speech_tail: u8,
     app_flash: apps::Flash,
     entrance: entrance::Entrance,
@@ -89,7 +90,8 @@ impl Ui {
             motion: Default::default(),
             actor_motion: Default::default(),
             list_motion: Default::default(),
-            target_since: None,
+            ally_since: None,
+            target_light: [0; 3],
             shop_speech_tail: 0,
             app_flash: Default::default(),
             entrance: Default::default(),
@@ -245,11 +247,17 @@ impl Ui {
             View::Shop(v) if v.fitting => self.shop_speech_tail.saturating_sub(1),
             _ => 0,
         };
-        if matches!(view,View::Battle(b) if b.enemies.is_some() || b.target.is_some()) {
-            self.target_since.get_or_insert(frame);
+        if matches!(view, View::Battle(b) if b.target.is_some()) {
+            self.ally_since.get_or_insert(frame);
         } else {
-            self.target_since = None;
+            self.ally_since = None;
         }
+        self.target_light = if matches!(view, View::Battle(b) if b.enemies.is_some()) {
+            let hud = crate::game::ptr(m, 0x439ca8);
+            crate::targets::eye_light(|offset| m.plain_read32(hud? + offset), frame)
+        } else {
+            [0; 3]
+        };
         let (context, row) = match view {
             View::Apps(v) => match (&v.confirm, v.sort) {
                 (Some((_, row)), _) => (605, *row),
@@ -535,8 +543,8 @@ impl Ui {
         let sign_changed = self.sign.changed();
         let moving = buttons || grid || sign_changed;
         let old_glow = self.glow;
-        self.glow = self.target_since.map_or([0; 3], |t| {
-            crate::targets::Targets::glow(frame.saturating_sub(t))
+        self.glow = self.ally_since.map_or(self.target_light, |start| {
+            crate::targets::Targets::glow(frame.saturating_sub(start))
         });
         let pop_changed = self.feedback.latch()
             | std::mem::take(&mut self.hints_changed)

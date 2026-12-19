@@ -171,7 +171,16 @@ impl Ui {
         let left = (642 - step * targets.cells() as i32 / 2).max(if horde { 632 } else { 518 });
         if horde {
             self.rect([left - 106, y, 98, 42], INK, 235);
-            self.text([left - 106, y, 98, 42], GOLD, 26., "Horde");
+            if !self.art.sprite(
+                &mut self.canvas,
+                "battlelow",
+                0,
+                291,
+                [left - 99, y, 84, 42],
+                1.,
+            ) {
+                self.text([left - 106, y, 98, 42], GOLD, 26., "Horde");
+            }
         }
         for cell in 0..targets.cells() {
             let Some(slot) = targets.draw(&self.art, &mut self.eye, cell, self.glow) else {

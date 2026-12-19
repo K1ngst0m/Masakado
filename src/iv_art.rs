@@ -612,6 +612,7 @@ impl Atlas {
             ("battlelow", 7, [107, 186, 41]),
             ("battlelow", 221, [74, 74, 74]),
             ("battlelow", 222, [125, 224, 12]),
+            ("battlelow", 291, [239, 97, 0]),
             ("commandmenu", 34, [74, 74, 74]),
             ("commandmenu", 35, [125, 224, 12]),
         ] {
