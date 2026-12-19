@@ -20,9 +20,7 @@ use zakuro_core::{
     services::hid::{InputState, PadState as Pad},
     AUDIO_SAMPLE_RATE, CYCLES_PER_FRAME,
 };
-const STEP: Duration = Duration::from_nanos(CYCLES_PER_FRAME * 1_000_000_000 / CPU_CLOCK_HZ);
-const PREBUFFER: usize = (AUDIO_SAMPLE_RATE * 0.064) as usize;
-
+include!("pacing.rs");
 fn sound(sdl: &sdl3::Sdl) -> Result<AudioStreamOwner> {
     let spec = AudioSpec {
         freq: Some(AUDIO_SAMPLE_RATE.round() as i32),
@@ -42,17 +40,22 @@ pub struct Desktop {
     // Keep the Vulkan queue alive until the SDL renderer is gone.
     pub shared: Option<std::sync::Arc<zakuro_gpu::SharedDevice>>,
     pub direct: u64,
+    pub capture: Option<std::path::PathBuf>,
     pub host_copy: u64,
     events: sdl3::EventPump,
     pad: Option<Gamepad>,
     pads: Option<sdl3::GamepadSubsystem>,
     audio: Option<AudioStreamOwner>,
-    playing: bool,
+    playback: Playback,
+    deadline: Instant,
+    fifo: bool,
+    cadence: Cadence,
+    unpaced: bool,
+    work_time: Duration,
+    present_time: Duration,
     pub peek: bool,
     pub pointer: Option<(f32, f32)>,
     pub clicked: bool,
-    next: Option<Instant>,
-    pub starved: u64,
     pub presented: u64,
     pub late: u64,
     overlay_revision: u64,
@@ -110,23 +113,29 @@ impl Desktop {
             canvas,
             shared,
             direct: 0,
+            capture: None,
             host_copy: 0,
             events,
             pad: None,
             pads,
             audio,
-            playing: false,
+            playback: Playback::default(),
+            deadline: Instant::now(),
+            fifo: false,
+            cadence: Cadence::default(),
+            unpaced: false,
+            work_time: Duration::ZERO,
+            present_time: Duration::ZERO,
             peek: false,
             pointer: None,
             clicked: false,
-            next: None,
-            starved: 0,
             presented: 0,
             late: 0,
             overlay_revision: 0,
             _sdl: sdl,
         };
         host.connect();
+        host.configure_pacing(o.frames != u64::MAX && crate::developer_env("UNPACED").is_some());
         Ok(host)
     }
     pub fn gamepad(&self) -> Option<Legends> {
@@ -207,29 +216,33 @@ impl Desktop {
                 input.touch = Some(((x * 320.) as u16, (y * 240.) as u16))
             }
         }
+        if self.fifo
+            && (!input.buttons.is_empty()
+                || input.touch.is_some()
+                || input.circle_x.abs().max(input.circle_y.abs()) > 0.4)
+        {
+            self.playback.navigating = 4;
+        }
         Ok(Some(input))
     }
-    pub fn audio(&mut self, samples: &[[i16; 2]]) -> Result<()> {
-        let Some(stream) = &self.audio else {
+    // Only explicit diagnostic frames can block on reading back SDL.
+    // Sample the final renderer target before presentation, including HUD.
+    fn read_capture(&mut self) -> Result<()> {
+        let Some(path) = self.capture.take() else {
             return Ok(());
         };
-        if samples.is_empty() {
-            return Ok(());
-        }
-        let queued = stream.queued_bytes()? as usize / 4;
-        if self.playing && queued < PREBUFFER && stream.available_bytes()? == 0 {
-            self.starved += 1;
-            stream.pause()?;
-            self.playing = false;
-        }
-        if queued < PREBUFFER * 2 {
-            stream.put_data_i16(samples.as_flattened())?;
-        }
-        if !self.playing && queued + samples.len() >= PREBUFFER {
-            stream.resume()?;
-            self.playing = true;
-        }
-        Ok(())
+        let image = self
+            .canvas
+            .read_pixels(None)?
+            .convert_format(PixelFormat::RGBA32)?;
+        let (w, h) = (image.width(), image.height());
+        let pitch = image.pitch() as usize;
+        let rgba = image.with_lock(|b| {
+            b.chunks_exact(pitch)
+                .flat_map(|row| row[..w as usize * 4].iter().copied())
+                .collect()
+        });
+        crate::save(&path, &(std::sync::Arc::new(rgba), w, h))
     }
     fn make_surface<'a>(
         &self,
@@ -248,6 +261,7 @@ impl Desktop {
         pictures: &mut Pictures<'a>,
         ui: Option<&crate::ui::Ui>,
         aspect: f32,
+        extra: bool,
     ) -> Result<bool> {
         if self.shared.is_none() {
             return Ok(false);
@@ -289,6 +303,10 @@ impl Desktop {
             None,
             viewport(self.canvas.output_size()?, aspect),
         )?;
+        if extra {
+            self.deadline += self.cadence.consume();
+        }
+        self.read_capture()?;
         self.present();
         Ok(true)
     }
@@ -344,19 +362,9 @@ impl Desktop {
             );
             self.canvas.copy(tex, None, rect)?;
         }
+        self.read_capture()?;
         self.present();
         Ok(())
-    }
-    fn present(&mut self) {
-        self.canvas.present();
-        self.presented += 1;
-        let now = Instant::now();
-        let deadline = self.next.unwrap_or(now);
-        if now > deadline + STEP {
-            self.late += 1;
-        }
-        std::thread::sleep(deadline.saturating_duration_since(now));
-        self.next = Some((deadline + STEP).max(now));
     }
 }
 fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {

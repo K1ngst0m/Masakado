@@ -80,7 +80,9 @@ fn run() -> Result<()> {
     let mut completed = scene.start;
     let mut faults = Vec::new();
     for frame in scene.start + 1..=o.frames {
+        let started = std::time::Instant::now();
         let live = if let Some(d) = &mut desktop {
+            d.request_sample(&mut s.gpu);
             let Some(i) = d.poll(o.aspect)? else { break };
             i
         } else {
@@ -148,14 +150,18 @@ fn run() -> Result<()> {
         let samples = s.take_audio();
         audio += samples.len();
         if let Some(d) = &mut desktop {
-            d.audio(&samples)?;
+            d.push_audio(&samples)?;
         }
         if o.headless || o.trace {
             for sample in samples.as_flattened() {
                 pcm.update(sample.to_le_bytes());
             }
         }
-        if desktop.is_some() || (!o.console && o.dump.contains(&frame)) {
+        let dump = o.dump.contains(&frame);
+        if desktop
+            .as_mut()
+            .map_or(!o.console && dump, |d| d.draw_frame(started, dump))
+        {
             let peek = desktop.as_ref().is_some_and(|d| d.peek);
             if !peek && !o.console {
                 ui.update(
@@ -166,15 +172,22 @@ fn run() -> Result<()> {
                 );
             }
             let native = (!peek && !o.console && view != game::View::Hidden).then_some(&ui);
-            let rendered = if !peek && !o.console && !o.dump.contains(&frame) {
+            if dump && !o.console {
+                if let Some(d) = desktop.as_mut() {
+                    d.capture = Some(capture.join(format!("screen-{frame}.ppm")))
+                }
+            }
+            let rendered = if !peek && !o.console {
                 match desktop.as_mut() {
-                    Some(d) => d.compose(
-                        &mut s,
-                        creator.as_ref().unwrap(),
-                        &mut pictures,
-                        native,
-                        o.aspect,
-                    )?,
+                    Some(d) => {
+                        let creator = creator.as_ref().unwrap();
+                        let shown =
+                            d.compose(&mut s, creator, &mut pictures, native, o.aspect, false)?;
+                        if shown && d.sample_due() && s.gpu.next_sample() {
+                            d.compose(&mut s, creator, &mut pictures, native, o.aspect, true)?;
+                        }
+                        shown
+                    }
                     None => false,
                 }
             } else {
@@ -188,7 +201,7 @@ fn run() -> Result<()> {
                         .or_else(|| s.upright_screen(Screen::Top, false))
                         .unwrap_or_else(|| s.read_screen_scaled(Screen::Top))
                 };
-                if !o.console && o.dump.contains(&frame) {
+                if desktop.is_none() && !o.console && dump {
                     let path = capture.join(format!("screen-{frame}.ppm"));
                     if peek {
                         save(&path, &picture)?
@@ -221,6 +234,9 @@ fn run() -> Result<()> {
             }
         }
         scene.finish_frame(&o, &mut s, frame)?;
+        if let Some(d) = desktop.as_mut() {
+            d.pace(false)
+        }
     }
     if let Some(t) = &mut trace {
         t.flush()?
@@ -229,18 +245,10 @@ fn run() -> Result<()> {
         h.save()
     }
     if let Some(d) = &desktop {
-        println!(
-            "presented={} starved={} late={} shared_frames={} host_composed={} sdl_uploads={}",
-            d.presented,
-            d.starved,
-            d.late,
-            d.direct,
-            d.host_copy,
-            d.presented - d.direct - d.host_copy
-        );
+        d.summary();
     }
     let stats = &s.recompiled.as_mut().unwrap().plugin_state().unwrap().0;
-    println!("completed={} raw={} direct={} interpreted={} unmapped={} interpolated={between} cameras={} projections={} audio_samples={audio} pcm_sha256={:x}",completed,o.raw,s.recompiled_instructions,s.interpreted_instructions,s.memory.fault_summary().len(),stats[1],stats[2],pcm.finalize());
+    println!("completed={} raw={} direct={} interpreted={} unmapped={} interpolated={between} cameras={} projections={} audio_samples={audio} pcm_sha256={}",completed,o.raw,s.recompiled_instructions,s.interpreted_instructions,s.memory.fault_summary().len(),stats[1],stats[2],if o.headless||o.trace{format!("{:x}",pcm.finalize())}else{"off".to_string()});
     if s.recompiled_instructions == 0 {
         return Err("No direct execution".into());
     }
