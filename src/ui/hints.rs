@@ -5,7 +5,7 @@ const FADE: u64 = 12;
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(super) struct Hints {
     last: Option<u64>,
-    held: bool,
+    pub(super) held: bool,
     alpha: u8,
     fast: bool,
 }
@@ -118,7 +118,7 @@ impl Ui {
         // Keep the live description underneath. Fade just this strip, never its hits.
         let range = 1280 * 4 * 8..1280 * 4 * 48;
         let base = (!self.hints.held).then(|| self.canvas.data()[range.clone()].to_vec());
-        let mut right = 1236;
+        let mut right = 875;
         for i in 0..self.secondary.len() {
             let Action(key, label) = self.secondary[i];
             right = self.keycap(right, 8, key, label, None, self.hints.held);

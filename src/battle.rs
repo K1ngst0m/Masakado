@@ -166,7 +166,7 @@ impl Battle {
             target: None,
             keys: Vec::new(),
         };
-        if actor >= 4 || !matches!(mode, 1 | 8 | 10 | 12 | 19 | 34) {
+        if actor >= 4 || !matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) {
             return Some(b);
         }
         let rail = q + actor * 0x64;
@@ -180,7 +180,11 @@ impl Battle {
         if let Some(View::Actions(keys)) = actions(m) {
             b.keys = keys
         }
-        let target = matches!(mode, 19 | 34);
+        // Phase 18 is the twenty-tick lead-in. Keep the pending action but retire all list hits.
+        let target = matches!(mode, 18 | 19 | 34);
+        if mode == 18 {
+            b.keys.clear();
+        }
         if !target {
             b.commands = commands.iter().map(|s| s.to_string()).collect()
         }
@@ -191,9 +195,9 @@ impl Battle {
                 .map(|x| x as usize)
         }
         let grid = match (command, mode) {
-            ("Skill", 8 | 19 | 34) => skills(m, q, actor, target),
-            ("Item", 10 | 19 | 34) => items(m, q),
-            ("Talk", 12 | 19)
+            ("Skill", 8 | 18 | 19 | 34) => skills(m, q, actor, target),
+            ("Item", 10 | 18 | 19 | 34) => items(m, q),
+            ("Talk", 12 | 18 | 19)
                 if m.plain_read32(q + 0x320) == Some(1) && m.plain_read32(q + 0x324) == Some(0) =>
             {
                 Some((

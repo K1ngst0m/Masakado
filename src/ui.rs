@@ -1,5 +1,6 @@
 mod book;
 mod camp;
+mod combat;
 mod destinations;
 mod fill;
 mod hints;
@@ -27,6 +28,7 @@ pub struct Ui {
     font: FontArc,
     art: crate::iv_art::Atlas,
     motion: crate::motion::Motion,
+    actor_motion: crate::motion::Motion,
     list_motion: crate::motion::Motion,
     target_since: Option<u64>,
     glow: [u8; 3],
@@ -50,6 +52,7 @@ impl Ui {
         Ok(Self {
             previews: Default::default(),
             motion: Default::default(),
+            actor_motion: Default::default(),
             list_motion: Default::default(),
             target_since: None,
             glow: [0; 3],
@@ -192,6 +195,11 @@ impl Ui {
         // and dropped presentations. Latch the last unsent change.
         self.animation[0] |= self.motion.advance(context, row, frame);
         self.animation[1] |= self.list_motion.advance(list, entry, frame);
+        let actor = match view {
+            View::Battle(b) if matches!(b.mode, 1 | 8 | 10 | 12 | 18 | 19 | 34) => b.actor,
+            _ => usize::MAX,
+        };
+        self.animation[0] |= self.actor_motion.advance(1, actor, frame);
         self.feedback.sample(view, m, frame);
         self.terrain.prepare(title, m);
         let members = match view {
@@ -298,16 +306,16 @@ impl Ui {
     }
     fn commands(&mut self, labels: &[String], selected: usize, battle: bool, enabled: bool) {
         let step = if battle {
-            103
+            88
         } else {
             161.min(1196 / labels.len().max(1) as i32)
         };
         let left = if battle {
-            1260 - step * labels.len() as i32
+            1230 - step * labels.len() as i32
         } else {
             640 - step * labels.len() as i32 / 2
         };
-        let y = if battle { 536 } else { 470 };
+        let y = if battle { 527 } else { 470 };
         for (i, label) in labels.iter().enumerate() {
             let active = i == selected;
             let x = left + step * i as i32;
@@ -391,129 +399,15 @@ impl Ui {
             );
         }
     }
-    fn target_strip(&mut self, targets: &crate::targets::Targets) {
-        let step = (648 / targets.cells() as i32).min(96);
-        let w = step - 12;
-        for cell in 0..targets.cells() {
-            let Some(slot) = targets.draw(&self.art, &mut self.eye, cell, self.glow) else {
-                continue;
-            };
-            let x = 318 + step * cell as i32;
-            let area = [x, 78, step - 4, w / 2 + 8];
-            let marked = targets.marks & (1 << slot) != 0;
-            self.rect(area, if marked { LIME } else { 0x596673 }, 255);
-            self.rect([x + 2, 80, w + 4, w / 2 + 4], INK, 255);
-            crate::iv_art::blit(&mut self.canvas, &self.eye, [x + 4, 82, w, w / 2], 1.);
-            if targets.single().is_some() {
-                self.hits.push((area, Intent::Enemy(slot)));
-            }
-        }
-    }
-    fn battle(&mut self, b: &crate::battle::Battle) {
-        let selecting = !b.commands.is_empty() || matches!(b.mode, 19 | 34);
-        for (i, h) in &b.members {
-            if selecting {
-                let y = 13 + *i as i32 * 104;
-                let chosen = b.target.unwrap_or(b.actor) == *i;
-                let x = if chosen { 25 } else { 13 };
-                self.card(x, y, h, chosen);
-                self.badges(
-                    x + 4,
-                    y + 75,
-                    h,
-                    if b.actor == *i { b.order[*i] } else { None },
-                );
-                if b.target.is_some() {
-                    self.hits.push(([x, y, 276, 98], Intent::Ally(*i)));
-                    if chosen {
-                        self.row([x + 279, y + 30, 100, 38], "Target", true, 28., None);
-                    }
-                }
-            } else {
-                let x = 14 + *i as i32 * 130;
-                self.plate([x, 12, 127, 68], false);
-                self.art
-                    .portrait(&mut self.canvas, h.species, [x + 2, 14, 41, 64], 1.);
-                self.text([x + 43, 13, 82, 33], GOLD, 30., &h.hp.to_string());
-                self.text([x + 43, 45, 82, 33], 0x7edbff, 30., &h.mp.to_string());
-                self.badges(x + 1, 57, h, b.order[*i]);
-                if let Some(pose) = self.feedback.visible.smirks[*i] {
-                    self.art.sprite(
-                        &mut self.canvas,
-                        "battlelow",
-                        3,
-                        2,
-                        pose.bounds(x),
-                        pose.alpha,
-                    );
-                }
-                let damage = self.feedback.visible.damage[*i];
-                if damage.amount != 0
-                    && !damage.draw(&self.art, &mut self.canvas, &mut self.number, x, 82)
-                {
-                    self.plate([x, 82, 127, 46], false);
-                    self.text(
-                        [x, 82, 127, 46],
-                        if damage.amount < 0 { 0xff8866 } else { LIME },
-                        41.,
-                        &format!("{:+}", damage.amount),
-                    );
-                }
-            }
-        }
-        if !b.commands.is_empty() {
-            self.commands(&b.commands, b.row, true, b.mode == 1);
-            self.battle_grid(b);
-            let n = b
-                .keys
-                .iter()
-                .take_while(|v| !matches!(v.0, Pad::A | Pad::B))
-                .count();
-            self.actions_at(&b.keys[..n], 16 + n as i32 * 186, 547);
-            self.actions_at(&b.keys[n..], 1260, 660);
-            if !b.help.trim().is_empty() {
-                self.plate([16, 604, 610, 97], false);
-                for (i, line) in b.help.lines().take(2).enumerate() {
-                    self.align(
-                        [26, 611 + i as i32 * 40, 590, 40],
-                        if i == 0 { PAPER } else { 0xcfded8 },
-                        30.,
-                        line,
-                        0.,
-                    );
-                }
-            }
-        } else if matches!(b.mode, 19 | 34) {
-            if let Some(targets) = &b.enemies {
-                self.target_strip(targets);
-            }
-            if let Some(entry) = b.list.get(b.selected) {
-                self.move_row(entry, [318, 13, 402, 54], true)
-            }
-            self.actions_at(&b.keys, 1260, 660);
-        }
-    }
-    fn battle_grid(&mut self, b: &crate::battle::Battle) {
-        let start = b.selected / 6 * 6;
-        let rows = b.list.iter().enumerate().skip(start).take(6);
-        let top = (421 - rows.len() as i32 * 48).max(165);
-        // Raise the chosen skill last so its full footprint wins both
-        // blending and pointer testing against adjacent rows.
-        for active in [false, true] {
-            for (i, entry) in rows.clone().filter(|(i, _)| (*i == b.selected) == active) {
-                let lift = self.list_motion.lift(i);
-                let grow = (25. * lift).round() as i32;
-                let dy = (4. * lift).round() as i32;
-                let y = top + 48 * (i - start) as i32;
-                let area = [875 - grow, y - dy, 383 + grow, 45 + 2 * dy];
-                self.move_row(entry, area, active);
-                self.hits.push((area, Intent::Move(i)));
-            }
-        }
-    }
     fn move_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool) {
         let [x, y, w, h] = area;
-        self.plate(area, on);
+        self.rect(area, if on { 0x020304 } else { 0xe7e6e8 }, 250);
+        if on {
+            self.rect([x, y, 4, h], LIME, 255);
+        } else {
+            self.art
+                .sprite(&mut self.canvas, "partypanel", 2, 0, area, 0.16);
+        }
         let mid = y + h / 2;
         if let Some(icon) = entry.icon {
             self.art.sprite(
@@ -525,7 +419,7 @@ impl Ui {
                 1.,
             );
         }
-        let fg = if on { LIME } else { PAPER };
+        let fg = if on { LIME } else { INK };
         self.align(
             [x + 46, y, w - 157, h],
             fg,
@@ -694,7 +588,7 @@ impl Ui {
                 View::Battle(b)
                     if grid && !buttons && !b.list.is_empty() && !b.commands.is_empty() =>
                 {
-                    self.clear_patch([845, 156, 1262, 460]);
+                    self.clear_patch([900, 342, 1234, 643]);
                     self.hits.retain(|(_, h)| !matches!(h, Intent::Move(_)));
                     self.battle_grid(b);
                     return;
@@ -709,20 +603,14 @@ impl Ui {
                     self.commands(&c.labels, c.row, false, true);
                     return;
                 }
-                View::Battle(b) if buttons && !grid && !b.commands.is_empty() => {
-                    self.clear_patch([635, 530, 1270, 650]);
-                    self.hits.retain(|(_, h)| !matches!(h, Intent::Battle(_)));
-                    self.commands(&b.commands, b.row, true, b.mode == 1);
-                    return;
-                }
                 _ => (),
             }
         }
         if !moving && !pop_changed && self.previous == *view && self.gamepad == pad {
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
-                    if let Some(t) = &b.enemies {
-                        self.clear_patch([316, 76, 968, 130]);
+                    if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
+                        self.clear_patch([304, 672, 976, 720]);
                         self.hits.retain(|(_, h)| !matches!(h, Intent::Enemy(_)));
                         self.target_strip(t);
                     }
