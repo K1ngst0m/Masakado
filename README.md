@@ -11,6 +11,8 @@ target/release/masakado --game "$ROM" --data "$HOME/.local/share/masakado"
 
 Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders, Space/Backspace for Start/Select. Hold F1 or the right trigger to see the common controls for the current screen. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
 
+In **Camp → Item**, click the upper or lower half of the scrollbar to move the cursor by one page without using an item. Click an item row to select and confirm it.
+
 During live play, press **F6 or L3** to pause. Use the D-pad or left stick to choose a row and change its value. Resume with Escape, B or the settings shortcut. Quit game asks for confirmation. Save in the game before quitting.
 
 Volume, mute, display mode and frame interpolation take effect on resume. Resolution and aspect ratio take effect at the next launch. Try **2x at 16:10 on Steam Deck**. The UI keeps its full resolution. Follow launcher uses fullscreen in Big Picture and a window elsewhere. F11 changes the current session only.

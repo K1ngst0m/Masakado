@@ -250,17 +250,40 @@ impl Ui {
     }
     pub(super) fn inventory(&mut self, v: &crate::camp::Inventory) {
         self.heading("Item", v.macca);
-        self.align(
-            [660, 7, 202, 43],
+        let count = v.list.len();
+        let step = if count > 10 { 43 } else { 47 };
+        let height = step * count as i32;
+        self.rect([158, 75, 964, 36], 0, 255);
+        self.iv_text([194, 78, 500, 30], 0xffa800, v.title, 0.);
+        self.iv_number(
+            [718, 81, 160, 24],
             PAPER,
-            27.,
-            &format!("{} / {}", v.start + v.row + 1, v.total),
+            &format!("{}/{}", v.start + v.row + 1, v.total),
             1.,
         );
-        let step = if v.list.len() > 10 { 43 } else { 47 };
-        self.rect([158, 75, 964, 36], 0xffa800, 255);
-        self.align([194, 75, 520, 36], INK, 27., v.title, 0.);
-        self.align([916, 75, 176, 36], INK, 25., "On Hand", 1.);
+        self.iv_text([916, 78, 185, 30], PAPER, "On Hand", 1.);
+        if v.total > count && count > 0 {
+            // Keep the rail outside the raised row. Page through the guest
+            // cursor without confirming the consumable at the destination.
+            self.silver_paper([1122, 75, 50, height + 36]);
+            self.scroll_track([1128, 84, 38, height + 18], v.start, count, v.total);
+            if v.sort.is_none() && !v.keys.is_empty() {
+                let cursor = v.start + v.row;
+                let mid = 75 + (height + 36) / 2;
+                if v.start > 0 {
+                    self.hits.push((
+                        [1122, 75, 50, mid - 75],
+                        Intent::Preview(cursor.saturating_sub(count)),
+                    ));
+                }
+                if v.start + count < v.total {
+                    self.hits.push((
+                        [1122, mid, 50, 111 + height - mid],
+                        Intent::Preview((cursor + count).min(v.total - 1)),
+                    ));
+                }
+            }
+        }
         for active in [false, true] {
             for (i, e) in v
                 .list
@@ -285,26 +308,12 @@ impl Ui {
         } else {
             128 + step * v.list.len() as i32
         };
-        self.rect([158, origin, 964, 98], 0x111518, 246);
-        self.rect([158, origin, 4, 98], 0xffaa00, 255);
+        self.art
+            .sprite(&mut self.canvas, "common", 0, 0, [158, origin, 964, 98], 1.);
         for (i, line) in v.help.lines().take(2).enumerate() {
-            self.align(
-                [177, origin + 5 + i as i32 * 43, 739, 43],
-                PAPER,
-                31.,
-                line,
-                0.,
-            );
+            self.iv_text([177, origin + 10 + i as i32 * 41, 739, 35], 0, line, 0.);
         }
-        self.actions_at(
-            &v.keys
-                .iter()
-                .filter(|k| k.1 == "Sort")
-                .cloned()
-                .collect::<Vec<_>>(),
-            1111,
-            origin + 25,
-        );
+        self.actions_at(&v.keys, 1111, origin + 25);
         if let Some(index) = v.sort {
             self.rect([0, 0, 1280, 592], INK, 157);
             self.rect([423, 185, 434, 207], INK, 255);
@@ -465,10 +474,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn inventory_sort_releases_the_list_before_accepting_sort_clicks() {
-        let mut ui = Ui::new(None, 1.6).unwrap();
-        let mut items = Inventory {
+    fn inventory_fixture() -> Inventory {
+        Inventory {
             title: "Key Items",
             list: vec![crate::battle::Entry {
                 id: None,
@@ -485,7 +492,65 @@ mod tests {
             keys: vec![Action(Pad::X, "Sort")],
             help: String::new(),
             macca: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn inventory_rail_turns_a_page_without_using_the_highlighted_item() {
+        use crate::controls::Controls;
+        use zakuro_core::services::hid::InputState;
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut items = inventory_fixture();
+        items.total = 23;
+        items.list.resize(11, items.list[0].clone());
+        items
+            .keys
+            .extend([Action(Pad::A, "OK"), Action(Pad::B, "Back")]);
+        let mut controls = Controls::default();
+        let mut down = None;
+        for (tick, start, row, sort, up_to, down_to) in [
+            (1, 0, 0, None, None, Some(11)),
+            (2, 1, 10, None, Some(0), Some(22)),
+            (3, 12, 10, None, Some(11), None),
+            (4, 12, 10, Some(0), None, None),
+        ] {
+            items.start = start;
+            items.row = row;
+            items.sort = sort;
+            let view = View::Inventory(items.clone());
+            ui.inspect(tick, &view, tick == 2, Pad::empty());
+            ui.update(&view, tick, None);
+            let hit = |y: f32| ui.hit((1147. / 1280., y / 720.), false);
+            assert_eq!(hit(96.), up_to.map(Intent::Preview));
+            assert_eq!(hit(565.), down_to.map(Intent::Preview));
+            assert_eq!(ui.hint_hits.len(), if tick == 2 { 2 } else { 0 });
+            if tick == 1 {
+                down = hit(565.);
+                let mut input = InputState::default();
+                controls.apply(&view, &mut input, down);
+                assert_eq!(input.buttons, Pad::DOWN);
+            } else if tick == 2 {
+                for _ in 0..16 {
+                    let mut input = InputState::default();
+                    controls.apply(&view, &mut input, None);
+                    assert!(!input.buttons.contains(Pad::A));
+                }
+                assert_eq!(
+                    ui.hit((1121. / 1280., 581. / 720.), false),
+                    Some(Intent::Move(11))
+                );
+            } else if tick == 4 {
+                let mut input = InputState::default();
+                controls.apply(&view, &mut input, down);
+                assert!(input.buttons.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn inventory_sort_releases_the_list_before_accepting_sort_clicks() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut items = inventory_fixture();
         for (tick, sort, enabled) in [
             (1, None, true),
             (2, None, false),

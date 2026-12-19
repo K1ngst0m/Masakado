@@ -397,6 +397,15 @@ impl Controls {
                 None if to < v.count => (v.start + v.row, to),
                 _ => return,
             },
+            (View::Inventory(v), Intent::Preview(to))
+                if !v.keys.is_empty() && v.sort.is_none() && to < v.total =>
+            {
+                let current = v.start + v.row;
+                if current == to {
+                    return;
+                }
+                (current, to)
+            }
             (View::Inventory(v), Intent::Move(to)) if !v.keys.is_empty() => match v.sort {
                 Some(i) if to < 3 => (i, to),
                 None if (v.start..v.start + v.list.len()).contains(&to) => (v.start + v.row, to),
