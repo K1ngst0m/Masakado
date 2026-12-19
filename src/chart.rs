@@ -91,7 +91,10 @@ impl Chart {
             let (w, h) = (number(m, t + 20)?, number(m, t + 24)?);
             if (1..=64).contains(&w) && (1..=64).contains(&h) {
                 markers.push((
-                    half(m, t + 8)?,
+                    match half(m, t + 54)? {
+                        current @ 7000..=7999 => current,
+                        _ => half(m, t + 8)?,
+                    },
                     number(m, t + 12)? + w / 2,
                     number(m, t + 16)? + h / 2,
                 ))

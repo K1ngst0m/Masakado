@@ -283,7 +283,7 @@ impl Desktop {
                 mask: 0,
                 gain: 1.,
                 sharpness: 0.,
-                damage: None,
+                damage: ui.and_then(|v| v.damage.as_ref().map(|a| a.as_slice())),
             };
             s.display_top(&params)?
         };
@@ -350,7 +350,19 @@ impl Desktop {
             }
             let tex = overlay.as_mut().unwrap();
             if self.overlay_revision != ui.revision {
-                tex.update(None, ui.canvas.data(), 1280 * 4)?;
+                if let Some([[x, y, r, b]]) = ui
+                    .damage
+                    .filter(|_| self.overlay_revision.wrapping_add(1) == ui.revision)
+                {
+                    let start = (y * 1280 + x) as usize * 4;
+                    tex.update(
+                        sdl3::rect::Rect::new(x as i32, y as i32, r - x, b - y),
+                        &ui.canvas.data()[start..],
+                        1280 * 4,
+                    )?;
+                } else {
+                    tex.update(None, ui.canvas.data(), 1280 * 4)?;
+                }
                 self.overlay_revision = ui.revision;
             }
             let k = (dst.w / 1280.).min(dst.h / 720.);

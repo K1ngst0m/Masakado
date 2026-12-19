@@ -370,7 +370,7 @@ fn scaled(
     true
 }
 
-fn blit(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, opacity: f32) -> bool {
+pub(crate) fn blit(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, opacity: f32) -> bool {
     if w <= 0 || h <= 0 || !opacity.is_finite() {
         return false;
     }
@@ -420,6 +420,7 @@ fn models(t: &Title) -> Option<HashMap<u16, u16>> {
 }
 #[derive(Default)]
 pub struct Atlas {
+    eyes: Vec<Option<Pixmap>>,
     sprites: HashMap<&'static str, HashMap<(u16, u16), Pixmap>>,
     commands: HashMap<(&'static str, bool), [Pixmap; 2]>,
     bust: Vec<u8>,
@@ -460,6 +461,19 @@ impl Atlas {
                 }
             }
         }
+        // IV modulates these white glyphs at draw time. Their tint is
+        // fixed per map marker, so apply it once to premultiplied texels.
+        if let Some(icons) = a.sprites.get_mut("icon") {
+            for (id, rgb) in [(1, 0x218ed6u32), (12, 0x008252), (18, 0xb5ff84)] {
+                if let Some(sprite) = icons.get_mut(&(7, id)) {
+                    for pixel in sprite.data_mut().chunks_exact_mut(4) {
+                        for (c, tint) in pixel.iter_mut().zip(&rgb.to_be_bytes()[1..]) {
+                            *c = ((*c as u16 * *tint as u16 + 127) / 255) as u8;
+                        }
+                    }
+                }
+            }
+        }
         for (label, id) in [
             ("Skill", 36),
             ("Item", 38),
@@ -491,6 +505,16 @@ impl Atlas {
         ] {
             a.icon(label, true, "battlelow", id);
         }
+        // The 32x16 strips are a separate painting, not a crop of the bust.
+        a.eyes.push(image(t, "faceiconall", "icon_pc001"));
+        for (name, n) in [("faceiconall", 512), ("faceiconall_002", 128)] {
+            let sheet = image(t, "faceiconall", name);
+            for i in 0..n {
+                let rect = IntRect::from_xywh(i % 16 * 32, i / 16 * 16, 32, 16);
+                a.eyes
+                    .push(sheet.as_ref().and_then(|s| s.clone_rect(rect?)));
+            }
+        }
         a.prepare(t, 0);
         a
     }
@@ -513,6 +537,19 @@ impl Atlas {
             tile(&image, s.entries.get(20..)?)
         })();
         self.portraits.insert(species, pic);
+    }
+    /// Save previews and party rows use species IDs. Slot 0 is Flynn.
+    pub fn eye(&self, dst: &mut Pixmap, species: u16, rect: Box2, opacity: f32) -> bool {
+        self.models
+            .get(&species)
+            .is_some_and(|&key| self.eye_key(dst, key, rect, opacity))
+    }
+    /// A face atlas cell corresponds to its model, so use model + 1 here.
+    pub fn eye_key(&self, dst: &mut Pixmap, key: u16, rect: Box2, opacity: f32) -> bool {
+        self.eyes
+            .get(key as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|p| blit(dst, p, rect, opacity))
     }
     pub fn portrait(&self, dst: &mut Pixmap, species: u16, rect: Box2, opacity: f32) -> bool {
         self.portraits

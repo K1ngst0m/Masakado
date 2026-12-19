@@ -11,16 +11,37 @@ pub struct Battle {
     pub mode: u32,
     pub row: usize,
     pub commands: Vec<String>,
-    pub list: Vec<String>,
+    pub list: Vec<Entry>,
+    pub help: String,
     pub selected: usize,
     pub target: Option<usize>,
+    pub enemies: Option<crate::targets::Targets>,
+    pub order: [Option<u16>; 4],
     pub hits: [i32; 4],
     pub keys: Vec<Action>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    pub icon: Option<u16>,
+    pub detail: String,
+    pub id: Option<u32>,
+}
+impl Entry {
+    fn basic(name: &str, icon: u16) -> Self {
+        Self {
+            name: name.into(),
+            icon: Some(icon),
+            detail: "0 MP".into(),
+            id: None,
+        }
+    }
 }
 fn commands(actor: u32, count: u32) -> &'static [&'static str] {
     match (actor, count) {
         (0, 4) => &["Skill", "Item", "Flee", "Next"],
         (0, 6) => &["Skill", "Item", "Talk", "Swap", "Flee", "Next"],
+        (1..=3, 3) => &["Skill", "Flee", "Next"],
         (1..=3, 4) => &["Skill", "Swap", "Flee", "Next"],
         _ => &[],
     }
@@ -42,7 +63,7 @@ fn hit(m: &Memory, fx: u32, i: u32, h: &Hero) -> Option<i32> {
     ))
 }
 
-fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<String>, usize)> {
+fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<Entry>, usize)> {
     let count = m.plain_read32(q + 0x1f4)? as usize;
     let row = m.plain_read32(q + 0x1f8)? as usize;
     if row >= count || count > 10 {
@@ -56,10 +77,10 @@ fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<String>, 
         }
         ids.push(id);
     }
-    let mut labels = vec!["Attack    0 MP".into()];
+    let mut labels = vec![Entry::basic("Attack", 7)];
     match count.checked_sub(ids.len())? {
         1 => {}
-        2 if actor == 0 => labels.push("Shoot    0 MP".into()),
+        2 if actor == 0 => labels.push(Entry::basic("Shoot", 8)),
         _ => return None,
     }
     for id in ids {
@@ -71,11 +92,17 @@ fn skills(m: &Memory, q: u32, actor: u32, target: bool) -> Option<(Vec<String>, 
                 cost = delta.unsigned_abs()
             }
         }
-        labels.push(format!("{name}    {cost} MP"));
+        let flags = skill_flags(m, id)?;
+        labels.push(Entry {
+            name,
+            icon: Some((flags & 31) as u16),
+            detail: format!("{cost} MP"),
+            id: Some(id),
+        });
     }
     Some((labels, row))
 }
-fn items(m: &Memory, q: u32) -> Option<(Vec<String>, usize)> {
+fn items(m: &Memory, q: u32) -> Option<(Vec<Entry>, usize)> {
     let start = m.plain_read32(q + 0x2c4)?;
     let count = m.plain_read32(q + 0x2bc)?;
     let row = m.plain_read32(q + 0x2c0)?;
@@ -96,9 +123,18 @@ fn items(m: &Memory, q: u32) -> Option<(Vec<String>, usize)> {
         }
         let name = string(m, base + (id - 1) * 128, 32)?;
         let owned = half(m, s + 0x9962 + 2 * id)?;
-        rows.push(format!("{name}    ×{owned}"));
+        rows.push(Entry {
+            name,
+            icon: None,
+            detail: format!("×{owned}"),
+            id: None,
+        });
     }
     Some((rows, row as usize))
+}
+fn turn_order(ranks: [u16; 4]) -> [Option<u16>; 4] {
+    // Queue entries index party slots. Ignore transient duplicate ranks.
+    ranks.map(|v| (v < 4 && ranks.iter().filter(|&&r| r == v).count() == 1).then_some(v))
 }
 impl Battle {
     pub fn tag(&self) -> (&'static str, usize) {
@@ -124,9 +160,26 @@ impl Battle {
         for (i, h) in &members {
             hits[*i] = hit(m, q + 0x77c, *i as u32, h).unwrap_or_default()
         }
+        let order = turn_order(std::array::from_fn(|i| {
+            half(m, q + 0x34 + i as u32 * 2).unwrap_or(u16::MAX)
+        }));
+        let enemies = crate::targets::Targets::read(
+            mode,
+            q,
+            ptr(m, 0x435d90)?,
+            |id| {
+                table(m, 0, 0, 148).is_some_and(|(p, n)| {
+                    u32::from(id) < n && byte(m, p + 148 * u32::from(id) + 2) == Some(0x37)
+                })
+            },
+            |a| m.plain_read32(a),
+        );
         let mut b = Self {
+            enemies,
+            order,
             members,
             hits,
+            help: String::new(),
             mode,
             actor: actor as usize,
             row: 0,
@@ -166,13 +219,39 @@ impl Battle {
             ("Talk", 12 | 19)
                 if m.plain_read32(q + 0x320) == Some(1) && m.plain_read32(q + 0x324) == Some(0) =>
             {
-                Some((vec!["Scout".into()], 0))
+                Some((
+                    vec![Entry {
+                        name: "Scout".into(),
+                        icon: Some(14),
+                        detail: String::new(),
+                        id: None,
+                    }],
+                    0,
+                ))
             }
             _ => None,
         };
         if let Some((labels, selected)) = grid {
             b.selected = selected;
             b.list = labels;
+        }
+        if let Some(item) = b.list.get(b.selected) {
+            b.help = match item.id {
+                Some(id) => skill_help(m, id).unwrap_or_default(),
+                None if item.name == "Attack" => {
+                    "1 attack(s) with the Phys element\nTarget: 1 enemy".into()
+                }
+                None => String::new(),
+            }
+        }
+        if b.help.is_empty() && matches!(mode, 1 | 12) {
+            if let Some(root) = ptr(m, 0x43da2c) {
+                b.help = [
+                    string(m, root + 0x4d0, 64).unwrap_or_default(),
+                    string(m, root + 0x510, 64).unwrap_or_default(),
+                ]
+                .join("\n");
+            }
         }
         Some(b)
     }
@@ -185,8 +264,20 @@ mod tests {
     fn actor_changes_the_four_command_strip() {
         assert_eq!(commands(0, 4)[1], "Item");
         assert_eq!(commands(1, 4)[1], "Swap");
+        for actor in 1..=3 {
+            assert_eq!(commands(actor, 3), ["Skill", "Flee", "Next"]);
+        }
+        assert!(commands(0, 3).is_empty());
         assert_eq!(commands(0, 6)[2], "Talk");
         assert!(commands(4, 4).is_empty());
+    }
+    #[test]
+    fn order_follows_living_members_instead_of_party_indices() {
+        assert_eq!(
+            turn_order([65535, 2, 1, 0]),
+            [None, Some(2), Some(1), Some(0)]
+        );
+        assert_eq!(turn_order([0; 4]), [None; 4]);
     }
     #[test]
     fn hit_uses_effect_value_even_if_recovery_caps() {
@@ -211,4 +302,44 @@ pub(crate) fn skill(m: &Memory, id: u32) -> Option<(String, u32)> {
         return None;
     }
     Some((string(m, addr, 48)?, byte(m, at + 34)? as u32))
+}
+
+fn skill_flags(m: &Memory, id: u32) -> Option<u8> {
+    let (base, count) = table(m, 4, 0, 104)?;
+    if !(1..=count).contains(&id) {
+        return None;
+    }
+    byte(m, base + (id - 1) * 104 + 40)
+}
+fn skill_help(m: &Memory, id: u32) -> Option<String> {
+    let flags = skill_flags(m, id)?;
+    let (base, count) = table(m, 17, 1, 102)?;
+    if !(1..=count).contains(&id) {
+        return None;
+    }
+    let at = base + (id - 1) * 102;
+    if half(m, at)? as u32 != id {
+        return None;
+    }
+    let template = string(m, at + 2, 100)?;
+    let element = [
+        "Fire", "Ice", "Elec", "Force", "Almighty", "Light", "Dark", "Phys", "Gun", "Ailment",
+        "Healing", "Support", "Other",
+    ]
+    .get((flags & 31) as usize)?;
+    let target = [
+        "1 enemy",
+        "all enemies",
+        "1 ally",
+        "all allies",
+        "self",
+        "random enemies",
+        "random enemies",
+        "1 ally",
+    ]
+    .get((flags >> 5) as usize)?;
+    let desc = template
+        .replace("<help_prm 14>", element)
+        .replace("<help_prm 15>", target);
+    (!desc.contains('<') && desc != "Dummy").then_some(desc)
 }

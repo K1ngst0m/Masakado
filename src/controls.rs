@@ -19,6 +19,7 @@ pub enum Intent {
     Camp(usize),
     Battle(usize),
     Ally(usize),
+    Enemy(usize),
     Move(usize),
     Engage,
     Key(Pad),
@@ -101,6 +102,14 @@ impl Controls {
             (View::Lesson(v), Intent::Move(to)) if v.phase == 3 && to < v.staged.len() => {
                 (v.dest, to)
             }
+            (View::Battle(b), Intent::Enemy(to)) if b.mode == 19 => {
+                let Some(enemies) = &b.enemies else { return };
+                let Some(from) = enemies.single() else { return };
+                if to >= enemies.species.len() {
+                    return;
+                }
+                (from, to)
+            }
             (View::Battle(b), Intent::Ally(to))
                 if b.mode == 34
                     && b.target.is_some()
@@ -151,7 +160,11 @@ impl Controls {
                         Pad::UP
                     }
                 }
-                Intent::Camp(_) | Intent::Ally(_) | Intent::Battle(_) | Intent::Name(_) => {
+                Intent::Camp(_)
+                | Intent::Enemy(_)
+                | Intent::Ally(_)
+                | Intent::Battle(_)
+                | Intent::Name(_) => {
                     if from < to {
                         Pad::RIGHT
                     } else {

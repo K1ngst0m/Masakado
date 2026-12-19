@@ -11,6 +11,7 @@ mod pages;
 mod projection;
 #[path = "../engine/src/scene.rs"]
 mod scene;
+mod targets;
 mod ui;
 use options::Options;
 use sha2::{Digest, Sha256};
@@ -126,7 +127,7 @@ fn run() -> Result<()> {
             view = game::View::read(&s.memory);
             if !o.console {
                 if let Some(title) = s.title.as_ref() {
-                    ui.prepare(title, &view, &s.memory)
+                    ui.prepare(title, &view, &s.memory, frame)
                 }
             }
         }
