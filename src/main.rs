@@ -17,6 +17,7 @@ mod quest;
 #[path = "../engine/src/scene.rs"]
 mod scene;
 mod shop;
+mod status;
 mod stock;
 mod targets;
 mod town;
@@ -162,7 +163,7 @@ fn run() -> Result<()> {
         }
         completed = frame;
         if !o.console || o.trace {
-            view = game::View::read(&s.memory);
+            view.refresh(&s.memory);
             layout = layout_for(&view, &s.memory);
             if !o.console {
                 if let Some(title) = s.title.as_ref() {

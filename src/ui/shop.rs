@@ -3,7 +3,7 @@ use super::*;
 impl Ui {
     // Keep the merchant's lines, model and live transaction total visible.
     // The top-screen balance changes corners between shops.
-    fn shop_header(&mut self, title: &str, balance: u32) {
+    pub(super) fn sheet_header(&mut self, title: &str, right: &str) {
         self.canvas
             .data_mut()
             .copy_from_slice(self.panel.backdrop.data());
@@ -11,13 +11,7 @@ impl Ui {
         self.rect([20, 42, 1238, 54], 0x070b0d, 245);
         self.rect([20, 94, 1238, 2], 0xffa800, 255);
         self.align([35, 42, 490, 50], GOLD, 35., title, 0.);
-        self.align(
-            [964, 42, 277, 50],
-            PAPER,
-            32.,
-            &format!("Macca    {balance}"),
-            1.,
-        );
+        self.align([878, 42, 363, 50], PAPER, 32., right, 1.);
     }
 
     fn shop_quantity(&mut self, qty: u32, editable: bool) {
@@ -35,7 +29,7 @@ impl Ui {
         }
     }
 
-    fn shop_menu(&mut self, labels: &[String], selected: usize, title: &str) {
+    pub(super) fn shop_menu(&mut self, labels: &[String], selected: usize, title: &str) {
         let step = (380 / labels.len().max(1) as i32).min(58);
         let h = step * labels.len() as i32;
         let y = 326 - h / 2;
@@ -148,7 +142,7 @@ impl Ui {
     }
 
     pub(super) fn shop(&mut self, v: &crate::shop::Shop) {
-        self.shop_header(v.title, v.money);
+        self.sheet_header(v.title, &format!("Macca    {}", v.money));
         let appraisal = v.tag == "shop_appraise";
         let armor = v.equipment && v.items.first().is_some_and(|i| i.armor.is_some());
         let stat = match v.title {

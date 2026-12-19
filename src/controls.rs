@@ -18,6 +18,7 @@ pub enum Intent {
     Files(usize),
     Camp(usize),
     Roster(crate::stock::Cell),
+    History(usize),
     Battle(usize),
     Ally(usize),
     Enemy(usize),
@@ -119,6 +120,42 @@ impl Controls {
             {
                 (b.target.unwrap(), to)
             }
+            (View::Status(v), Intent::History(to)) => {
+                let crate::status::Content::History {
+                    entries,
+                    selected,
+                    sort: None,
+                } = &v.content
+                else {
+                    return;
+                };
+                if to >= entries.len() {
+                    return;
+                }
+                (*selected, to)
+            }
+            (View::Status(v), Intent::Roster(to)) => {
+                let crate::status::Content::Roster { grid, slots } = &v.content else {
+                    return;
+                };
+                if grid.sort.is_some() || to.index() >= slots.len() {
+                    return;
+                }
+                (v.row, to.index())
+            }
+            (View::Status(v), Intent::Move(to)) => {
+                let len = match &v.content {
+                    crate::status::Content::Roster { grid, .. } if grid.sort.is_some() => 6,
+                    crate::status::Content::History { sort: Some(_), .. } => 4,
+                    crate::status::Content::Skills { entries, .. }
+                    | crate::status::Content::Equipment(entries) => entries.len(),
+                    _ => return,
+                };
+                if to >= len {
+                    return;
+                }
+                (v.row, to)
+            }
             (View::Shop(v), Intent::Move(to)) => {
                 let Some(pair) = v.movement(to) else { return };
                 pair
@@ -195,7 +232,7 @@ impl Controls {
                         Pad::UP
                     }
                 }
-                Intent::Roster(_) if from / 4 != to / 4 => {
+                Intent::Roster(_) | Intent::History(_) if from / 4 != to / 4 => {
                     if from < to {
                         Pad::DOWN
                     } else {
@@ -203,6 +240,7 @@ impl Controls {
                     }
                 }
                 Intent::Roster(_)
+                | Intent::History(_)
                 | Intent::Camp(_)
                 | Intent::Enemy(_)
                 | Intent::Ally(_)

@@ -4,6 +4,7 @@ mod destinations;
 mod fill;
 mod mido;
 mod shop;
+mod status;
 use crate::{
     controls::Intent,
     game::{Action, View},
@@ -186,6 +187,22 @@ impl Ui {
         self.feedback.sample(view, m, frame);
         self.terrain.prepare(title, m);
         let members = match view {
+            View::Status(v) => {
+                if let crate::status::Content::History {
+                    entries, selected, ..
+                } = &v.content
+                {
+                    for &(id, _) in entries.iter().skip(selected / 36 * 36).take(36) {
+                        self.art.prepare(title, id);
+                    }
+                }
+                if let crate::status::Content::Roster { slots, .. } = &v.content {
+                    for h in slots.iter().flatten() {
+                        self.art.prepare(title, h.species);
+                    }
+                }
+                return;
+            }
             View::Skills(v) => {
                 for (h, _) in &v.list {
                     self.art.prepare(title, h.species);
@@ -860,6 +877,7 @@ impl Ui {
             View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
             View::Inventory(v) => self.inventory(v),
+            View::Status(v) => self.status(v),
             View::Shop(v) => self.shop(v),
             View::Book(v) => self.book(v),
             View::Mido(v) => self.mido(v),

@@ -15,6 +15,7 @@ pub enum View {
     Town(crate::town::Town),
     Challenges(crate::quest::Challenges),
     Shop(crate::shop::Shop),
+    Status(crate::status::Status),
     Book(crate::book::Book),
     Mido(crate::mido::Page),
     Camp(crate::camp::Camp),
@@ -169,6 +170,27 @@ fn name(m: &Memory) -> Option<View> {
     Some(View::Name { keys, row, phase })
 }
 impl View {
+    pub fn refresh(&mut self, m: &Memory) {
+        let next = Self::read(m);
+        // The grid relinquishes its rows before the incoming status tab
+        // publishes them. Keep the last valid sheet without its controls.
+        if let (Self::Status(sheet), Self::Hidden | Self::Actions(_) | Self::Status(_)) =
+            (&mut *self, &next)
+        {
+            if ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18)) == Some(20)
+                && (matches!(&next,Self::Status(v) if v.tag=="status_transition")
+                    || matches!(
+                        ptr(m, 0x43dcf0).and_then(|g| m.plain_read32(g + 0x1c)),
+                        Some(0 | 21)
+                    ))
+            {
+                sheet.tag = "status_transition";
+                sheet.keys.clear();
+                return;
+            }
+        }
+        *self = next;
+    }
     pub fn read(m: &Memory) -> Self {
         engage(m)
             .or_else(|| crate::shop::Shop::read(m).map(Self::Shop))
@@ -179,6 +201,7 @@ impl View {
             .or_else(|| pages::level(m))
             .or_else(|| pages::apps(m))
             .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
+            .or_else(|| crate::status::Status::read(m).map(Self::Status))
             .or_else(|| crate::camp::Camp::read(m))
             .or_else(|| Battle::read(m).map(Self::Battle))
             .or_else(|| title(m))
@@ -196,6 +219,7 @@ impl View {
                 Some(i) => ("quest_sort", i),
                 None => ("challenges", q.start + q.row),
             },
+            Self::Status(v) => (v.tag, v.row),
             Self::Shop(v) => (v.tag, v.cursor()),
             Self::Book(v) => (
                 v.tag,
@@ -303,6 +327,12 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [4, 0, 0x33, 0] => Action(Pad::Y, "Abandon"),
             [4, 0, 7, 0] => Action(Pad::Y, "Zoom out"),
             [3, 0, 11, 0] => Action(Pad::X, "Sort"),
+            [5, 0, 0x16, 0] => Action(Pad::L, "Equip"),
+            [6, 0, 0x16, 0] => Action(Pad::R, "Equip"),
+            [5, 0, 0x15, 0] => Action(Pad::L, "Skill"),
+            [6, 0, 0x19, 0] => Action(Pad::R, "Profile"),
+            [5, 0, 0x18, 0] => Action(Pad::L, "History"),
+            [1, 0, 0x48, 0] => Action(Pad::A, "Stock"),
             [5, 0, 25, 0] => Action(Pad::L, "Profile"),
             [6, 0, 21, 0] => Action(Pad::R, "Skill"),
             [6, 0, 5, 0] => Action(Pad::R, "Auto"),

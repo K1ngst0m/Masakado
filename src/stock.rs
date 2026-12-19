@@ -40,7 +40,7 @@ impl Stock {
         let phase = get(0x1c)?;
         let modal = phase == 15;
         match (camp, phase) {
-            (6, 1) | (11 | 15, 8) | (24, 8 | 4 | 6 | 15) | (42, 15) => (),
+            (6, 1) | (11 | 15 | 20, 8) | (20, 0 | 15 | 21) | (24, 8 | 4 | 6 | 15) | (42, 15) => (),
             _ => return None,
         }
         let sort = if modal {
@@ -127,6 +127,7 @@ impl Stock {
             None
         };
         let (selected, source) = match phase {
+            8 if camp == 20 => (parent(), None),
             8 => (Some(parent()?), None),
             6 => (
                 Some(grid(if compact { 0x9a4 } else { 0x940 }, false)?),

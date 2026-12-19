@@ -57,7 +57,7 @@ impl Book {
             return None;
         }
         let phase = w(0x14)?;
-        if !matches!(phase, 2 | 3 | 5..=8) || !matches!(w(0x30)?, 6 | 7) {
+        if !matches!(phase, 2 | 3 | 5..=8 | 10..=13) || !matches!(w(0x30)?, 6 | 7) {
             return None;
         }
         let start = w(0x54)?;
@@ -75,8 +75,10 @@ impl Book {
             (true, true) => ("register", "Register   /   Current stock"),
             (true, false) => ("registered", "Register   /   Previous entry"),
         };
-        let Some(View::Actions(keys)) = read_actions(m, true) else {
-            return None;
+        let keys = match read_actions(m, true) {
+            _ if phase >= 10 => Vec::new(),
+            Some(View::Actions(keys)) => keys,
+            _ => return None,
         };
         let mut rows = Vec::with_capacity(len as usize);
         for i in 0..len {
@@ -121,6 +123,7 @@ impl Book {
         };
         match phase {
             2 => {}
+            10..=13 => page.tag = "book_return",
             6 => {
                 let z = ptr(m, 0x43dd24)?;
                 let root = ptr(m, 0x43da2c)?;

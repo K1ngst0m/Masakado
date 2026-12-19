@@ -1,0 +1,347 @@
+//! IV character sheets. The main grid can stay allocated while another
+//! controller owns the right hand pane and its own selection.
+use crate::{
+    battle::{skill, skill_flags, skill_help, Entry},
+    game::{ptr, read_actions, string, Action, View},
+    pages::{byte, half, party, unit, Hero},
+    shop::Item,
+    stock::{Cell, Stock},
+};
+use zakuro_core::memory::Memory;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Status {
+    pub tag: &'static str,
+    pub name: String,
+    pub keys: Vec<Action>,
+    pub help: [String; 2],
+    pub row: usize,
+    pub content: Content,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Roster {
+        slots: Vec<Option<Hero>>,
+        grid: Stock,
+    },
+    Skills {
+        entries: Vec<Entry>,
+        future: Vec<Option<u16>>,
+        hero: bool,
+    },
+    Equipment(Vec<Entry>),
+    History {
+        entries: Vec<(u16, u16)>,
+        selected: usize,
+        sort: Option<usize>,
+    },
+    Profile {
+        lines: Vec<String>,
+        total: usize,
+    },
+}
+
+fn skill_icon(m: &Memory, id: u32) -> Option<u16> {
+    if (401..=500).contains(&id) {
+        return Some(13);
+    }
+    Some(u16::from(skill_flags(m, id)? & 31))
+}
+
+fn profile(m: &Memory, id: u16, first: usize) -> Option<(Vec<String>, usize)> {
+    let f = ptr(m, 0x493830 + 16 * 64)?;
+    let size = m.plain_read32(0x493834 + 16 * 64)?;
+    let i = u32::from(id);
+    if m.plain_read32(f + 4)? != u32::from_le_bytes(*b"MSG2") || i >= m.plain_read32(f + 16)? {
+        return None;
+    }
+    let at = f + 32 + 16 * i;
+    let n = m.plain_read32(at + 4)?;
+    let off = m.plain_read32(at + 8)?;
+    if m.plain_read32(at)? != i
+        || !(2..=8192).contains(&n)
+        || off.checked_add(n)? > size
+        || f.checked_add(size).is_none()
+    {
+        return None;
+    }
+    let mut lines = vec![];
+    let mut start = f + off;
+    for p in (start..start + n - 1).step_by(2) {
+        match half(m, p)?.swap_bytes() {
+            0xffff => {
+                if start < p {
+                    lines.push(string(m, start, (p - start) as usize)?);
+                }
+                break;
+            }
+            0xf801 => {
+                lines.push(string(m, start, (p - start) as usize)?);
+                start = p + 2;
+            }
+            _ => {}
+        }
+    }
+    let total = lines.len();
+    if first >= total {
+        return None;
+    }
+    Some((lines.into_iter().skip(first).take(8).collect(), total))
+}
+
+impl Status {
+    pub fn read(m: &Memory) -> Option<Self> {
+        let c = ptr(m, 0x43da90)?;
+        let mode = m.plain_read32(c + 0x18)?;
+        if !matches!(mode, 20 | 33 | 24) {
+            return None;
+        }
+        let s = ptr(m, 0x43e2ac)?;
+        let g = ptr(m, 0x43dcf0)?;
+        let h = ptr(m, 0x44e190)?;
+        let keys = match read_actions(m, true) {
+            Some(View::Actions(k)) => k,
+            _ => Vec::new(),
+        };
+        // Book has its own phase and can retain a different stock selection.
+        if mode == 33 {
+            let book = ptr(m, ptr(m, 0x43da10)? + 0x18)?;
+            if m.plain_read32(book + 0x14)? != 9 {
+                return None;
+            }
+            let name = crate::mido::Demon::read(m, half(m, h + 0x47e)?)?.name;
+            return Self::detail(m, s, h, name, keys);
+        }
+        if mode == 24 && m.plain_read32(g + 0x24)? != 21 {
+            return None;
+        }
+        let grid = Stock::read(g, s, ptr(m, 0x43dd24), mode, |p| m.plain_read32(p))?;
+        let mut slots = vec![None; 4];
+        for (i, member) in party(m)? {
+            slots[i] = Some(member);
+        }
+        for index in &grid.order {
+            slots.push(index.and_then(|i| unit(m, s, i)));
+        }
+        let row = grid.selected.map_or(0, Cell::index);
+        let name = slots
+            .get(row)?
+            .as_ref()
+            .map_or_else(String::new, |h| h.name.clone());
+        let mut help = [String::new(), String::new()];
+        let tag = "status";
+        if let Some(selected) = grid.sort {
+            let root = ptr(m, 0x43da2c)?;
+            help = [0x4d0, 0x510].map(|o| string(m, root + o, 64).unwrap_or_default());
+            return Some(Self {
+                tag: "status_sort",
+                name: "Sort".into(),
+                help,
+                keys,
+                row: selected,
+                content: Content::Roster { grid, slots },
+            });
+        }
+        if grid.phase == 8 && m.plain_read32(g + 0x24)? == 21 && byte(m, h + 0x3fc)? != 0 {
+            return Self::detail(m, s, h, name, keys);
+        }
+        // Both tab directions pass through G=0/21, and a one-tick
+        // cursor reset can also happen while crossing a stock row.
+        if matches!(m.plain_read32(h + 0x400)?, 1 | 2)
+            || grid.phase != 8
+            || grid.selected.is_none()
+            || byte(m, h + 0x3fc)? != 0
+        {
+            return Some(Self {
+                tag: "status_transition",
+                row,
+                name,
+                content: Content::Roster { grid, slots },
+                keys: vec![],
+                help,
+            });
+        }
+        if let Some(member) = slots.get(row)?.as_ref() {
+            help[0] = format!(
+                "Lv.{}    {}     HP   {} / {}     MP   {} / {}",
+                member.level, member.name, member.hp, member.max_hp, member.mp, member.max_mp
+            );
+        } else {
+            help[0] = "Select a party or stock member.".to_string();
+        }
+        Some(Self {
+            tag,
+            name,
+            keys,
+            help,
+            row,
+            content: Content::Roster { grid, slots },
+        })
+    }
+
+    fn detail(m: &Memory, s: u32, h: u32, name: String, keys: Vec<Action>) -> Option<Self> {
+        let mut help = Default::default();
+        let species = half(m, h + 0x47e)?;
+        let (tag, row, content) = match byte(m, h + 0x3fc)? {
+            1 => {
+                let count = m.plain_read32(h + 0x4f0)?;
+                let row = m.plain_read32(h + 0x4f4)? as usize;
+                if count > 8 || (row != 0 && row >= count as usize) {
+                    return None;
+                }
+                let mut entries = vec![];
+                for i in 0..count {
+                    let id = u32::from(half(m, h + 0x482 + 2 * i)?);
+                    let (name, cost) = skill(m, id)?;
+                    entries.push(Entry {
+                        id: Some(id),
+                        name,
+                        icon: skill_icon(m, id),
+                        detail: format!("{cost} MP"),
+                    });
+                    if i as usize == row {
+                        help = split(&skill_help(m, id).unwrap_or_default());
+                    }
+                }
+                let hero = species == 0xffff;
+                let mut future = vec![];
+                if !hero {
+                    // Only affinity icons are public before the lesson.
+                    for i in 0..8 {
+                        let id = u32::from(half(m, h + 0x4a2 + 2 * i)?);
+                        if !(1..=500).contains(&id) {
+                            break;
+                        }
+                        future.push(skill_icon(m, id));
+                    }
+                }
+                (
+                    "status_skills",
+                    row,
+                    Content::Skills {
+                        entries,
+                        hero,
+                        future,
+                    },
+                )
+            }
+            2 if species == 0xffff => {
+                let selected = m.plain_read32(h + 0x584)?;
+                let mut row = None;
+                let mut entries = vec![];
+                for k in 0..7 {
+                    let Some(item) = Item::equipped(m, s, k) else {
+                        continue;
+                    };
+                    if selected == k as u32 {
+                        row = Some(entries.len());
+                        help = split(&item.description(m));
+                    }
+                    entries.push(Entry {
+                        name: item.name,
+                        detail: crate::shop::GEAR[k].to_string(),
+                        id: None,
+                        icon: Some(item.icon),
+                    });
+                }
+                ("status_equip", row?, Content::Equipment(entries))
+            }
+            4 if species != 0xffff => {
+                let count = u32::from(half(m, h + 0x2230)?);
+                if count > 1280 {
+                    return None;
+                }
+                let selected = history_cursor(
+                    m.plain_read32(h + 0x225c)?,
+                    m.plain_read32(h + 0x2260)?,
+                    m.plain_read32(h + 0x2284)?,
+                    count,
+                )?;
+                let mut entries = Vec::with_capacity(count as usize);
+                for i in 0..count {
+                    let entry = h + 0xe30 + i * 4;
+                    let id = half(m, entry)?;
+                    let times = half(m, entry + 2)?;
+                    if id == 0 || id >= 1280 || times == 0 {
+                        return None;
+                    }
+                    entries.push((id, times));
+                }
+                let sort = if m.plain_read32(h + 0x400)? == 20 {
+                    let z = ptr(m, 0x43dd24)?;
+                    let cur = m.plain_read32(z + 0x7a8)?;
+                    if m.plain_read32(z + 0x798)? != 4 || cur >= 4 {
+                        return None;
+                    }
+                    let r = ptr(m, 0x43da2c)?;
+                    help = [0x4d0, 0x510].map(|o| string(m, r + o, 64).unwrap_or_default());
+                    Some(cur as usize)
+                } else {
+                    if let Some(&(id, _)) = entries.get(selected) {
+                        let unit = crate::mido::Demon::read(m, id)?;
+                        help[0] = format!("{}    {}", unit.race, unit.name);
+                    }
+                    None
+                };
+                let tag = if sort.is_some() {
+                    "history_sort"
+                } else {
+                    "history"
+                };
+                (
+                    tag,
+                    sort.unwrap_or(selected),
+                    Content::History {
+                        entries,
+                        selected,
+                        sort,
+                    },
+                )
+            }
+            5 if species != 0xffff => {
+                let row = m.plain_read32(h + 0x22cc)? as usize;
+                let (lines, total) = profile(m, species, row)?;
+                ("status_profile", row, Content::Profile { lines, total })
+            }
+            _ => return None,
+        };
+        let changing = matches!(m.plain_read32(h + 0x400)?, 1 | 2);
+        Some(Self {
+            tag: if changing { "status_transition" } else { tag },
+            row,
+            name,
+            keys: if changing { Vec::new() } else { keys },
+            help,
+            content,
+        })
+    }
+}
+
+fn split(text: &str) -> [String; 2] {
+    let mut parts = text.lines();
+    std::array::from_fn(|_| parts.next().unwrap_or_default().to_owned())
+}
+
+fn history_cursor(row: u32, scroll: u32, col: u32, count: u32) -> Option<usize> {
+    if count == 0 {
+        return Some(0);
+    }
+    if row >= 9 || col >= 4 || scroll > 320 {
+        return None;
+    }
+    let index = (row + scroll) * 4 + col;
+    (index < count).then_some(index as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_can_be_empty_or_scrolled() {
+        assert_eq!(history_cursor(0, 0, 1, 0), Some(0));
+        assert_eq!(history_cursor(0, 0, 1, 2), Some(1));
+        assert_eq!(history_cursor(0, 0, 2, 2), None);
+        assert_eq!(history_cursor(8, 1, 0, 37), Some(36));
+        assert_eq!(history_cursor(0, u32::MAX, 0, 1), None);
+    }
+}

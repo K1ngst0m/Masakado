@@ -7,7 +7,12 @@ impl Ui {
     pub fn detail_rect(&self) -> Option<[f32; 4]> {
         matches!(
             self.previous,
-            View::Challenges(_) | View::Book(_) | View::Skills(_) | View::Mido(_) | View::Shop(_)
+            View::Status(_)
+                | View::Challenges(_)
+                | View::Book(_)
+                | View::Skills(_)
+                | View::Mido(_)
+                | View::Shop(_)
         )
         .then_some([20., 110., 720., 432.])
     }

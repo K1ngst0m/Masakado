@@ -40,6 +40,10 @@ pub fn slots(count: usize) -> Option<&'static [usize]> {
     }
 }
 impl Item {
+    pub fn description(&self, m: &Memory) -> String {
+        crate::camp::description(m, self.id.into(), self.record)
+            .unwrap_or_else(|| self.name.clone())
+    }
     pub fn equipped(m: &Memory, s: u32, k: usize) -> Option<Self> {
         let id = half(m, s + 0x90 + 2 * k as u32)?;
         Item::read(m, s, id, false, false)
@@ -159,8 +163,7 @@ impl Shop {
     }
     fn item_help(&mut self, m: &Memory) -> Option<()> {
         let entry = self.items.get(self.row)?;
-        let description = crate::camp::description(m, entry.id.into(), entry.record)
-            .unwrap_or_else(|| entry.name.clone());
+        let description = entry.description(m);
         let mut lines = description.lines();
         self.help = std::array::from_fn(|_| lines.next().unwrap_or_default().to_owned());
         Some(())
