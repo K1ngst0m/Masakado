@@ -1,4 +1,7 @@
-use crate::game::View;
+use crate::{
+    game::View,
+    stock::{Cell, Stock},
+};
 use zakuro_core::services::hid::{InputState, PadState as Pad};
 
 #[derive(Default)]
@@ -35,13 +38,45 @@ pub enum Intent {
 // A grey cell can still be inspected. Its cursor and its confirm
 // permission come from different parts of the guest roster controller.
 pub(crate) fn focusable(grid: &crate::stock::Stock, cell: crate::stock::Cell) -> bool {
-    use crate::stock::Cell;
     grid.selected.is_some()
         && grid.sort.is_none()
         && match cell {
             Cell::Party(i) => i < 4 && (grid.phase == 8 || grid.phase == 4 && i != 0),
             Cell::Stock(i) => i < grid.capacity && matches!(grid.phase, 8 | 6),
         }
+}
+
+// IV paginates the large stock cards in two banks of twelve. Both
+// banks are visible on the host. Move through an edge of the first row
+// to reach the other bank, even when its last row is only partly full.
+fn roster_direction(g: &Stock, from: Cell, to: Cell) -> Pad {
+    if let (Cell::Stock(i), Cell::Stock(j)) = (from, to) {
+        if !g.compact && i / 12 != j / 12 {
+            if i % 12 >= 4 {
+                return Pad::UP;
+            }
+            return if i % 4 < 2 || g.capacity < 16 {
+                Pad::LEFT
+            } else {
+                Pad::RIGHT
+            };
+        }
+        if i < j && j / 4 * 4 + i % 4 >= g.capacity {
+            return Pad::LEFT;
+        }
+    }
+    let (a, b) = (from.index(), to.index());
+    if a / 4 != b / 4 {
+        if a < b {
+            Pad::DOWN
+        } else {
+            Pad::UP
+        }
+    } else if a < b {
+        Pad::RIGHT
+    } else {
+        Pad::LEFT
+    }
 }
 
 // Centres of the IV entry sheet on the 320x240 touch screen. A key may
@@ -87,6 +122,25 @@ impl Controls {
             i.touch = Some((160, 120));
             self.pulse -= 1;
         }
+        let roster = match view {
+            View::Camp(c) => Some(&c.stock),
+            View::Status(crate::status::Status {
+                content: crate::status::Content::Roster { grid, .. },
+                ..
+            }) => Some(grid),
+            _ => None,
+        };
+        // A page turn ignores input for roughly twenty ticks. Resume only
+        // the pending destination, and let any live input cancel it.
+        if roster.is_some_and(|g| g.phase == 3)
+            && matches!(self.goal, Some(Intent::Roster(_)))
+            && i.buttons.is_empty()
+            && i.touch.is_none()
+            && click.is_none()
+        {
+            self.cooldown = 0;
+            return;
+        }
         let page = (
             match view {
                 View::Mido(v) if v.tag == "fusion_recommended" => "mido",
@@ -94,12 +148,7 @@ impl Controls {
             },
             match view {
                 View::Battle(b) => b.actor,
-                View::Camp(c) => c.stock.phase as usize,
-                View::Status(crate::status::Status {
-                    content: crate::status::Content::Roster { grid, .. },
-                    ..
-                }) => grid.phase as usize,
-                _ => 0,
+                _ => roster.map_or(0, |grid| grid.phase as usize),
             },
         );
         if !i.buttons.is_empty() || i.touch.is_some() || self.page != Some(page) {
@@ -259,24 +308,6 @@ impl Controls {
                 }
                 (v.row, to)
             }
-            (View::Status(v), Intent::Roster(to)) => {
-                let crate::status::Content::Roster { grid, slots } = &v.content else {
-                    return;
-                };
-                if !focusable(grid, to) || to.index() >= slots.len() || v.tag == "status_transition"
-                {
-                    return;
-                }
-                let Some(from) = grid.selected else { return };
-                if from == to
-                    && grid
-                        .recipients
-                        .is_some_and(|mask| mask & (1 << to.index()) == 0)
-                {
-                    return;
-                }
-                (from.index(), to.index())
-            }
             (View::Status(v), Intent::Move(to)) => {
                 let len = match &v.content {
                     crate::status::Content::Roster { grid, .. }
@@ -349,15 +380,31 @@ impl Controls {
             {
                 (c.stock.sort.unwrap(), to)
             }
-            (View::Camp(c), Intent::Roster(to)) if !c.keys.is_empty() => {
-                let Some(from) = c.stock.selected else {
+            (_, Intent::Roster(to)) => {
+                let Some(grid) = roster.filter(|grid| focusable(grid, to)) else {
                     return;
                 };
+                if matches!(view, View::Camp(c) if c.keys.is_empty())
+                    || matches!(view, View::Status(s) if s.tag == "status_transition")
+                    || matches!(view, View::Status(crate::status::Status {
+                        content: crate::status::Content::Roster { slots, .. }, ..
+                    }) if to.index() >= slots.len())
+                {
+                    return;
+                }
+                let Some(from) = grid.selected else { return };
                 if from == to
-                    && c.stock
+                    && grid
                         .recipients
                         .is_some_and(|mask| mask & (1 << to.index()) == 0)
                 {
+                    return;
+                }
+                if from != to {
+                    self.goal = Some(intent);
+                    self.key = roster_direction(grid, from, to);
+                    self.cooldown = 8;
+                    i.buttons = self.key;
                     return;
                 }
                 (from.index(), to.index())
@@ -423,15 +470,14 @@ impl Controls {
                         Pad::UP
                     }
                 }
-                Intent::Roster(_) | Intent::History(_) if from / 4 != to / 4 => {
+                Intent::History(_) if from / 4 != to / 4 => {
                     if from < to {
                         Pad::DOWN
                     } else {
                         Pad::UP
                     }
                 }
-                Intent::Roster(_)
-                | Intent::History(_)
+                Intent::History(_)
                 | Intent::Camp(_)
                 | Intent::Enemy(_)
                 | Intent::Ally(_)

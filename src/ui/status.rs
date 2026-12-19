@@ -318,6 +318,52 @@ mod tests {
     }
 
     #[test]
+    fn cross_page_click_waits_for_the_guest_and_yields_to_manual_input() {
+        for cancel in [false, true] {
+            let mut c = Controls::default();
+            let mut input = InputState::default();
+            let destination = Intent::Roster(Cell::Stock(14));
+            c.apply(
+                &swap(8, Cell::Stock(3), false),
+                &mut input,
+                Some(destination),
+            );
+            assert_eq!(input.buttons, Pad::RIGHT);
+            for i in 0..22 {
+                let manual = if i == 10 && cancel {
+                    Pad::B
+                } else {
+                    Pad::empty()
+                };
+                input.buttons = manual;
+                c.apply(&swap(3, Cell::Stock(3), false), &mut input, None);
+                assert_eq!(input.buttons, manual);
+            }
+            c.apply(&swap(8, Cell::Stock(15), false), &mut input, None);
+            assert_eq!(input.buttons, if cancel { Pad::empty() } else { Pad::LEFT });
+        }
+    }
+    #[test]
+    fn compact_stock_keeps_one_continuous_grid() {
+        for (source, to, compact, expected) in [
+            (0, 15, false, Pad::LEFT),
+            (3, 15, false, Pad::RIGHT),
+            (23, 0, false, Pad::UP),
+            (15, 0, false, Pad::RIGHT),
+            (3, 15, true, Pad::DOWN),
+            (15, 3, true, Pad::UP),
+        ] {
+            let mut input = InputState::default();
+            Controls::default().apply(
+                &swap(8, Cell::Stock(source), compact),
+                &mut input,
+                Some(Intent::Roster(Cell::Stock(to))),
+            );
+            assert_eq!(input.buttons, expected);
+        }
+    }
+
+    #[test]
     fn exchange_clicks_follow_the_active_section_after_zoom() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         for (tick, phase, small) in [(0, 8, false), (1, 6, false), (2, 6, true), (3, 4, true)] {

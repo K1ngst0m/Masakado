@@ -253,6 +253,37 @@ impl View {
         if matches!(&next, Self::Hidden | Self::Actions(_))
             || matches!(&next, Self::Status(v) if v.tag == "status_transition")
         {
+            // G slides a page for about 20 ticks or deactivates its
+            // cursor for two ticks between rows. Preserve the outgoing
+            // sheet without clicks until the destination is published.
+            let roster = match &mut *self {
+                Self::Status(crate::status::Status {
+                    content: crate::status::Content::Roster { grid, .. },
+                    keys,
+                    ..
+                }) => Some((grid, keys)),
+                Self::Camp(c) => Some((&mut c.stock, &mut c.keys)),
+                _ => None,
+            };
+            if let Some((grid, keys)) = roster {
+                if matches!(grid.phase, 3 | 6 | 8)
+                    && ptr(m, 0x43dcf0).is_some_and(|g| {
+                        let cursor = match (m.plain_read32(g + 0x1c), grid.compact) {
+                            (Some(3), false) => return grid.capacity > 12,
+                            (Some(8), false) => 0xa08,
+                            (Some(8), true) => 0xa6c,
+                            (Some(6), false) => 0x940,
+                            (Some(6), true) => 0x9a4,
+                            _ => return false,
+                        };
+                        m.plain_read32(g + cursor) == Some(6)
+                    })
+                {
+                    grid.phase = 3;
+                    keys.clear();
+                    return;
+                }
+            }
             // During a return from a field cast, the guest closes the
             // button strip before handing the cursor back to the parent.
             // Keep the outgoing page read-only while the templates change.

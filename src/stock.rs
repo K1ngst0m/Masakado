@@ -137,7 +137,22 @@ impl Stock {
             if has_party && r == 0 {
                 return Some(Cell::Party(col));
             }
-            let index = (r - usize::from(has_party)) * 4 + col;
+            // Full-size cards page horizontally after three rows. The
+            // compact grid already includes every row and can retain the
+            // previous full-size page number. Order and masks are absolute.
+            let local = (r - usize::from(has_party)) * 4 + col;
+            let index = if !compact && capacity > 12 {
+                if local >= 12 {
+                    return None;
+                }
+                match get(0x2c)? {
+                    0 => local,
+                    1 => local + 12,
+                    _ => return None,
+                }
+            } else {
+                local
+            };
             (index < capacity).then_some(Cell::Stock(index))
         };
         // In battle a demon begins with its party slot already committed.
@@ -379,6 +394,55 @@ mod tests {
             assert_eq!(cursor(7, 3, 1), Some(Cell::Stock(9)));
             assert_eq!(cursor(7, 3, 2), None);
             assert_eq!(cursor(7, 0, 1), Some(Cell::Party(1)));
+        }
+    }
+
+    #[test]
+    fn second_page_and_compact_grid_select_the_same_absolute_slot() {
+        for (mode, phase) in [(20, 8), (24, 8), (24, 6), (11, 8), (15, 8), (25, 8)] {
+            for compact in [false, true] {
+                let base = match (phase, compact) {
+                    (6, false) => 0x940,
+                    (6, true) => 0x9a4,
+                    (_, false) => 0xa08,
+                    (_, true) => 0xa6c,
+                };
+                let read = |page, row, col| {
+                    Stock::read(0x100, 0x1000, None, mode, |p| {
+                        if p == 0xa194 {
+                            return Some(0x10ffff00);
+                        }
+                        Some(match p - 0x100 {
+                            0x1c => phase,
+                            0x28 => 2,
+                            0x2c => page,
+                            0x40 => u32::from(compact) << 16,
+                            0x670 => 1,
+                            0x738 => 0,
+                            0x7b0 => 4,
+                            0x7b4 => 1,
+                            0x740..=0x7a8 => u32::MAX,
+                            a if a == base => 7,
+                            a if a == base + 0x20 => row,
+                            a if a == base + 0x48 => col,
+                            _ => 0,
+                        })
+                    })
+                };
+                let row = 3 * u32::from(compact) + u32::from(phase != 6);
+                let g = read(1, row, 3).unwrap();
+                assert_eq!(g.selected, Some(Cell::Stock(15)));
+                assert_eq!(g.order[15], Some(4));
+                assert_eq!(g.source, (phase == 6).then_some(Cell::Party(1)));
+                assert_eq!(g.recipients, (mode != 20).then_some(1 << 19));
+                if phase != 6 {
+                    assert_eq!(read(1, 0, 3).unwrap().selected, Some(Cell::Party(3)));
+                }
+                if !compact {
+                    assert_eq!(read(0, row, 3).unwrap().selected, Some(Cell::Stock(3)));
+                    assert_eq!(read(1, row + 1, 3).and_then(|g| g.selected), None);
+                }
+            }
         }
     }
 
