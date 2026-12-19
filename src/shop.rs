@@ -239,8 +239,17 @@ impl Shop {
                     let selected = m.plain_read32(z + 0x7a8)?;
                     let labels: &[&str] = if page.sale {
                         &["Item Type", "Price", "On Hand", "Effect"]
-                    } else {
+                    } else if k == 7 {
                         &["New Product", "Price", "Alphabetic", "Item Type", "On Hand"]
+                    } else {
+                        &[
+                            "New Product",
+                            "Price",
+                            "Alphabetic",
+                            "Item Type",
+                            "On Hand",
+                            "Effect",
+                        ]
                     };
                     if count as usize != labels.len() || selected >= count {
                         return None;
