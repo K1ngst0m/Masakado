@@ -8,17 +8,40 @@ const FOOT: i32 = 708;
 // target left of centre has its plate on the right, clear of the party.
 // Immediate draws run synchronously on the guest thread.
 thread_local! {
+    static ACTION_LABEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static INFO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LEFT_PLATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub fn observe_battle(
-    _: f32,
+    label_y: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
     use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
-    if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
+    if vertices.len() != 4 {
+        return;
+    }
+    // IV scales the frame, letters and element icon around a common
+    // pivot (95,13) at (200,197). Place that pivot to the right of the
+    // formation, below the turn ribbon and above Auto and the ticker.
+    let [sx, _, _, tx] = vs.float_uniforms[1];
+    let [_, sy, _, ty] = vs.float_uniforms[0];
+    if (-0.0056..=-0.0043).contains(&sx)
+        && (tx + 95. * sx).abs() < 0.00001
+        && (ty + 13. * sy + 77. / 120.).abs() < 0.00001
+        && (sy * 120. - sx * 200.).abs() < 0.00001
+    {
+        ACTION_LABEL.set(true);
+        // Cancel the guest scale only for this translation. The entrance
+        // pulse still scales the entire label as one piece.
+        for vertex in vertices {
+            vertex[0][0] -= (72. / 200.) / sx;
+            vertex[0][1] += ((197. - label_y) / 120.) / sy;
+        }
+        return;
+    }
+    if vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
     let [x, y, z, ..] = vertices[0][0];
@@ -53,52 +76,44 @@ pub fn observe_battle(
 
 #[derive(Default)]
 pub(super) struct Clearance {
+    auto_label: u8,
     plate: u8,
-    banner: u8,
     offset: i32,
     info: u8,
     info_lift: i32,
 }
 impl Clearance {
-    pub(super) fn sample(
-        &mut self,
-        view: &View,
-        m: &zakuro_core::memory::Memory,
-        height: i32,
-    ) -> bool {
+    pub(super) fn sample(&mut self, view: &View, height: i32) -> bool {
         let plate = LEFT_PLATE.replace(false);
         let info = INFO.replace(false);
+        let label = ACTION_LABEL.replace(false);
         let View::Battle(b) = view else {
             let changed = self.offset != 0 || self.info_lift != 0;
             *self = Self::default();
             return changed;
         };
-        let banner =
-            crate::game::ptr(m, 0x439ca8).and_then(|p| m.plain_read32(p + 0xc9d8)) == Some(1);
+        // B can stop Auto in the middle of an attack. Keep its label in
+        // the same place until both original and interpolated draws finish.
+        if b.auto || info || (label && self.auto_label > 0) {
+            self.auto_label = 4;
+        } else {
+            self.auto_label = self.auto_label.saturating_sub(1);
+        }
         let previous = self.info_lift;
         self.info = if info { 6 } else { self.info.saturating_sub(1) };
-        self.advance(plate, banner, b.mode == 28, height) || self.info_lift != previous
+        self.advance(plate, height) || self.info_lift != previous
     }
-    fn advance(&mut self, plate: bool, banner: bool, handoff: bool, height: i32) -> bool {
-        // A draw reaches the display two ticks later. Keep the last left
-        // plate clear until the next picture, and bridge confirmation to
-        // the attack banner without bobbing down and up between them.
-        if plate {
-            self.plate = 4;
-        } else if !handoff || banner {
-            self.plate = self.plate.saturating_sub(1);
-        }
-        self.banner = if banner {
-            12
+    fn advance(&mut self, plate: bool, height: i32) -> bool {
+        // Allow for the top screen's presentation delay after the last plate.
+        self.plate = if plate {
+            4
         } else {
-            self.banner.saturating_sub(1)
+            self.plate.saturating_sub(1)
         };
         let lift = |top: i32| FOOT - ((720 - height) / 2 + height * top / 240 - 12);
         let info = if self.info > 0 { lift(220).max(0) } else { 0 };
         self.info_lift += (info - self.info_lift).clamp(-20, 22);
-        let target = if self.banner > 0 {
-            lift(182)
-        } else if self.plate > 0 {
+        let target = if self.plate > 0 {
             lift(192)
         } else {
             self.info_lift
@@ -129,6 +144,13 @@ fn target_help(help: &str, basic: bool) -> Option<(&str, &str)> {
 }
 
 impl Ui {
+    pub(crate) fn action_label_y(&self) -> f32 {
+        if self.clearance.auto_label > 0 {
+            179.
+        } else {
+            212.
+        }
+    }
     pub(super) fn show_targets(&self, t: &Targets) -> bool {
         // A horde is a single command target even when drawn as five
         // enemies. Only expand a list for a real selection or on demand.
@@ -391,6 +413,74 @@ mod tests {
     }
 
     #[test]
+    fn action_label_keeps_its_pivot_through_the_turn_change() {
+        use zakuro_gpu::shader::ShaderUnit;
+        let mut vs = ShaderUnit::new();
+        // First frame, maximum overshoot, settled. The frame, glyphs
+        // and element icon are submitted separately with the same pivot.
+        for (sx, tx, sy, ty) in [
+            (-0.004375, 0.41562504, -0.007291667, -0.5468751),
+            (-0.0055, 0.52250004, -0.009166667, -0.52250004),
+            (-0.005, 0.47500002, -0.008333334, -0.5333334),
+        ] {
+            vs.float_uniforms[0] = [0., sy, 0., ty];
+            vs.float_uniforms[1] = [sx, 0., 0., tx];
+            for (x, y, z) in [
+                (0., 0., 155.),
+                (95., 13., 146.),
+                (51., 8., 135.),
+                (192., 28., 155.),
+            ] {
+                let mut quad = [[[0.; 4]; 16]; 4];
+                quad[0][0] = [x, y, z / 256., 1.];
+                let original = quad;
+                for center in [179., 212.] {
+                    let mut quad = original;
+                    observe_battle(center, &[0; 256], &vs, &mut quad);
+                    let [vx, vy, ..] = quad[0][0];
+                    let dx = (1. - (sx * vx + tx)) * 200.;
+                    let dy = (1. - (sy * vy + ty)) * 120.;
+                    assert!((dx - 272. - (x - 95.) * (-200. * sx)).abs() < 0.001);
+                    assert!((dy - center - (y - 13.) * (-120. * sy)).abs() < 0.001);
+                    for (w, h) in [(1280., 720.), (1280., 800.), (1680., 720.)] {
+                        assert!((dx / 400. - 0.5) * w + 640. > 487.);
+                        assert!(dy > 152. && dy < 230.);
+                        if center == 179. {
+                            assert!(dy * h / 240. < 220. * h / 240. - 52.);
+                        }
+                    }
+                    assert!(ACTION_LABEL.replace(false));
+                }
+                vs.float_uniforms[0][3] += 0.1;
+                let mut unrelated = original;
+                observe_battle(212., &[0; 256], &vs, &mut unrelated);
+                assert_eq!(unrelated, original);
+                vs.float_uniforms[0][3] = ty;
+            }
+        }
+    }
+    #[test]
+    fn stopping_auto_does_not_displace_an_active_action_label() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut view = View::Battle(Battle {
+            auto: true,
+            ..Default::default()
+        });
+        ui.clearance.sample(&view, 800);
+        if let View::Battle(b) = &mut view {
+            b.auto = false;
+        }
+        for tick in 0..20 {
+            ACTION_LABEL.set(tick % 2 == 0);
+            ui.clearance.sample(&view, 800);
+            assert_eq!(ui.action_label_y(), 179.);
+        }
+        for _ in 0..4 {
+            ui.clearance.sample(&view, 800);
+        }
+        assert_eq!(ui.action_label_y(), 212.);
+    }
+    #[test]
     fn only_the_guest_left_plate_requests_space() {
         use zakuro_gpu::{
             registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG},
@@ -428,7 +518,7 @@ mod tests {
             let c = &mut ui.clearance;
             c.info = 6;
             for _ in 0..3 {
-                c.advance(false, false, false, height);
+                c.advance(false, height);
             }
             let boundary = (720 - height) / 2 + height * 220 / 240;
             assert!(c.bottom() + 9 < boundary);
@@ -440,7 +530,7 @@ mod tests {
             assert_eq!(at(704), None);
             ui.clearance.info = 0;
             for _ in 0..4 {
-                ui.clearance.advance(false, false, false, height);
+                ui.clearance.advance(false, height);
             }
             assert_eq!(ui.clearance.bottom(), FOOT);
         }
@@ -450,26 +540,21 @@ mod tests {
         for (height, step) in [(720, 48), (768, 44), (800, 40)] {
             let mut c = Clearance::default();
             for _ in 0..32 {
-                assert!(!c.advance(false, false, false, height));
+                assert!(!c.advance(false, height));
             }
             assert_eq!(c.bottom(), 708);
             for i in 0..3 {
                 let old = c.bottom();
-                c.advance(i % 2 == 0, false, false, height);
+                c.advance(i % 2 == 0, height);
                 assert!((1..=step).contains(&(old - c.bottom())));
             }
             let raised = c.bottom();
             assert!(raised + 9 < (720 - height) / 2 + height * 192 / 240);
-            for _ in 0..16 {
-                assert!(!c.advance(false, false, true, height));
-            }
-            c.advance(false, true, true, height);
-            assert!(c.bottom() <= raised);
-            for _ in 0..11 {
-                assert!(!c.advance(false, false, false, height));
+            for _ in 0..3 {
+                assert!(!c.advance(false, height));
             }
             for _ in 0..10 {
-                c.advance(false, false, false, height);
+                c.advance(false, height);
             }
             assert_eq!(c.bottom(), 708);
         }
