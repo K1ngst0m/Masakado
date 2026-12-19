@@ -88,3 +88,96 @@ fn unpack(src: &Pixmap) -> Option<Pixmap> {
     }
     Some(out)
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Terminal {
+    pub origin: String,
+    pub rows: Vec<String>,
+    pub first: usize,
+    pub count: usize,
+    pub row: usize,
+    pub keys: Vec<Action>,
+    pub help: [String; 2],
+}
+
+fn terminal_window(count: usize, first: usize, row: usize) -> Option<std::ops::Range<usize>> {
+    if !(1..=20).contains(&count) || first >= count || row >= (count - first).min(10) {
+        return None;
+    }
+    Some(first..count.min(first + 10))
+}
+
+impl Terminal {
+    pub fn read(m: &Memory) -> Option<Self> {
+        use crate::pages::byte;
+        // The terminal task survives travel. The grid remains populated
+        // under Burroughs's dialogue and is also used by sort menus.
+        let t = ptr(m, 0x432ce0)?;
+        if m.plain_read32(t + 0x10)? != 6 {
+            return None;
+        }
+        let g = ptr(m, 0x43dd24)?;
+        if m.plain_read32(g + 0x744)? != 2 || byte(m, g + 0x74e)? != 2 {
+            return None;
+        }
+        let count = m.plain_read32(g + 0x754)? as usize;
+        if m.plain_read32(t + 0x5e4)? as usize != count {
+            return None;
+        }
+        let first = m.plain_read32(g + 0x7ac)? as usize;
+        let row = m.plain_read32(g + 0x7a8)? as usize;
+        let window = terminal_window(count, first, row)?;
+        let index = u32::from(byte(m, t + 9)?);
+        if index >= 20 {
+            return None;
+        }
+        const BASE: u32 = 0x432cf8;
+        let origin = string(m, BASE + 36 * index + 6, 26)?;
+        let mut rows = Vec::with_capacity(window.len());
+        for i in window {
+            let key = byte(m, g + 0x758 + i as u32)?;
+            let record = m.plain_read32(t + 0x594 + 4 * i as u32)?;
+            let offset = record.checked_sub(BASE)?;
+            if offset >= 20 * 36 || offset % 36 != 0 {
+                return None;
+            }
+            // Key 61 has a player-supplied label. The help text still
+            // refers to Mikado, even after the terminal is renamed.
+            let label = if key == 61 {
+                string(m, ptr(m, 0x43e2ac)? + 0x1f8e8, 24)?
+            } else {
+                string(m, record + 6, 26)?
+            };
+            if label.is_empty() {
+                return None;
+            }
+            rows.push(label);
+        }
+        let root = ptr(m, 0x43da2c)?;
+        let View::Actions(keys) = crate::game::read_actions(m, true)? else {
+            return None;
+        };
+        if !keys.iter().any(|a| a.1 == "Exit") || !keys.iter().any(|a| a.1 == "OK") {
+            return None;
+        }
+        let help = [0x4d0, 0x510].map(|off| string(m, root + off, 64).unwrap_or_default());
+        Some(Self {
+            origin,
+            rows,
+            first,
+            count,
+            row,
+            keys,
+            help,
+        })
+    }
+}
+
+#[test]
+fn terminal_cursor_is_relative_to_the_visible_rows() {
+    assert_eq!(terminal_window(1, 0, 0), Some(0..1));
+    assert_eq!(terminal_window(15, 4, 9), Some(4..14));
+    assert_eq!(terminal_window(15, 5, 10), None);
+    assert_eq!(terminal_window(0, 0, 0), None);
+    assert_eq!(terminal_window(15, usize::MAX, 0), None);
+}

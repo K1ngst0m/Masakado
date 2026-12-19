@@ -330,3 +330,86 @@ impl Ui {
         self.actions_at(&v.keys, 1253, 652);
     }
 }
+
+impl Ui {
+    pub(super) fn terminal(&mut self, t: &crate::town::Terminal) {
+        let x = 813;
+        let w = 426;
+        let step = 46;
+        let height = t.rows.len() as i32 * step;
+        let y = 322 - height / 2;
+        self.actions_at(&t.keys, x + w, 6);
+        self.rect([x - 6, y - 46, w + 12, height + 121], 0, 240);
+        self.iv_text([x, y - 42, w, 30], 0xffffff, &t.origin, 0.5);
+        self.rect([x, y - 7, w, 3], 0xf9a800, 255);
+        self.silver_paper([x, y, w, height]);
+        let gutter = if t.count > t.rows.len() { 26 } else { 0 };
+        if gutter != 0 {
+            self.scroll_track([x + w - 25, y, 24, height], t.first, t.rows.len(), t.count);
+        }
+        for (i, label) in t.rows.iter().enumerate() {
+            let top = y + i as i32 * step;
+            let active = i == t.row;
+            let inset = if active {
+                (6. * (1. - self.motion.lift(t.first + i))).round() as i32
+            } else {
+                6
+            };
+            let b = [x + inset, top, w - 2 * inset - gutter, step];
+            if active {
+                self.rect(b, 0, 255);
+                self.rect([b[0], top + step - 3, b[2], 3], 0xc3080a, 255);
+            }
+            self.iv_text(
+                [x + 8, top + 7, w - 16 - gutter, 30],
+                if active { 0xffffff } else { 0 },
+                label,
+                0.5,
+            );
+            self.hits.push((b, Intent::Move(t.first + i)));
+        }
+        let foot = y + height + 5;
+        self.art
+            .sprite(&mut self.canvas, "common", 0, 0, [x, foot, w, 64], 1.);
+        for (i, line) in t.help.iter().enumerate() {
+            let offset = if t.help[1].is_empty() {
+                17
+            } else {
+                3 + 30 * i as i32
+            };
+            self.iv_text([x + 10, foot + offset, w - 20, 28], 0, line, 0.);
+        }
+    }
+}
+
+#[test]
+fn terminal_confirm_and_dialogue_do_not_share_a_destination_hit() {
+    use crate::controls::Controls;
+    use zakuro_core::services::hid::InputState;
+
+    let mut ui = Ui::new(None, 1.6).unwrap();
+    let view = View::Terminal(crate::town::Terminal {
+        origin: "Sky".into(),
+        rows: vec!["Mikado".into()],
+        first: 0,
+        count: 1,
+        row: 0,
+        keys: vec![Action(Pad::B, "Exit"), Action(Pad::A, "OK")],
+        help: ["Go to the Mikado Terminal.".into(), String::new()],
+    });
+    let location = (1030. / 1280., 322. / 720.);
+    let mut controls = Controls::default();
+    ui.update(&view, 1, None);
+    let hit = ui.hit(location, false);
+    assert_eq!(hit, Some(Intent::Move(0)));
+    let mut press = InputState::default();
+    controls.apply(&view, &mut press, hit);
+    assert_eq!(press.buttons, Pad::A);
+
+    let next = View::Actions(vec![Action(Pad::A, "Next")]);
+    ui.update(&next, 2, None);
+    assert_eq!(ui.hit(location, false), None);
+    let mut release = InputState::default();
+    controls.apply(&next, &mut release, hit);
+    assert!(release.buttons.is_empty());
+}

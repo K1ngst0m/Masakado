@@ -260,6 +260,11 @@ impl Controls {
             {
                 (v.start + v.row, to)
             }
+            (View::Terminal(v), Intent::Move(to))
+                if (v.first..v.first + v.rows.len()).contains(&to) =>
+            {
+                (v.first + v.row, to)
+            }
             (View::Town(v), Intent::Move(to)) if to < v.rows.len() => (v.row, to),
             (View::Challenges(v), Intent::Move(to)) if !v.switching => match v.sort {
                 Some(i) if to < 5 => (i, to),

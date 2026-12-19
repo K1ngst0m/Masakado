@@ -270,6 +270,7 @@ impl Ui {
                 }
                 (700 + v.phase as u64, v.row)
             }
+            View::Terminal(t) => (0x200000000, t.first + t.row),
             View::Town(t) => {
                 if let Some(id) = t.image {
                     self.previews
@@ -601,6 +602,7 @@ impl Ui {
                 self.files(slots, *row, *saving, empty);
             }
             View::Town(v) => self.town(v),
+            View::Terminal(v) => self.terminal(v),
             View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
             View::PlayLog(v) => self.play_log(v),

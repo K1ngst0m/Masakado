@@ -14,6 +14,7 @@ pub enum View {
         empty: String,
     },
     Town(crate::town::Town),
+    Terminal(crate::town::Terminal),
     Challenges(crate::quest::Challenges),
     Shop(crate::shop::Shop),
     Status(crate::status::Status),
@@ -341,6 +342,7 @@ impl View {
             .or_else(|| title(m))
             .or_else(|| name(m))
             .or_else(|| crate::quest::Challenges::read(m).map(Self::Challenges))
+            .or_else(|| crate::town::Terminal::read(m).map(Self::Terminal))
             .or_else(|| crate::town::Town::read(m).map(Self::Town))
             .or_else(|| actions(m))
             .unwrap_or_default()
@@ -352,6 +354,7 @@ impl View {
                 None => ("file_message", v.slot),
             },
             Self::Files { row, saving, .. } => (if *saving { "save" } else { "load" }, *row),
+            Self::Terminal(t) => ("terminal", t.first + t.row),
             Self::Town(t) => ("town", t.row),
             Self::Challenges(q) => match q.sort {
                 Some(i) => ("quest_sort", i),
@@ -518,6 +521,8 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [1, 0, 0x25, 0] => Action(Pad::A, "Next"),
             [4, 0, 0x29, 0] => Action(Pad::Y, "End"),
             [4, 0, 0x1e, 0] => Action(Pad::Y, "Menu"),
+            // Exit lingers after the terminal grid stops accepting input.
+            [2, 0, 0x46, 0] if changing => Action(Pad::B, "Exit"),
             [2, 0, 2, 0] => Action(Pad::B, "Back"),
             [2, 0, 0x25, 0] => Action(Pad::B, "Next"),
             [3, 0, 0x49, 0] => Action(Pad::X, "Attack"),
