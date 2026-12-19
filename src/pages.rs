@@ -1,0 +1,240 @@
+//! Live IV menus. Only expose commands identified for the active controller.
+use crate::game::{ptr, string, View};
+use zakuro_core::memory::Memory;
+
+pub(crate) fn half(m: &Memory, a: u32) -> Option<u16> {
+    Some((m.plain_read32(a & !3)? >> ((a & 2) * 8)) as u16)
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hero {
+    pub name: String,
+    pub hp: u16,
+    pub max_hp: u16,
+    pub mp: u16,
+    pub max_mp: u16,
+    pub level: u16,
+}
+impl Hero {
+    pub fn read(m: &Memory) -> Option<Self> {
+        let p = ptr(m, 0x43e2ac)?;
+        let name = string(m, p + 0xdc, 16)?;
+        let (hp, max_hp, mp, max_mp, level) = (
+            half(m, p + 0xba)?,
+            half(m, p + 0xac)?,
+            half(m, p + 0xbc)?,
+            half(m, p + 0xae)?,
+            half(m, p + 0x106)?,
+        );
+        if name.is_empty() || hp > max_hp || mp > max_mp || max_hp == 0 || level == 0 {
+            return None;
+        }
+        Some(Self {
+            name,
+            hp,
+            max_hp,
+            mp,
+            max_mp,
+            level,
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slot {
+    pub name: String,
+    pub level: u16,
+    pub seconds: u32,
+    pub place: String,
+}
+pub fn files(m: &Memory) -> Option<View> {
+    let f = ptr(m, 0x44de2c)?;
+    let table = ptr(m, 0x493c00)?;
+    if m.plain_read32(f + 8)? != 2 || m.plain_read32(table)? != u32::from_le_bytes(*b"TBCR") {
+        return None;
+    }
+    let saving = match m.plain_read32(f + 0x34)? {
+        0 => true,
+        1 => false,
+        _ => return None,
+    };
+    let row = m.plain_read32(f + 0x18)? as usize;
+    if row >= 2 {
+        return None;
+    }
+    let mut slots = Vec::new();
+    let empty = string(m, table + 32 + 84 * saving as u32, 20)?;
+    for i in 0..2 {
+        if byte(m, f + 0x34c + i)? == 0 {
+            slots.push(None);
+            continue;
+        }
+        let at = f + 0x24c + i * 128;
+        let name = string(m, at, 16)?;
+        let level = half(m, at + 0x4c)?;
+        let seconds = m.plain_read32(at + 0x50)?;
+        let place = place(m, half(m, at + 0x58)?, half(m, at + 0x5a)?).unwrap_or_default();
+        slots.push(if name.is_empty() || level == 0 {
+            None
+        } else {
+            Some(Slot {
+                name,
+                level,
+                seconds,
+                place,
+            })
+        });
+    }
+    Some(View::Files {
+        slots,
+        row,
+        saving,
+        empty,
+    })
+}
+pub fn camp(m: &Memory) -> Option<View> {
+    let p = ptr(m, 0x43da90)?;
+    if m.plain_read32(p + 0x18)? != 6 || ptr(m, 0x44de2c).is_some() {
+        return None;
+    }
+    let root = ptr(m, 0x43da2c)?;
+    if m.plain_read32(root + 0x10)? & 255 != 2 {
+        return None;
+    }
+    let help = string(m, root + 0x4d0, 96)?;
+    let row = m.plain_read32(p + 0x7c)? as usize;
+    let count = m.plain_read32(p + 0x6c)? as usize;
+    let section = m.plain_read32(p + 0x24)?;
+    let labels: &[&str] = match (section, count) {
+        (0, 7) => &[
+            "Skill",
+            "Item",
+            "Stock",
+            "Equip",
+            "Status",
+            "Quest",
+            "Burroughs",
+        ],
+        (0, 5) => &["Skill", "Item", "Equip", "Status", "Burroughs"],
+        (3, 4) => &["Save", "Load", "App", "Play Log"],
+        (3, 3) => &["Save", "Load", "Play Log"],
+        _ => return None,
+    };
+    if row >= count || help.is_empty() {
+        return None;
+    }
+    Some(View::Camp {
+        members: party(m)?,
+        labels: labels.iter().map(|s| s.to_string()).collect(),
+        row,
+        help,
+        section,
+    })
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Level {
+    pub phase: u32,
+    pub row: usize,
+    pub left: u32,
+    pub total: u32,
+    pub old: [u16; 7],
+    pub new: [u16; 7],
+}
+pub fn level(m: &Memory) -> Option<View> {
+    let r = ptr(m, 0x44dc20)?;
+    if m.plain_read32(r + 0x352c)? != 10 || m.plain_read32(r + 0x3654)? & 255 != 255 {
+        return None;
+    }
+    let p = ptr(m, 0x43e2ac)?;
+    let phase = m.plain_read32(r + 0x3534)?;
+    let left = m.plain_read32(r + 0xcfcc)?;
+    let total = m.plain_read32(r + 0xcfd0)?;
+    let row = m.plain_read32(r + 0xcff4)? as usize;
+    if !(2..=4).contains(&phase) || row >= 5 || left > total || total > 99 {
+        return None;
+    }
+    let (mut old, mut new) = ([0; 7], [0; 7]);
+    for i in 0..7 {
+        old[i] = half(m, r + 0x366a + 2 * i as u32)?;
+        new[i] = half(m, p + 0xa2 + 2 * i as u32)?;
+    }
+    Some(View::Level(Level {
+        phase,
+        row,
+        left,
+        total,
+        old,
+        new,
+    }))
+}
+pub(crate) fn byte(m: &Memory, a: u32) -> Option<u8> {
+    Some(m.plain_read32(a & !3)?.to_le_bytes()[(a & 3) as usize])
+}
+pub(crate) fn table(m: &Memory, slot: u32, section: u32, stride: u32) -> Option<(u32, u32)> {
+    let entry = 0x493830 + 16 * slot;
+    let file = ptr(m, entry)?;
+    let end = file.checked_add(m.plain_read32(entry + 4)?)?;
+    if m.plain_read32(file)? != u32::from_le_bytes(*b"TBCR")
+        || section >= m.plain_read32(file + 8)?
+    {
+        return None;
+    }
+    let info = file
+        .checked_add(m.plain_read32(file + 4)?)?
+        .checked_add(m.plain_read32(file + 12 + 4 * section)?)?;
+    let base = info.checked_add(16)?;
+    if base > end
+        || m.plain_read32(info)? != u32::from_le_bytes(*b"TBL1")
+        || m.plain_read32(info + 8)? != stride
+    {
+        return None;
+    }
+    let size = m.plain_read32(info + 4)?;
+    if base.checked_add(size)? > end || size % stride != 0 {
+        return None;
+    }
+    Some((base, size / stride))
+}
+fn place(m: &Memory, map: u16, sub: u16) -> Option<String> {
+    let (base, count) = table(m, 46, 2, 44)?;
+    let at = (0..count.min(256))
+        .map(|i| base + i * 44)
+        .find(|at| half(m, at + 32) == Some(map))?;
+    let mut name = string(m, at, 32)?;
+    for i in 0..175 {
+        let p = 0x448e18 + i * 92;
+        if m.plain_read32(p)? == map as u32 && m.plain_read32(p + 4)? == sub as u32 {
+            name.push(' ');
+            name.push_str(&string(m, p + 28, 64)?);
+            break;
+        }
+    }
+    Some(name)
+}
+pub(crate) fn party(m: &Memory) -> Option<Vec<(usize, Hero)>> {
+    let mut members = vec![(0, Hero::read(m)?)];
+    let s = ptr(m, 0x43e2ac)?;
+    let active = m.plain_read32(s + 0x9194)?.to_le_bytes();
+    for (i, &index) in active[..3].iter().enumerate() {
+        if index >= 24 {
+            continue;
+        }
+        let p = s + index as u32 * 0x604;
+        let id = half(m, p + 0x162)? as u32;
+        let (names, count) = table(m, 1, 1, 32)?;
+        if id == 0 || id >= count {
+            continue;
+        }
+        let name = string(m, names + id * 32, 32)?;
+        let member = Hero {
+            name,
+            hp: half(m, p + 0x146)?,
+            max_hp: half(m, p + 0x12a)?,
+            mp: half(m, p + 0x148)?,
+            max_mp: half(m, p + 0x12c)?,
+            level: half(m, p + 0x164)?,
+        };
+        if member.max_hp > 0 && member.hp <= member.max_hp && member.mp <= member.max_mp {
+            members.push((i + 1, member))
+        }
+    }
+    Some(members)
+}

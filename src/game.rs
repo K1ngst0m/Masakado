@@ -1,9 +1,27 @@
 //! Read-only guest view. Never follow stale task pointers into MMIO.
+use crate::battle::Battle;
+use crate::pages::{self, Hero, Level, Slot};
 use zakuro_core::memory::Memory;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum View {
     #[default]
     Hidden,
+    Files {
+        slots: Vec<Option<Slot>>,
+        row: usize,
+        saving: bool,
+        empty: String,
+    },
+    Camp {
+        members: Vec<(usize, Hero)>,
+        labels: Vec<String>,
+        row: usize,
+        help: String,
+        section: u32,
+    },
+    Battle(Battle),
+    Level(Level),
+    ResultNext,
     Choice {
         rows: Vec<String>,
         row: usize,
@@ -22,7 +40,7 @@ pub enum View {
         phase: u8,
     },
 }
-fn ptr(m: &Memory, addr: u32) -> Option<u32> {
+pub(crate) fn ptr(m: &Memory, addr: u32) -> Option<u32> {
     let p = m.plain_read32(addr)?;
     (p & 3 == 0
         && matches!(p,0x08000000..=0x0fffffff|0x14000000..=0x1fffffff|0x30000000..=0x3fffffff))
@@ -36,7 +54,7 @@ fn bytes(m: &Memory, p: u32, n: usize) -> Option<Vec<u8>> {
     data.truncate(n);
     Some(data)
 }
-fn string(m: &Memory, p: u32, n: usize) -> Option<String> {
+pub(crate) fn string(m: &Memory, p: u32, n: usize) -> Option<String> {
     let b = bytes(m, p, n)?;
     let b = b.split(|x| *x == 0).next()?;
     Some(decode(b))
@@ -141,6 +159,10 @@ impl View {
     pub fn read(m: &Memory) -> Self {
         engage(m)
             .or_else(|| choices(m))
+            .or_else(|| pages::files(m))
+            .or_else(|| pages::level(m))
+            .or_else(|| pages::camp(m))
+            .or_else(|| Battle::read(m).map(Self::Battle))
             .or_else(|| title(m))
             .or_else(|| name(m))
             .or_else(|| actions(m))
@@ -148,6 +170,13 @@ impl View {
     }
     pub fn tag(&self) -> (&'static str, usize) {
         match self {
+            Self::Files { row, saving, .. } => (if *saving { "save" } else { "load" }, *row),
+            Self::Camp { row, section, .. } => {
+                (if *section == 0 { "camp" } else { "burroughs" }, *row)
+            }
+            Self::Level(v) => ("level", v.row),
+            Self::Battle(v) => v.tag(),
+            Self::ResultNext => ("results", 0),
             Self::Choice { row, .. } => ("choice", *row),
             Self::Engage(p) => ("engage", *p as usize),
             Self::Actions(a) => ("actions", a.len()),
@@ -167,7 +196,7 @@ fn engage(m: &Memory) -> Option<View> {
     let phase = m.plain_read32(p + 4)?;
     (1..=5).contains(&phase).then_some(View::Engage(phase))
 }
-fn actions(m: &Memory) -> Option<View> {
+pub(crate) fn actions(m: &Memory) -> Option<View> {
     let root = ptr(m, 0x43da2c)?;
     if m.plain_read32(root + 0x10)? & 255 != 2 {
         return None;
@@ -180,10 +209,15 @@ fn actions(m: &Memory) -> Option<View> {
     for slot in b[..24].chunks_exact(4) {
         let action = match slot {
             [18, 0, 0x51, 0] => continue,
+            [6, 0, 5, 0] => Action(Pad::R, "Auto"),
+            [3, 0, 3, 0] => Action(Pad::X, "Effects"),
             [5, 0, 5, 0] => Action(Pad::L, "Auto"),
             [6, 0, 0x3b, 0] => Action(Pad::R, "Hide text"),
             [3, 0, 0x42, 0] => Action(Pad::X, "Fast-forward"),
             [1, 0, 0x25, 0] => Action(Pad::A, "Next"),
+            [4, 0, 0x1e, 0] => Action(Pad::Y, "Menu"),
+            [2, 0, 2, 0] => Action(Pad::B, "Back"),
+            [2, 0, 0x25, 0] => Action(Pad::B, "Next"),
             [3, 0, 0x49, 0] => Action(Pad::X, "Attack"),
             [2, 0, 0x51, 0] => Action(Pad::B, "Camera"),
             [2, 0, 0x2c, 0] => Action(Pad::B, "Cancel"),
@@ -191,6 +225,9 @@ fn actions(m: &Memory) -> Option<View> {
             _ => return None,
         };
         commands.push(action)
+    }
+    if ptr(m, 0x44dc20).is_some() && commands == [Action(Pad::A, "Next")] {
+        return Some(View::ResultNext);
     }
     (!commands.is_empty()).then_some(View::Actions(commands))
 }

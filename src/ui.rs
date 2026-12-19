@@ -135,16 +135,75 @@ impl Ui {
             _ => "",
         }
     }
+    fn party(&mut self, members: &[(usize, crate::pages::Hero)], y: i32, active: usize) {
+        for (index, h) in members {
+            let x = 40 + *index as i32 * 301;
+            self.rect([x, y, 295, 118], INK, 238);
+            self.rect(
+                [x, y, 295, 3],
+                if *index == active { LIME } else { GOLD },
+                255,
+            );
+            self.text([x + 5, y + 5, 196, 41], PAPER, 32., &h.name);
+            self.text(
+                [x + 201, y + 5, 87, 41],
+                GOLD,
+                25.,
+                &format!("Lv. {}", h.level),
+            );
+            for (idx, (label, n, max, color)) in [
+                ("HP", h.hp, h.max_hp, LIME),
+                ("MP", h.mp, h.max_mp, 0x84dffc),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let top = y + 45 + idx as i32 * 33;
+                self.text([x + 4, top, 51, 31], color, 25., label);
+                self.rect([x + 58, top + 11, 103, 9], 0x43505c, 255);
+                let width = 103 * n as i32 / max.max(1) as i32;
+                if width > 0 {
+                    self.rect([x + 58, top + 11, width, 9], color, 255);
+                }
+                self.text([x + 163, top, 132, 31], PAPER, 26., &format!("{n} / {max}"));
+            }
+        }
+    }
+    fn rail(
+        &mut self,
+        labels: &[String],
+        row: usize,
+        y: i32,
+        intent: fn(usize) -> Intent,
+        enabled: bool,
+    ) {
+        let step = 1200 / labels.len() as i32;
+        for (n, label) in labels.iter().enumerate() {
+            self.row(
+                [40 + step * n as i32, y, step - 5, 68],
+                label,
+                row == n,
+                34.,
+                enabled.then_some(intent(n)),
+            );
+        }
+    }
     fn actions(&mut self, a: &[Action]) {
-        let mut right = 1252;
+        // Leave the map-entry caption across the top edge unobscured.
+        let field = a
+            .iter()
+            .any(|Action(_, text)| matches!(*text, "Camera" | "Attack" | "Menu"));
+        self.actions_at(a, 1252, if field { 72 } else { 20 });
+    }
+    fn actions_at(&mut self, a: &[Action], mut right: i32, y: i32) {
         for Action(key, label) in a.iter().rev() {
             let w = if label.len() > 9 { 221 } else { 181 };
             let x = right - w;
-            self.rect([x, 20, w, 46], INK, 225);
-            self.rect([x + 5, 25, 56, 36], 0x384344, 255);
-            self.text([x + 5, 25, 56, 36], LIME, 23., self.key(*key));
-            self.text([x + 61, 20, w - 61, 46], PAPER, 26., label);
-            self.hits.push(([x, 20, w, 46], Intent::Key(*key)));
+            self.rect([x, y, w, 46], INK, 225);
+            self.rect([x + 5, y + 5, 56, 36], 0x384344, 255);
+            self.text([x + 5, y + 5, 56, 36], LIME, 23., self.key(*key));
+            self.text([x + 61, y, w - 61, 46], PAPER, 26., label);
+            self.hits.push(([x, y, w, 46], Intent::Key(*key)));
             right = x - 5;
         }
     }
@@ -158,6 +217,171 @@ impl Ui {
         self.canvas.data_mut().fill(0);
         self.hits.clear();
         match view {
+            View::Files {
+                slots,
+                row,
+                saving,
+                empty,
+            } => {
+                // Keep the status preview on the left and put the two files over the model.
+                self.rect([688, 162, 554, 392], INK, 241);
+                self.text(
+                    [704, 163, 522, 54],
+                    GOLD,
+                    36.,
+                    if *saving { "Save" } else { "Load" },
+                );
+                for (i, slot) in slots.iter().enumerate() {
+                    let y = 222 + 154 * i as i32;
+                    let active = i == *row;
+                    let b = [702, y, 526, 146];
+                    self.rect(b, if active { 0x294032 } else { 0x1b2329 }, 255);
+                    self.rect([702, y, 5, 146], if active { LIME } else { 0x47575e }, 255);
+                    self.text(
+                        [708, y, 72, 52],
+                        if active { LIME } else { PAPER },
+                        30.,
+                        &format!("{:02}", i + 1),
+                    );
+                    if let Some(slot) = slot {
+                        self.text([778, y, 282, 52], PAPER, 36., &slot.name);
+                        self.text(
+                            [1060, y, 156, 52],
+                            GOLD,
+                            29.,
+                            &format!("Lv. {}", slot.level),
+                        );
+                        self.text([720, y + 50, 496, 43], PAPER, 28., &slot.place);
+                        let t = slot.seconds;
+                        self.text(
+                            [720, y + 93, 496, 43],
+                            0xacc9ca,
+                            27.,
+                            &format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
+                        );
+                    } else {
+                        self.text([778, y, 376, 146], PAPER, 32., empty)
+                    }
+                    self.hits.push((b, Intent::Files(i)));
+                }
+                self.actions_at(&[Action(Pad::B, "Back"), Action(Pad::A, "OK")], 1220, 574);
+            }
+            View::Camp {
+                members,
+                labels,
+                row,
+                help,
+                ..
+            } => {
+                self.party(members, 350, usize::MAX);
+                self.rail(labels, *row, 490, Intent::Camp, true);
+                self.rect([40, 577, 1200, 59], INK, 238);
+                self.text([50, 577, 1180, 59], PAPER, 31., help);
+                self.actions_at(
+                    &[
+                        Action(Pad::Y, "Zoom"),
+                        Action(Pad::B, "Back"),
+                        Action(Pad::A, "OK"),
+                    ],
+                    1238,
+                    648,
+                );
+            }
+            View::Battle(b) => {
+                let y = if b.commands.is_empty() { 398 } else { 505 };
+                self.party(&b.members, y, b.target.unwrap_or(b.actor));
+                for (index, hit) in b.hits.iter().enumerate() {
+                    if *hit == 0 {
+                        continue;
+                    }
+                    let area = [96 + index as i32 * 301, y - 66, 180, 62];
+                    self.rect(area, INK, 244);
+                    self.text(
+                        area,
+                        if *hit < 0 { 0xff8866 } else { LIME },
+                        54.,
+                        &format!("{hit:+}"),
+                    );
+                }
+                if !b.commands.is_empty() {
+                    self.rail(&b.commands, b.row, 635, Intent::Battle, b.mode == 1);
+                    let start = b.selected / 6 * 6;
+                    let rows = b.list.iter().enumerate().skip(start).take(6);
+                    let top = 494 - rows.len() as i32 * 54;
+                    for (i, label) in rows {
+                        self.row(
+                            [40, top + 54 * (i - start) as i32, 388, 51],
+                            label,
+                            i == b.selected,
+                            32.,
+                            Some(Intent::Move(i)),
+                        );
+                    }
+                    self.actions_at(&b.keys, 1238, 441);
+                } else if matches!(b.mode, 19 | 34) {
+                    if let Some(label) = b.list.get(b.selected) {
+                        self.row([40, 532, 395, 55], label, false, 32., None);
+                    }
+                    self.actions_at(&b.keys, 1238, 538);
+                }
+            }
+            View::ResultNext => self.actions_at(&[Action(Pad::A, "Next")], 1240, 417),
+            View::Level(v) => {
+                self.rect([770, 76, 484, 539], INK, 243);
+                self.text(
+                    [779, 82, 460, 60],
+                    GOLD,
+                    37.,
+                    &format!("Remaining     {} / {}", v.left, v.total),
+                );
+                for (idx, stat) in [
+                    "Strength",
+                    "Dexterity",
+                    "Magic",
+                    "Agility",
+                    "Luck",
+                    "HP",
+                    "MP",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let y = 151 + idx as i32 * 63;
+                    let on = idx == v.row && v.phase == 3;
+                    if on {
+                        self.rect([784, y, 456, 56], 0x385537, 255);
+                    }
+                    self.text([788, y, 201, 56], PAPER, 31., stat);
+                    self.text([990, y, 78, 56], PAPER, 29., &v.old[idx].to_string());
+                    self.text(
+                        [1080, y, 126, 56],
+                        if v.old[idx] != v.new[idx] {
+                            LIME
+                        } else {
+                            PAPER
+                        },
+                        32.,
+                        &format!("< {} >", v.new[idx]),
+                    );
+                    if on {
+                        self.hits.push(([1078, y, 58, 56], Intent::Key(Pad::LEFT)));
+                        self.hits.push(([1142, y, 78, 56], Intent::Key(Pad::RIGHT)));
+                    }
+                }
+                if v.phase == 3 {
+                    self.actions_at(
+                        &[
+                            Action(Pad::X, "Equal"),
+                            Action(Pad::B, "Reset"),
+                            Action(Pad::A, if v.left == 0 { "OK" } else { "Allot" }),
+                        ],
+                        1250,
+                        642,
+                    )
+                } else {
+                    self.actions_at(&[Action(Pad::A, "Next")], 1250, 642)
+                }
+            }
             View::Hidden => (),
             View::Actions(a) => self.actions(a),
             View::Engage(phase) => {

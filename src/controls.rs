@@ -6,13 +6,19 @@ pub struct Controls {
     down: bool,
     consumed: bool,
     pulse: u8,
-    goal: Option<(usize, usize)>,
+    goal: Option<Intent>,
+    page: Option<(&'static str, usize)>,
+    attempts: u8,
     cooldown: u8,
     key: Pad,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Intent {
     Choice(usize),
+    Files(usize),
+    Camp(usize),
+    Battle(usize),
+    Move(usize),
     Engage,
     Key(Pad),
     Title(usize),
@@ -48,73 +54,100 @@ impl Controls {
             i.touch = Some((160, 120));
             self.pulse -= 1;
         }
-        if !i.buttons.is_empty() || i.touch.is_some() {
+        let page = (
+            view.tag().0,
+            match view {
+                View::Battle(b) => b.actor,
+                _ => 0,
+            },
+        );
+        if !i.buttons.is_empty() || i.touch.is_some() || self.page != Some(page) {
             self.goal = None;
-            return;
+            self.cooldown = 0;
+            self.page = Some(page);
+            if !i.buttons.is_empty() || i.touch.is_some() {
+                return;
+            }
         }
         if let Some(intent) = click {
             self.cooldown = 0;
-            self.goal = match intent {
-                Intent::Choice(to) => Some((0, to)),
-                Intent::Title(to) => Some((4, to)),
-                Intent::Name(to) => Some((93, to)),
-                Intent::Key(key) => {
-                    i.buttons = key;
-                    self.key = key;
-                    self.cooldown = 8;
-                    None
-                }
-                Intent::Engage => None,
-            };
+            self.goal = Some(intent);
+            self.attempts = 0;
         }
         if self.cooldown > 0 {
             self.cooldown -= 1;
             if self.cooldown >= 5 {
-                i.buttons = self.key;
+                i.buttons = self.key
             }
             return;
         }
-        let Some((count, to)) = self.goal else { return };
-        let from = match view {
-            View::Choice { row, .. } if count == 0 => *row,
-            View::Title {
-                row, audio: false, ..
-            } if count == 4 => *row,
-            View::Name { row, phase: 2, .. } if count == 93 => *row,
-            _ => {
-                self.goal = None;
-                return;
-            }
+        let Some(intent) = self.goal.take() else {
+            return;
         };
-        let key = if from == to || to == 93 {
-            self.goal = None;
-            if to == 93 {
-                Pad::Y
-            } else {
-                Pad::A
+        if self.attempts >= 24 {
+            return;
+        }
+        self.attempts += 1;
+        let (from, to) = match (view, intent) {
+            (View::Files { row, .. }, Intent::Files(to)) => (*row, to),
+            (View::Camp { row, .. }, Intent::Camp(to)) => (*row, to),
+            (View::Battle(b), Intent::Battle(to)) if b.mode == 1 && to < b.commands.len() => {
+                (b.row, to)
             }
-        } else if count == 0 {
-            if from < to {
-                Pad::DOWN
-            } else {
-                Pad::UP
+            (View::Battle(b), Intent::Move(to))
+                if matches!(b.mode, 8 | 10 | 12) && to < b.list.len() =>
+            {
+                (b.selected, to)
             }
-        } else if count == 4 {
-            if (to + 4 - from) % 4 <= 2 {
-                Pad::DOWN
-            } else {
-                Pad::UP
-            }
-        } else if from / 15 != to / 15 {
-            if from / 15 < to / 15 {
-                Pad::DOWN
-            } else {
-                Pad::UP
-            }
-        } else if from < to {
-            Pad::RIGHT
+            (View::Choice { row, .. }, Intent::Choice(to)) => (*row, to),
+            (
+                View::Title {
+                    row, audio: false, ..
+                },
+                Intent::Title(to),
+            ) => (*row, to),
+            (View::Name { row, phase: 2, .. }, Intent::Name(to)) => (*row, to),
+            (_, Intent::Key(_)) => (0, 0),
+            _ => return,
+        };
+        let key = if let Intent::Key(key) = intent {
+            key
+        } else if intent == Intent::Name(93) {
+            Pad::Y
+        } else if from == to {
+            Pad::A
         } else {
-            Pad::LEFT
+            self.goal = Some(intent);
+            match intent {
+                Intent::Title(_) => {
+                    if (to + 4 - from) % 4 <= 2 {
+                        Pad::DOWN
+                    } else {
+                        Pad::UP
+                    }
+                }
+                Intent::Name(_) if from / 15 != to / 15 => {
+                    if from / 15 < to / 15 {
+                        Pad::DOWN
+                    } else {
+                        Pad::UP
+                    }
+                }
+                Intent::Camp(_) | Intent::Battle(_) | Intent::Name(_) => {
+                    if from < to {
+                        Pad::RIGHT
+                    } else {
+                        Pad::LEFT
+                    }
+                }
+                _ => {
+                    if from < to {
+                        Pad::DOWN
+                    } else {
+                        Pad::UP
+                    }
+                }
+            }
         };
         i.buttons = key;
         self.key = key;
@@ -125,6 +158,22 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pointer_confirm_releases_when_the_choice_opens() {
+        let mut c = Controls::default();
+        let mut i = InputState::default();
+        c.apply(&View::ResultNext, &mut i, Some(Intent::Key(Pad::A)));
+        assert_eq!(i.buttons, Pad::A);
+        let choice = View::Choice {
+            rows: vec!["Yes".into(), "No".into()],
+            row: 0,
+        };
+        for _ in 0..12 {
+            i = InputState::default();
+            c.apply(&choice, &mut i, None);
+            assert!(i.buttons.is_empty());
+        }
+    }
     #[test]
     fn touch_only_on_fresh_confirm_and_release_before_next_page() {
         let mut c = Controls::default();

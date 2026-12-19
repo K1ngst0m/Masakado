@@ -1,8 +1,10 @@
+mod battle;
 mod controls;
 mod desktop;
 mod game;
 mod iv;
 mod options;
+mod pages;
 mod projection;
 #[path = "../engine/src/scene.rs"]
 mod scene;
