@@ -103,6 +103,16 @@ fn status(main: bool, taken: bool, delivery: bool, flags: u32) -> &'static str {
         ""
     }
 }
+// Progress belongs to the currently accepted hunt. The counter survives
+// abandonment and the next selection can already be a different request.
+fn hunt_progress(id: u16, accepted: u16, count: u16) -> u16 {
+    if accepted == id {
+        count
+    } else {
+        0
+    }
+}
+
 fn reward(m: &Memory, at: u32, repeat: bool) -> Option<String> {
     let r = at
         + if repeat && half(m, at + 352)? != 0 {
@@ -239,7 +249,7 @@ impl Challenges {
                 return None;
             }
             let name = string(m, p + target * 32, 32)?;
-            let have = half(m, s + 0xc1e6)?;
+            let have = hunt_progress(rows[row as usize].id, taken, half(m, s + 0xc220)?);
             body = vec![vec![(format!("{name}   {have}/{need}"), false)]];
         }
         let sheet = Sheet {
@@ -267,7 +277,13 @@ impl Challenges {
 }
 #[cfg(test)]
 mod tests {
-    use super::status;
+    use super::{hunt_progress, status};
+    #[test]
+    fn an_inactive_hunt_does_not_inherit_the_previous_tally() {
+        assert_eq!(hunt_progress(210, 210, 3), 3);
+        assert_eq!(hunt_progress(210, 0, 3), 0);
+        assert_eq!(hunt_progress(105, 210, 3), 0);
+    }
     #[test]
     fn repeatable_and_unread_are_independent() {
         assert_eq!(status(false, false, true, 0x3b), "Done");
