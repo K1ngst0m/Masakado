@@ -184,7 +184,9 @@ fn auto_battle(m: &Memory) -> bool {
 
 impl Battle {
     pub(crate) fn command_actor(&self) -> Option<usize> {
-        (!self.auto && self.actor < 4 && matches!(self.mode, 1 | 8 | 10 | 12 | 18 | 19 | 34))
+        // Next leaves the outgoing actor lit through phase 23. Its menu
+        // already closed, so this phase must stay out of the input path.
+        (!self.auto && self.actor < 4 && matches!(self.mode, 1 | 8 | 10 | 12 | 18 | 19 | 23 | 34))
             .then_some(self.actor)
     }
 
