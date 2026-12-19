@@ -53,10 +53,16 @@ impl Ui {
             };
             self.art
                 .sprite(&mut self.canvas, "status", 1, arrow, [a, 222, 36, 18], 1.);
-            self.art
-                .sprite(&mut self.canvas, "status", 1, caption, [b, 222, 80, 18], 1.);
+            if self.hints.held {
+                self.art
+                    .sprite(&mut self.canvas, "status", 1, caption, [b, 222, 80, 18], 1.);
+            }
             self.hits.push((
-                [if side == Pad::L { 0 } else { 397 }, 216, 123, 32],
+                if self.hints.held {
+                    [if side == Pad::L { 0 } else { 397 }, 216, 123, 32]
+                } else {
+                    [a - 4, 216, 44, 32]
+                },
                 Intent::Key(side),
             ));
         }

@@ -43,6 +43,7 @@ pub enum View {
         row: usize,
         help: String,
         audio: bool,
+        levels: Option<[u8; 3]>,
     },
     Name {
         keys: Vec<String>,
@@ -120,7 +121,21 @@ fn title(m: &Memory) -> Option<View> {
         m.plain_read32(p + 8)? as usize
     };
     let help = hints.get(row)?.clone();
+    // The audio child owns its sliders independently from the title cursor.
+    let levels = if audio {
+        ptr(m, 0x44e2d0).and_then(|q| {
+            let a = [
+                m.plain_read32(q + 0x28)?,
+                m.plain_read32(q + 0x2c)?,
+                m.plain_read32(q + 0x30)?,
+            ];
+            a.iter().all(|n| *n <= 10).then(|| a.map(|n| n as u8))
+        })
+    } else {
+        None
+    };
     Some(View::Title {
+        levels,
         rows,
         row,
         help,

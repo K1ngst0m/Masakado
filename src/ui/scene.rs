@@ -119,46 +119,110 @@ impl Ui {
         saving: bool,
         empty: &str,
     ) {
-        let label = if saving { "Save" } else { "Load" };
+        // One heading for the operation, with the two records aligned below
+        // the portrait. Keep the offset common to art and click rectangles.
+        self.rect([0, 598, 1280, 122], 0x101010, 255);
         for (i, slot) in slots.iter().enumerate() {
             let x = 15 + 633 * i as i32;
-            let on = i == row;
             let y = 615 - (9. * self.motion.lift(i)).round() as i32;
+            let on = row == i;
             let area = [x, y, 617, 100];
-            let fg = if on { PAPER } else { INK };
-            self.rect([x - 3, y - 3, 623, 106], if on { LIME } else { INK }, 255);
-            self.rect(area, if on { 0x08090a } else { 0xf1f0f2 }, 255);
-            self.art
-                .sprite(&mut self.canvas, "partypanel", 2, 0, area, 0.12);
-            self.rect([x, y, 111, 38], if on { LIME } else { 0xffab00 }, 255);
-            self.text([x, y, 111, 38], INK, 26., &format!("{label} 0{}", i + 1));
+            self.rect(area, 0xf3efc7, 255);
+            self.rect([x, y, 617, 31], 0, 255);
+            self.iv_name(
+                [x + 8, y + 4, 105, 22],
+                0xffae00,
+                if !on {
+                    "No."
+                } else if saving {
+                    "Save"
+                } else {
+                    "Load"
+                },
+                0.,
+            );
+            self.iv_number(
+                [x + 70, y + 3, 39, 24],
+                0xffffff,
+                &format!("{:02}", i + 1),
+                0.,
+            );
             if let Some(s) = slot {
-                self.align([x + 118, y, 191, 38], fg, 30., &s.name, 0.);
-                self.text([x + 298, y, 97, 38], fg, 24., &format!("Lv. {}", s.level));
+                self.iv_text([x + 130, y, 300, 30], 0xffffff, &s.name, 0.);
+                self.iv_name([x + 511, y + 5, 36, 22], 0xffae00, "Lv", 0.);
+                self.iv_number(
+                    [x + 546, y + 3, 58, 24],
+                    0xffffff,
+                    &format!("{:02}", s.level),
+                    1.,
+                );
+                self.rect([x, y + 31, 617, 32], 0x683b00, 255);
+                self.rect([x, y + 32, 79, 30], 0xffa700, 255);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "saveload",
+                    0,
+                    33,
+                    [x + 78, y + 32, 24, 30],
+                    1.,
+                );
+                self.art.sprite(
+                    &mut self.canvas,
+                    "saveload",
+                    0,
+                    41,
+                    [x + 8, y + 33, 68, 28],
+                    1.,
+                );
+                self.iv_name([x + 106, y + 36, 500, 22], 0xffb522, &s.place, 1.);
+                self.rect([x, y + 64, 313, 35], 0xffffff, 255);
+                self.rect([x, y + 64, 127, 35], 0xaeadad, 255);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "saveload",
+                    0,
+                    40,
+                    [x + 126, y + 64, 27, 35],
+                    1.,
+                );
+                self.art.sprite(
+                    &mut self.canvas,
+                    "saveload",
+                    0,
+                    34,
+                    [x + 1, y + 66, 124, 30],
+                    1.,
+                );
                 let t = s.seconds;
-                self.align(
-                    [x + 395, y, 209, 38],
-                    fg,
-                    28.,
+                self.iv_number(
+                    [x + 154, y + 69, 149, 24],
+                    0x272627,
                     &format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
                     1.,
                 );
-                self.align(
-                    [x + 6, y + 41, 321, 52],
-                    if on { LIME } else { INK },
-                    27.,
-                    &s.place,
-                    0.,
-                );
                 for (j, &id) in s.party.iter().enumerate() {
-                    let cell = [x + 330 + 70 * j as i32, y + 49, 66, 33];
-                    self.rect(cell, INK, 180);
+                    let cell = [x + 329 + j as i32 * 71, y + 65, 66, 33];
                     if j == 0 || id != 0 {
                         self.art.eye(&mut self.canvas, id, cell, 1.);
+                    } else {
+                        self.art
+                            .sprite(&mut self.canvas, "saveload", 0, 18, cell, 1.);
                     }
                 }
             } else {
-                self.text([x + 113, y, 481, 100], fg, 30., empty);
+                self.iv_text([x + 18, y + 46, 581, 30], 0, empty, 0.5);
+            }
+            if on {
+                for r in [
+                    [x - 3, y - 3, 623, 3],
+                    [x - 3, y + 100, 623, 3],
+                    [x - 3, y, 3, 100],
+                    [x + 617, y, 3, 100],
+                ] {
+                    self.rect(r, 0xc0ff60, 255);
+                }
+            } else {
+                self.rect(area, 0x606060, 132);
             }
             self.hits.push((area, Intent::Files(i)));
         }

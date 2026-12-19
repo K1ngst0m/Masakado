@@ -45,7 +45,7 @@ pub enum Content {
 
 fn skill_icon(m: &Memory, id: u32) -> Option<u16> {
     if (401..=500).contains(&id) {
-        return Some(13);
+        return Some(49);
     }
     Some(u16::from(skill_flags(m, id)? & 31))
 }

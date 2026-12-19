@@ -474,6 +474,14 @@ impl Atlas {
                         if bank == "status" && matches!(index, 32 | 80 | 154 | 184) {
                             pic = tint(pic, [255, 174, 0]);
                         }
+                        if bank == "saveload" {
+                            match index {
+                                34 | 41 => pic = tint(pic, [27, 26, 25]),
+                                33 => pic = tint(pic, [255, 167, 0]),
+                                40 => pic = tint(pic, [174, 173, 174]),
+                                _ => (),
+                            }
+                        }
                         if bank == "quest" {
                             pic = tint(
                                 pic,

@@ -601,7 +601,7 @@ fn field_skill(m: &Memory, c: u32, s: u32, index: u32) -> Option<FieldSkill> {
         entry: crate::battle::Entry {
             name,
             icon: if id >= 401 {
-                Some(13)
+                Some(49)
             } else {
                 crate::battle::skill_flags(m, id).map(|f| (f & 31) as u16)
             },

@@ -16,6 +16,7 @@ pub(crate) use scene::{sheet, Region};
 mod shop;
 mod skills;
 mod status;
+mod title;
 use crate::{
     controls::Intent,
     game::{Action, View},
@@ -842,38 +843,8 @@ impl Ui {
                 rows,
                 help,
                 audio,
-            } => {
-                if !*audio {
-                    self.rect([0, 566, 1280, 154], INK, 255);
-                    self.rect([0, 566, 1280, 2], GOLD, 255);
-                    for (i, label) in rows.iter().enumerate() {
-                        let lift = (10. * self.motion.lift(i)).round() as i32;
-                        let bounds = [42 + i as i32 * 301, 590 - lift, 293, 62 + lift];
-                        let active = *row == i;
-                        self.plate(bounds, active);
-                        self.text(bounds, if active { LIME } else { PAPER }, 34., label);
-                        self.hits.push((bounds, Intent::Title(i)));
-                    }
-                    self.align([44, 661, 978, 50], PAPER, 29., help, 0.);
-                    self.actions_at(&[Action(Pad::A, "OK")], 1238, 664);
-                    return;
-                }
-                let y = 641 - rows.len() as i32 * 51;
-                self.rect([406, y - 9, 468, 647 - y + 9], INK, 223);
-                self.rect([406, y - 10, 468, 2], GOLD, 255);
-                for (i, label) in rows.iter().enumerate() {
-                    let b = [414, y + i as i32 * 51, 452, 48];
-                    self.row(
-                        b,
-                        label,
-                        *row == i,
-                        34.,
-                        (!audio).then_some(Intent::Title(i)),
-                    );
-                }
-                self.rect([0, 663, 1280, 57], INK, 232);
-                self.text([22, 663, 1236, 57], PAPER, 29., help);
-            }
+                levels,
+            } => self.title_menu(rows, *row, help, *audio, *levels),
             View::Name { phase: 4, .. } => {
                 self.actions(&[Action(Pad::B, "Cancel"), Action(Pad::A, "OK")])
             }
