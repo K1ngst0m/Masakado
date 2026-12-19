@@ -1,5 +1,6 @@
 mod camp;
 mod destinations;
+mod fill;
 use crate::{
     controls::Intent,
     game::{Action, View},
@@ -69,16 +70,8 @@ impl Ui {
             })
             .map(|v| v.1)
     }
-    fn rect(&mut self, [x, y, w, h]: Box2, c: u32, a: u8) {
-        let [_, r, g, b] = c.to_be_bytes();
-        let mut p = Paint::default();
-        p.set_color_rgba8(r, g, b, a);
-        self.canvas.fill_rect(
-            Rect::from_xywh(x as f32, y as f32, w as f32, h as f32).unwrap(),
-            &p,
-            Transform::identity(),
-            None,
-        );
+    fn rect(&mut self, bounds: Box2, c: u32, a: u8) {
+        fill::fill(&mut self.canvas, bounds, c, a);
     }
     fn text(&mut self, b: Box2, c: u32, px: f32, s: &str) {
         self.align(b, c, px, s, 0.5)
