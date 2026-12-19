@@ -3,6 +3,18 @@ use super::*;
 use crate::{battle::Battle, targets::Targets};
 const EDGE: i32 = 1230;
 
+// Some localized messages put the range after an effect in the
+// middle of the second line. Keep trailing status effects with it.
+fn target_help(help: &str, basic: bool) -> Option<(&str, &str)> {
+    let (detail, range) = help.split_at(help.find("Target:")?);
+    let header = if basic {
+        detail.lines().next()?.trim()
+    } else {
+        ""
+    };
+    Some((header, range.lines().next()?.trim_end()))
+}
+
 impl Ui {
     pub(super) fn show_targets(&self, t: &Targets) -> bool {
         // A horde is a single command target even when drawn as five
@@ -125,8 +137,15 @@ impl Ui {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
             }
+            let mut keys_y = 450;
             if let Some(entry) = b.list.get(b.selected) {
-                if let Some(range) = b.help.lines().find(|line| line.starts_with("Target:")) {
+                let basic = matches!(entry.name.as_str(), "Attack" | "Shoot");
+                if let Some((detail, range)) = target_help(&b.help, basic) {
+                    if !detail.is_empty() {
+                        keys_y -= 26;
+                        self.rect([925, 468, 305, 26], INK, 241);
+                        self.iv_name([932, 472, 292, 22], 0xffffff, detail, 0.);
+                    }
                     self.rect([925, 494, 305, 32], INK, 241);
                     self.iv_name([932, 498, 292, 22], 0xffffff, range, 0.);
                 }
@@ -136,7 +155,7 @@ impl Ui {
                     self.hits.push((area, Intent::Key(Pad::A)));
                 }
             }
-            self.actions_at(&b.keys, EDGE, 450);
+            self.actions_at(&b.keys, EDGE, keys_y);
         } else if !b.commands.is_empty() {
             let root = b.mode == 1;
             if root {
@@ -180,5 +199,28 @@ impl Ui {
                 self.hits.push((area, Intent::Move(i)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserve_attack_hits_and_inline_targets() {
+        assert_eq!(
+            target_help(
+                "1~3 attack(s) with the Phys element\nTarget: 1 enemy Add: Sleep",
+                true
+            ),
+            Some((
+                "1~3 attack(s) with the Phys element",
+                "Target: 1 enemy Add: Sleep"
+            ))
+        );
+        assert_eq!(
+            target_help("Ice\nWeak.  Target: All enemies", false),
+            Some(("", "Target: All enemies"))
+        );
+        assert_eq!(target_help("Select a demon.", false), None);
     }
 }

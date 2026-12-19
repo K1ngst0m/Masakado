@@ -315,9 +315,7 @@ impl Battle {
         if let Some(item) = b.list.get(b.selected).filter(|_| b.help.is_empty()) {
             b.help = match item.id {
                 Some(id) => skill_help(m, id).unwrap_or_default(),
-                None if item.name == "Attack" => {
-                    "1 attack(s) with the Phys element\nTarget: 1 enemy".into()
-                }
+                None if command == "Skill" => attack_help(m).unwrap_or_default(),
                 None => String::new(),
             }
         }
@@ -455,13 +453,41 @@ pub(crate) fn skill(m: &Memory, id: u32) -> Option<(String, u32)> {
     ))
 }
 
-pub(crate) fn skill_flags(m: &Memory, id: u32) -> Option<u8> {
+// All three USA battle messages use the same four live MSG2 arguments.
+// Sword (0x3171f8), gun plus ammunition (0x309b8c), or the active demon
+// (0x29dcd4) supplies them. Slot 3 is also a skill's target, so never
+// consult this outside the basic rows of the active Skill grid.
+fn attack_help(m: &Memory) -> Option<String> {
+    let arg = |i: u32| string(m, 0x4dfc08 + 96 * i, 32);
+    attack_message(&arg(3)?, &arg(4)?, &arg(5)?, &arg(6)?)
+}
+
+fn attack_message(hits: &str, element: &str, target: &str, add: &str) -> Option<String> {
+    let count = |s: &str| !s.is_empty() && s.bytes().all(|x| x.is_ascii_digit());
+    if !hits
+        .split_once('~')
+        .map_or_else(|| count(hits), |(a, b)| count(a) && count(b))
+        || [element, target, add].contains(&"")
+    {
+        return None;
+    }
+    Some(format!(
+        "{hits} attack(s) with the {element} element\nTarget: {target} Add: {add}"
+    ))
+}
+
+fn skill_info(m: &Memory, id: u32) -> Option<u32> {
     let (base, count) = table(m, 4, 0, 104)?;
     if !(1..=count).contains(&id) {
         return None;
     }
-    byte(m, base + (id - 1) * 104 + 40)
+    m.plain_read32(base + (id - 1) * 104 + 40)
 }
+
+pub(crate) fn skill_flags(m: &Memory, id: u32) -> Option<u8> {
+    Some(skill_info(m, id)? as u8)
+}
+
 pub(crate) fn skill_help(m: &Memory, id: u32) -> Option<String> {
     let (base, count) = table(m, 17, 1, 102)?;
     if !(1..=count).contains(&id) {
@@ -475,25 +501,78 @@ pub(crate) fn skill_help(m: &Memory, id: u32) -> Option<String> {
     if !template.contains('<') {
         return (template != "Dummy").then_some(template);
     }
-    let flags = skill_flags(m, id)?;
-    let element = [
-        "Fire", "Ice", "Elec", "Force", "Almighty", "Light", "Dark", "Phys", "Gun", "Ailment",
-        "Healing", "Support", "Other",
-    ]
-    .get((flags & 31) as usize)?;
+    expand_skill(&template, skill_info(m, id)?)
+}
+
+// USA 0x29cc80 uses bits 12..16 for the help element, independently
+// of the icon in bits 0..4. The fourth target bit is set on skill 127.
+fn expand_skill(template: &str, flags: u32) -> Option<String> {
     let target = [
         "1 enemy",
-        "all enemies",
+        "All enemies",
         "1 ally",
-        "all allies",
-        "self",
-        "random enemies",
-        "random enemies",
+        "All allies",
+        "Self",
+        "Everyone",
+        "Multi-enemies",
         "1 ally",
+        "All allies",
     ]
-    .get((flags >> 5) as usize)?;
-    let desc = template
-        .replace("<help_prm 14>", element)
-        .replace("<help_prm 15>", target);
+    .get(((flags >> 5) & 15) as usize)?;
+    let mut desc = template.replace("<help_prm 15>", target);
+    if desc.contains("<help_prm 14>") {
+        let element = match (flags >> 12) & 31 {
+            0 => "Phys",
+            1 => "Gun",
+            2 => "Fire",
+            3 => "Ice",
+            4 => "Elec",
+            5 => "Force",
+            6 => "Light",
+            7 => "Dark",
+            17 => "Almighty",
+            _ => return None,
+        };
+        desc = desc.replace("<help_prm 14>", element);
+    }
     (!desc.contains('<') && desc != "Dummy").then_some(desc)
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+
+    #[test]
+    fn basic_attacks_require_their_own_hit_count() {
+        assert_eq!(
+            attack_message("1~3", "Phys", "1 enemy", "Sleep").as_deref(),
+            Some("1~3 attack(s) with the Phys element\nTarget: 1 enemy Add: Sleep")
+        );
+        assert_eq!(
+            attack_message("2", "Fire", "Multi-enemies", "None").as_deref(),
+            Some("2 attack(s) with the Fire element\nTarget: Multi-enemies Add: None")
+        );
+        assert!(attack_message("1 ally", "Phys", "1 enemy", "Sleep").is_none());
+        assert!(attack_message("", "Phys", "1 enemy", "Sleep").is_none());
+    }
+
+    #[test]
+    fn skill_text_is_independent_of_icon_and_uses_the_full_target() {
+        let t = "<help_prm 14> attack\nTarget: <help_prm 15>";
+        assert_eq!(
+            expand_skill(t, 0x23100c).as_deref(),
+            Some("Almighty attack\nTarget: 1 enemy")
+        );
+        assert_eq!(
+            expand_skill(t, 0x2224c0).as_deref(),
+            Some("Fire attack\nTarget: Multi-enemies")
+        );
+        for (word, name) in [
+            (0x2204ab, "Everyone"),
+            (0x22050c, "All allies"),
+            (0x22064a, "1 ally"),
+        ] {
+            assert_eq!(expand_skill("<help_prm 15>", word).as_deref(), Some(name));
+        }
+    }
 }
