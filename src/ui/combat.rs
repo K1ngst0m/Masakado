@@ -272,7 +272,13 @@ impl Ui {
             let mut keys_y = 450;
             if let Some(entry) = b.list.get(b.selected) {
                 let basic = matches!(entry.name.as_str(), "Attack" | "Shoot");
-                if let Some((detail, range)) = target_help(&b.help, basic || b.target.is_some()) {
+                if entry.icon == Some(14) && entry.detail.is_empty() && !b.help.is_empty() {
+                    // Talk keeps the selected negotiation's effect during targeting.
+                    self.rect([925, 494, 305, 32], INK, 241);
+                    self.iv_name([932, 498, 292, 22], PAPER, &b.help, 0.);
+                } else if let Some((detail, range)) =
+                    target_help(&b.help, basic || b.target.is_some())
+                {
                     if !detail.is_empty() {
                         keys_y -= 26;
                         self.rect([925, 468, 305, 26], INK, 241);
@@ -366,6 +372,42 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn talk_rows_retire_before_target_confirmation() {
+        use crate::controls::Controls;
+        use zakuro_core::services::hid::InputState;
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut b = Battle {
+            mode: 12,
+            total: 2,
+            list: ["Scout", "Fundraise"]
+                .map(|name| crate::battle::Entry {
+                    rank: 0,
+                    name: name.into(),
+                    detail: String::new(),
+                    id: None,
+                    icon: Some(14),
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        ui.battle_grid(&b);
+        let hit = ui.hit((993. / 1280., 612. / 720.), false);
+        assert_eq!(hit, Some(Intent::Move(1)));
+        for (mode, row, expected) in [
+            (12, 0, Pad::DOWN),
+            (12, 1, Pad::A),
+            (18, 1, Pad::empty()),
+            (19, 1, Pad::empty()),
+        ] {
+            b.mode = mode;
+            b.selected = row;
+            let mut state = InputState::default();
+            Controls::default().apply(&View::Battle(b.clone()), &mut state, hit);
+            assert_eq!(state.buttons, expected);
+        }
+    }
+
     #[test]
     fn scrolled_items_use_absolute_hits_and_keep_disabled_rows_inspectable() {
         use crate::controls::Controls;

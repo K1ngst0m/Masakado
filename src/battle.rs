@@ -389,6 +389,45 @@ fn items(m: &Memory, q: u32, battle: &mut Battle) -> Option<(Vec<Entry>, usize)>
     battle.help = crate::camp::description(m, id, record).unwrap_or_default();
     Some((rows, row as usize))
 }
+// Ordinary Talk commands use App bits 46..51 in BattleComTable order.
+// Scout+ and Expert Scout modify negotiation without adding menu rows.
+fn talk_ids(apps: u16, count: u32, row: u32) -> Option<impl Iterator<Item = u32>> {
+    let mask = (apps >> 6) & 0x3f;
+    if row >= count || count != mask.count_ones() {
+        return None;
+    }
+    Some((0..6).filter(move |i| mask & (1 << i) != 0))
+}
+
+fn talk(m: &Memory, q: u32, battle: &mut Battle) -> Option<(Vec<Entry>, usize)> {
+    let count = m.plain_read32(q + 0x320)?;
+    let row = m.plain_read32(q + 0x324)?;
+    let p = ptr(m, 0x43e2ac)? + 0x981e + 5;
+    let apps = u16::from_le_bytes([byte(m, p)?, byte(m, p + 1)?]);
+    let ids = talk_ids(apps, count, row)?;
+    let (base, n) = table(m, 22, 2, 100)?;
+    let mut entries = Vec::with_capacity(count as usize);
+    let mut help = String::new();
+    for id in ids {
+        let p = base + 100 * id;
+        if id >= n || u32::from(byte(m, p)?) != id {
+            return None;
+        }
+        if entries.len() == row as usize {
+            help = string(m, p + 19, 80)?;
+        }
+        entries.push(Entry {
+            rank: 0,
+            name: string(m, p + 1, 18)?,
+            icon: Some(14),
+            detail: String::new(),
+            id: None,
+        });
+    }
+    battle.help = help;
+    Some((entries, row as usize))
+}
+
 fn turn_order(ranks: [u16; 4]) -> [Option<u16>; 4] {
     // Queue entries index party slots. Ignore transient duplicate ranks.
     ranks.map(|v| (v < 4 && ranks.iter().filter(|&&r| r == v).count() == 1).then_some(v))
@@ -536,20 +575,7 @@ impl Battle {
         let grid = match (command, mode) {
             ("Skill", 8 | 18 | 19 | 34 | 35) => skills(m, q, &mut b, target),
             ("Item", 10 | 18 | 19 | 34 | 35) => items(m, q, &mut b),
-            ("Talk", 12 | 18 | 19)
-                if m.plain_read32(q + 0x320) == Some(1) && m.plain_read32(q + 0x324) == Some(0) =>
-            {
-                Some((
-                    vec![Entry {
-                        rank: 0,
-                        name: "Scout".into(),
-                        icon: Some(14),
-                        detail: String::new(),
-                        id: None,
-                    }],
-                    0,
-                ))
-            }
+            ("Talk", 12 | 18 | 19) => talk(m, q, &mut b),
             _ => None,
         };
         if let Some((labels, selected)) = grid {
@@ -850,6 +876,17 @@ fn expand_skill(template: &str, flags: u32) -> Option<String> {
 #[cfg(test)]
 mod help_tests {
     use super::*;
+
+    #[test]
+    fn talk_selection_tracks_unlocked_commands_and_skips_enhancements() {
+        let ids = |bits, n, row| talk_ids(bits, n, row).map(|i| i.collect::<Vec<_>>());
+        assert_eq!(ids(0x0040, 1, 0), Some(vec![0]));
+        assert_eq!(ids(0x0440, 2, 1), Some(vec![0, 4]));
+        assert_eq!(ids(0x04c0, 3, 2), Some(vec![0, 1, 4]));
+        assert_eq!(ids(0xffc0, 6, 5), Some((0..6).collect()));
+        assert_eq!(ids(0x0440, 1, 0), None);
+        assert_eq!(ids(0x0040, 1, 1), None);
+    }
 
     #[test]
     fn basic_attacks_require_their_own_hit_count() {
