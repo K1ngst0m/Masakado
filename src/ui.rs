@@ -19,6 +19,7 @@ pub struct Ui {
     list_motion: crate::motion::Motion,
     target_since: Option<u64>,
     glow: [u8; 3],
+    smirk: crate::battle::SmirkQueue,
     eye: Pixmap,
     terrain: crate::chart::Terrain,
     hits: Vec<(Box2, Intent)>,
@@ -34,6 +35,7 @@ impl Ui {
             list_motion: Default::default(),
             target_since: None,
             glow: [0; 3],
+            smirk: Default::default(),
             eye: Pixmap::new(32, 16).unwrap(),
             terrain: Default::default(),
             art: title.map(crate::iv_art::Atlas::load).unwrap_or_default(),
@@ -134,6 +136,7 @@ impl Ui {
         } else {
             self.target_since = None;
         }
+        self.smirk.sample(view, m, frame);
         self.terrain.prepare(title, m);
         let members = match view {
             View::Battle(b) => &b.members,
@@ -347,6 +350,16 @@ impl Ui {
                 self.text([x + 43, 13, 82, 33], GOLD, 30., &h.hp.to_string());
                 self.text([x + 43, 45, 82, 33], 0x7edbff, 30., &h.mp.to_string());
                 self.badges(x + 1, 57, h, b.order[*i]);
+                if let Some(pose) = self.smirk.visible[*i] {
+                    self.art.sprite(
+                        &mut self.canvas,
+                        "battlelow",
+                        3,
+                        2,
+                        pose.bounds(x),
+                        pose.alpha,
+                    );
+                }
                 if b.hits[*i] != 0 {
                     self.plate([x, 82, 127, 46], false);
                     self.text(
@@ -505,12 +518,106 @@ impl Ui {
             self.actions_at(chunk, CX + 150, CY + 111 + 50 * i as i32)
         }
     }
-    fn actions(&mut self, a: &[Action]) {
-        // Leave the map-entry caption across the top edge unobscured.
-        let field = a
+    fn choice(&mut self, rows: &[String], row: usize) {
+        // The guest story caption starts at the bottom quarter. Keep short
+        // prompts at the upper edge, clear of the speaker and name banner.
+        let step = (410 / rows.len() as i32).min(56);
+        let font = self.font.as_scaled(34.);
+        let width = rows
             .iter()
-            .any(|Action(_, text)| matches!(*text, "Camera" | "Attack" | "Menu"));
-        self.actions_at(a, 1252, if field { 72 } else { 20 });
+            .map(|s| {
+                s.chars()
+                    .map(|c| font.h_advance(font.glyph_id(c)))
+                    .sum::<f32>()
+                    .ceil() as i32
+            })
+            .max()
+            .unwrap_or(0);
+        let w = (width + 92).clamp(270, 880);
+        let h = step * rows.len() as i32;
+        let x = 1258 - w;
+        let y = 81;
+        self.rect([x - 4, y - 6, w + 8, h + 12], 0x050607, 249);
+        self.rect([x, y, w, h], 0xf6f5f7, 248);
+        self.art
+            .sprite(&mut self.canvas, "partypanel", 2, 0, [x, y, w, h], 0.20);
+        for yy in (y..y + h).step_by(4) {
+            self.rect([x, yy, w, 1], 0x60626b, 20);
+        }
+        for (i, label) in rows.iter().enumerate() {
+            let top = y + step * i as i32;
+            let selected = i == row;
+            let extra = (16. * self.motion.lift(i)).round() as i32;
+            let bounds = [x - extra, top, w + extra, step];
+            if selected {
+                self.rect(bounds, 0x030406, 255);
+                self.rect([x - extra, top, 3, step], LIME, 255);
+                let mid = top + step / 2;
+                for k in 0..12 {
+                    self.rect([x + 18 - extra + k, mid - 12 + k, 1, 25 - 2 * k], LIME, 255);
+                }
+            }
+            self.align(
+                [x + 36, top, w - 42, step],
+                if selected { 0xbaff28 } else { 0x101014 },
+                34.,
+                label,
+                0.,
+            );
+            self.hits.push((bounds, Intent::Choice(i)));
+        }
+    }
+    fn actions(&mut self, a: &[Action]) {
+        if a.is_empty() {
+            return;
+        }
+        if a.iter()
+            .any(|Action(_, s)| matches!(*s, "Camera" | "Attack" | "Menu"))
+        {
+            self.actions_at(a, 1252, 72);
+            return;
+        }
+        // Compact command hints share a single rail along the top edge.
+        // Width follows the live binding, including Enter and shoulder keys.
+        let mut right = 1260;
+        for Action(k, label) in a.iter().rev() {
+            let legend = self.key(*k);
+            let cap = match legend.len() {
+                0..=1 => 34,
+                2 => 42,
+                3 => 50,
+                _ => 66,
+            };
+            let label = if *label == "Fast-forward" {
+                "FFWD"
+            } else {
+                *label
+            };
+            let w = cap
+                + match label {
+                    "Hide text" => 119,
+                    "FFWD" => 91,
+                    "Cancel" => 100,
+                    "OK" => 62,
+                    _ => 84,
+                };
+            let x = right - w;
+            let bounds = [x, 14, w, 46];
+            self.rect([x - 3, 11, w + 6, 52], 0x566167, 230);
+            self.rect(bounds, 0x030509, 240);
+            self.art.sprite(
+                &mut self.canvas,
+                "buttonhelp",
+                0,
+                2,
+                [x + 6, 21, cap, 32],
+                1.,
+            );
+            self.text([x + 6, 21, cap, 32], INK, 24., legend);
+            self.text([x + cap + 6, 14, w - cap - 8, 46], PAPER, 26., label);
+            self.hits.push((bounds, Intent::Key(*k)));
+            right = x - 3;
+        }
     }
     fn actions_at(&mut self, a: &[Action], mut right: i32, y: i32) {
         for Action(key, label) in a.iter().rev() {
@@ -548,6 +655,7 @@ impl Ui {
     pub fn update(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
         let (context, row) = match view {
             View::Camp { row, section, .. } => (1 + *section as u64, *row),
+            View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
             View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
             _ => (0, 0),
         };
@@ -563,7 +671,8 @@ impl Ui {
         self.glow = self.target_since.map_or([0; 3], |t| {
             crate::targets::Targets::glow(frame.saturating_sub(t))
         });
-        if !moving && self.previous == *view && self.gamepad == pad {
+        let pop_changed = self.smirk.latch();
+        if !moving && !pop_changed && self.previous == *view && self.gamepad == pad {
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
                     if let Some(t) = &b.enemies {
@@ -854,32 +963,9 @@ impl Ui {
                     self.text(b, LIME, 44., label);
                 }
             }
-            View::Choice { rows, row } => {
-                let step = (420 / rows.len() as i32).min(55);
-                let y = 515 - step * rows.len() as i32;
-                let w = if rows.iter().any(|s| s.len() > 22) {
-                    810
-                } else {
-                    446
-                };
-                let l = 1238 - w;
-                self.rect([l - 8, y - 8, w + 16, 526 - y], INK, 240);
-                self.rect([l - 8, y - 9, w + 16, 2], GOLD, 255);
-                for (n, label) in rows.iter().enumerate() {
-                    let on = n == *row;
-                    let area = [
-                        l - if on { 13 } else { 0 },
-                        y + n as i32 * step,
-                        w,
-                        step - 4,
-                    ];
-                    self.plate(area, on);
-                    self.text(area, if on { LIME } else { PAPER }, 33., label);
-                    if on {
-                        self.text([area[0] + 5, area[1], 36, area[3]], LIME, 38., ">")
-                    }
-                    self.hits.push((area, Intent::Choice(n)));
-                }
+            View::Choice { rows, row, keys } => {
+                self.actions(keys);
+                self.choice(rows, *row);
             }
             View::Title {
                 row,

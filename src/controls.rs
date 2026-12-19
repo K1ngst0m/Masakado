@@ -196,6 +196,7 @@ mod tests {
         c.apply(&View::ResultNext, &mut i, Some(Intent::Key(Pad::A)));
         assert_eq!(i.buttons, Pad::A);
         let choice = View::Choice {
+            keys: Vec::new(),
             rows: vec!["Yes".into(), "No".into()],
             row: 0,
         };

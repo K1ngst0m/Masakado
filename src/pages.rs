@@ -32,7 +32,7 @@ impl Hero {
         }
         Some(Self {
             species: 0,
-            smirk: false,
+            smirk: half(m, p + 0x102)? & 0x10 != 0,
             name,
             hp,
             max_hp,

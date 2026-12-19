@@ -257,6 +257,63 @@ impl Battle {
     }
 }
 
+/// IV's Smirk splash has a shorter lifetime than the condition on the
+/// party record. The retired sprite retains its group and index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Smirk {
+    pub alpha: f32,
+    scale: f32,
+    center: [i16; 2],
+}
+impl Smirk {
+    fn read(m: &Memory, p: u32) -> Option<Self> {
+        if m.plain_read32(p + 4)? != 3002 {
+            return None;
+        }
+        let alpha = f32::from_bits(m.plain_read32(p + 0x20)?);
+        let scale = f32::from_bits(m.plain_read32(p + 0x24)?);
+        if !(alpha > 0. && alpha <= 1. && scale > 0. && scale <= 4.) {
+            return None;
+        }
+        let center = m.plain_read32(p + 0x18)?;
+        Some(Self {
+            alpha,
+            scale,
+            center: [center as i16, (center >> 16) as i16],
+        })
+    }
+    pub fn bounds(self, x: i32) -> [i32; 4] {
+        let half = (60. * self.scale).round().max(2.) as i32;
+        let cx = x + 64 + (self.center[0] as i32).rem_euclid(79) - 41;
+        let cy = 108 + (self.center[1] as i32 - 106) * 3 / 4;
+        [cx - half, cy - half / 2, half * 2, half]
+    }
+}
+type Smirks = [Option<Smirk>; 4];
+#[derive(Default)]
+pub struct SmirkQueue {
+    history: [Smirks; 4],
+    next: Smirks,
+    pub visible: Smirks,
+}
+impl SmirkQueue {
+    // Sample even without a present. At 3920 the sprite is already half
+    // opaque, while the lower display first shows that pose at 3924.
+    pub fn sample(&mut self, view: &View, m: &Memory, tick: u64) {
+        if !matches!(view, View::Battle(_)) {
+            *self = Self::default();
+            return;
+        }
+        if let Some(base) = ptr(m, 0x439ca8) {
+            let now = std::array::from_fn(|i| Smirk::read(m, base + 0x3a60 + i as u32 * 0x8c));
+            self.next = std::mem::replace(&mut self.history[tick as usize % 4], now);
+        }
+    }
+    pub fn latch(&mut self) -> bool {
+        std::mem::replace(&mut self.visible, self.next) != self.next
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

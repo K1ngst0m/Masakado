@@ -25,6 +25,7 @@ pub enum View {
     Level(Level),
     ResultNext,
     Choice {
+        keys: Vec<Action>,
         rows: Vec<String>,
         row: usize,
     },
@@ -296,5 +297,9 @@ fn choices(m: &Memory) -> Option<View> {
     if rows.iter().any(String::is_empty) {
         return None;
     }
-    Some(View::Choice { rows, row })
+    let keys = match actions(m) {
+        Some(View::Actions(keys)) => keys,
+        _ => Vec::new(),
+    };
+    Some(View::Choice { rows, row, keys })
 }
