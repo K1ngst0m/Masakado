@@ -249,6 +249,19 @@ impl Ui {
         let x = if reply_left { 38 } else { 1258 - w };
         self.answer_rows(&labels, row, [x, y, w, step], battle);
     }
+    pub(super) fn skill_answers(&mut self, rows: &[String], row: usize) {
+        // The right side also holds the proposed skill, beginning at y=305.
+        // Leave space for the raised cursor beside a right-facing portrait.
+        let w = 200;
+        let labels: Vec<_> = rows.iter().map(|s| self.wrap(s, 34., w - 56)).collect();
+        let lines = labels.iter().map(Vec::len).max().unwrap_or(1) as i32;
+        let step = (lines * 32 + 12).max(56);
+        if step * rows.len() as i32 <= 210 {
+            self.answer_rows(&labels, row, [1258 - w, 81, w, step], false);
+        } else {
+            self.choice(rows, row, None, false);
+        }
+    }
     pub(super) fn answer_rows(
         &mut self,
         labels: &[Vec<&str>],

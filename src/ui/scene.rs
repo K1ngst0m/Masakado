@@ -24,6 +24,12 @@ pub(super) fn growth_sheet(view: &View) -> bool {
 }
 
 impl Ui {
+    // The speaker scales with viewport height. Principality's face extends
+    // 100 source pixels left of centre, Nata Taishi's 116 to the right.
+    pub(super) fn skill_column_width(&self, clearance: i32) -> i32 {
+        (640 - 18 - (self.viewport[1] * clearance + 239) / 240).clamp(240, 362)
+    }
+
     pub(super) fn lesson_band(&self) -> Box2 {
         let h = self.viewport[1];
         let y = (720 - h) / 2 + (34 * h + 120) / 240;

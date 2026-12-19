@@ -258,7 +258,8 @@ impl Ui {
         let [x, y, width, height] = if sheet {
             self.lesson_band()
         } else {
-            [913, 31, 356, 423]
+            let width = self.skill_column_width(116);
+            [1262 - width, 31, width, 423]
         };
         let foot = y + height - 60;
         let left = if sheet { 254 } else { width };
@@ -330,12 +331,29 @@ impl Ui {
         // Keep both inventories on either side of the teacher during
         // instruction, selection, the transfer itself and both questions.
         let modal = v.answers.is_some();
-        let width = 370;
+        let width = self.skill_column_width(100);
+        let teacher_width = self.skill_column_width(116);
         self.rect([18, 7, width, 35], 0, 249);
         self.result_label(208, [26, 12, 220, 24], "Select skill", GOLD);
-        for (right, x, name, entries, cap, pick) in [
-            (false, 18, &v.pupil, &v.staged, v.staged.len(), v.dest),
-            (true, 892, &v.teacher, &v.offered, v.capacity, v.source),
+        for (right, x, width, name, entries, cap, pick) in [
+            (
+                false,
+                18,
+                width,
+                &v.pupil,
+                &v.staged,
+                v.staged.len(),
+                v.dest,
+            ),
+            (
+                true,
+                1262 - teacher_width,
+                teacher_width,
+                &v.teacher,
+                &v.offered,
+                v.capacity,
+                v.source,
+            ),
         ] {
             let active = !modal && v.phase == if right { 2 } else { 3 };
             self.rect([x, 42, width, 35], 0xffa000, 255);
@@ -384,8 +402,8 @@ impl Ui {
         }
         self.actions_at(&v.keys, 1262, 0);
         if let Some((answers, at)) = &v.answers {
-            let x = 440;
-            let w = 400;
+            let x = 480;
+            let w = 320;
             let top = 365 - answers.len() as i32 * 46;
             self.silver_paper([x - 5, top - 6, w + 10, answers.len() as i32 * 46 + 12]);
             for (i, label) in answers.iter().enumerate() {
@@ -558,11 +576,14 @@ mod tests {
             let page = View::Lesson(v.clone());
             ui.update(&page, frame as u64 + 1, None);
             let hit = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
-            assert_eq!(hit(995., 100.), (phase == 2).then_some(Intent::Move(0)));
-            assert_eq!(hit(995., 215.), None);
+            assert_eq!(hit(1090., 100.), (phase == 2).then_some(Intent::Move(0)));
+            assert_eq!(hit(995., 100.), None);
+            assert_eq!(hit(1090., 215.), None);
             assert_eq!(hit(105., 251.), (phase == 3).then_some(Intent::Move(4)));
+            assert_eq!(hit(360., 251.), None);
             assert_eq!(hit(105., 297.), None);
             assert_eq!(hit(570., 342.), (phase == 100).then_some(Intent::Choice(1)));
+            assert_eq!(hit(825., 342.), None);
         }
     }
 
