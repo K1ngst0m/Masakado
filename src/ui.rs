@@ -54,6 +54,7 @@ pub struct Ui {
     shop_speech_tail: u8,
     app_flash: apps::Flash,
     entrance: entrance::Entrance,
+    departing: cards::Departing,
     effects_tail: u8,
     clearance: combat::Clearance,
     glow: [u8; 3],
@@ -91,6 +92,7 @@ impl Ui {
             shop_speech_tail: 0,
             app_flash: Default::default(),
             entrance: Default::default(),
+            departing: Default::default(),
             effects_tail: 0,
             clearance: Default::default(),
             glow: [0; 3],
@@ -305,6 +307,7 @@ impl Ui {
         };
         self.animation[0] |= self.actor_motion.advance(1, actor, frame);
         self.animation[0] |= self.entrance.sample(view, m, frame);
+        self.animation[0] |= self.departing.sample(view, m, frame);
         self.feedback.sample(view, m, frame);
         self.hints_changed |= self.conditions.sample(view, m, frame);
         self.hints_changed |= self.award.sample(view, frame);

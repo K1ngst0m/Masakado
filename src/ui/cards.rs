@@ -29,6 +29,68 @@ impl Formation {
     }
 }
 
+// The stock indices are cleared before the knockout fade. Remember only
+// fallen allies, never their target areas, turn order or commands.
+#[derive(Default)]
+pub(super) struct Departing {
+    last: [Option<Hero>; 4],
+    alpha: [u8; 4],
+    history: [[u8; 4]; 4],
+}
+impl Departing {
+    pub(super) fn sample(
+        &mut self,
+        view: &View,
+        m: &zakuro_core::memory::Memory,
+        frame: u64,
+    ) -> bool {
+        let View::Battle(b) = view else {
+            *self = Self::default();
+            return false;
+        };
+        self.advance(b, frame, |slot| {
+            let base = crate::game::ptr(m, 0x439ca8)?;
+            let alpha = f32::from_bits(m.plain_read32(base + 0x2e78 + 0x8c * slot as u32)?);
+            (0.0..=1.0)
+                .contains(&alpha)
+                .then_some((255. * alpha).round() as u8)
+        })
+    }
+
+    fn advance(&mut self, b: &Battle, frame: u64, opacity: impl Fn(usize) -> Option<u8>) -> bool {
+        let old = self.alpha;
+        for slot in 1..4 {
+            if let Some((_, h)) = b.members.iter().find(|(i, _)| *i == slot) {
+                self.alpha[slot] = 0;
+                if h.hp != 0 {
+                    self.last[slot] = None;
+                } else if self.last[slot]
+                    .as_ref()
+                    .is_none_or(|prev| prev.unit != h.unit)
+                {
+                    let mut ko = h.clone();
+                    ko.ailments = 0;
+                    ko.smirk = false;
+                    self.last[slot] = Some(ko);
+                    self.history[slot].fill(255);
+                }
+            } else if self.last[slot].is_some() {
+                let a = opacity(slot).unwrap_or(0);
+                // An unchanged opaque sprite can belong to a different task.
+                let tick = frame as usize % 4;
+                let shown = std::mem::replace(&mut self.history[slot][tick], a);
+                if shown == 0 || a == 255 && self.alpha[slot] != 0 {
+                    self.last[slot] = None;
+                    self.alpha[slot] = 0;
+                } else {
+                    self.alpha[slot] = shown;
+                }
+            }
+        }
+        old != self.alpha
+    }
+}
+
 fn meter(value: u16, max: u16) -> i32 {
     64 * i32::from(value.min(max)) / i32::from(max.max(1))
 }
@@ -118,6 +180,67 @@ impl Ui {
         }
     }
 
+    fn card_panel(
+        &mut self,
+        area: Box2,
+        h: &Hero,
+        order: Option<u16>,
+        target: bool,
+        subdued: bool,
+    ) {
+        let [x, y, w, height] = area;
+        let ink = if subdued { 0xd8d8d8 } else { 0xffffff };
+        self.card_art(h, order, target, subdued);
+        self.rect([x - 2, y - 2, w + 4, height + 4], 0xc6c5c6, 225);
+        crate::iv_art::blit(&mut self.canvas, &self.card_pixels, area, 1.);
+        self.iv_name([x + 3, y + 1, w - 6, 17], ink, &h.name, 0.5);
+        for (row, v) in [h.hp, h.mp].into_iter().enumerate() {
+            self.iv_number(
+                [x + 65, y + 16 + row as i32 * 19, 42, 17],
+                if row == 0 && crate::pages::low_hp(v, h.max_hp) {
+                    0xff3931
+                } else {
+                    ink
+                },
+                &v.to_string(),
+                1.,
+            );
+        }
+        self.iv_number(
+            [x + 19, y + 166, 26, 14],
+            0xffffff,
+            &h.level.to_string(),
+            1.,
+        );
+    }
+
+    fn fading_cards(&mut self, formation: Formation) {
+        for i in 1..4 {
+            let alpha = self.departing.alpha[i];
+            if alpha == 0 {
+                continue;
+            }
+            let Some(h) = self.departing.last[i].take() else {
+                continue;
+            };
+            let area = formation.bounds(i, 0);
+            self.card_panel(area, &h, None, false, false);
+            self.departing.last[i] = Some(h);
+            let [x, y, w, h] = area.map(|n| n as usize);
+            for row in self
+                .canvas
+                .data_mut()
+                .chunks_exact_mut(1280 * 4)
+                .skip(y - 2)
+                .take(h + 4)
+            {
+                for c in &mut row[4 * (x - 2)..4 * (x + w + 2)] {
+                    *c = ((u16::from(*c) * u16::from(alpha) + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+
     pub(super) fn battle_cards(&mut self, b: &Battle, formation: Formation) {
         let focus = b.command_actor();
         let mut frame = None;
@@ -138,39 +261,18 @@ impl Ui {
                 );
             }
         }
+        self.fading_cards(formation);
         for (i, h) in &b.members {
             let i = *i;
             let actor = focus == Some(i);
             let target = b.target.is_some_and(|t| t.marked(i));
             let lift = (self.actor_motion.lift(i) * 8.).round() as i32;
-            let area @ [x, y, w, height] = formation.bounds(i, lift);
+            let area @ [x, y, w, _] = formation.bounds(i, lift);
             if actor {
                 frame = Some(area);
             }
             let subdued = focus.is_some() && !actor && b.target.is_none();
-            let ink = if subdued { 0xd8d8d8 } else { 0xffffff };
-            self.card_art(h, b.order[i], target, subdued);
-            self.rect([x - 2, y - 2, w + 4, height + 4], 0xc6c5c6, 225);
-            crate::iv_art::blit(&mut self.canvas, &self.card_pixels, area, 1.);
-            self.iv_name([x + 3, y + 1, w - 6, 17], ink, &h.name, 0.5);
-            for (row, v) in [h.hp, h.mp].into_iter().enumerate() {
-                self.iv_number(
-                    [x + 65, y + 16 + row as i32 * 19, 42, 17],
-                    if row == 0 && crate::pages::low_hp(v, h.max_hp) {
-                        0xff3931
-                    } else {
-                        ink
-                    },
-                    &v.to_string(),
-                    1.,
-                );
-            }
-            self.iv_number(
-                [x + 19, y + 166, 26, 14],
-                0xffffff,
-                &h.level.to_string(),
-                1.,
-            );
+            self.card_panel(area, h, b.order[i], target, subdued);
             match b.target {
                 Some(crate::battle::AllyTarget::Single(_)) => {
                     self.hits.push((area, Intent::Ally(i)))
@@ -284,6 +386,47 @@ mod tests {
         battle.mode = 34;
         battle.target = Some(AllyTarget::Single(1));
         assert_eq!(hits(&battle), [0, 1, 2, 3].map(|i| Some(Intent::Ally(i))));
+    }
+    #[test]
+    fn knockout_fades_visually_and_never_owns_input_or_replaces_a_new_ally() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut hero = Hero {
+            species: 426,
+            smirk: false,
+            ailments: 0x40,
+            unit: 4,
+            name: "Melchom".into(),
+            hp: 0,
+            max_hp: 91,
+            mp: 52,
+            max_mp: 92,
+            level: 10,
+        };
+        let mut b = Battle {
+            members: vec![(3, hero.clone())],
+            ..Battle::default()
+        };
+        ui.departing.advance(&b, 0, |_| None);
+        b.members.clear();
+        b.target = Some(crate::battle::AllyTarget::Single(0));
+        for t in 1..=5 {
+            ui.departing.advance(&b, t, |_| Some(170));
+        }
+        assert_eq!(ui.departing.alpha[3], 170);
+        let layout = Formation::new(708, true);
+        ui.battle_cards(&b, layout);
+        assert!(ui.hits.is_empty());
+        let [x, y, _, _] = layout.bounds(3, 0);
+        assert_eq!(
+            ui.canvas.pixel(x as u32 + 4, y as u32 + 5).unwrap().alpha(),
+            170
+        );
+        hero.hp = 50;
+        hero.unit = 2;
+        b.members.push((3, hero));
+        assert!(ui.departing.advance(&b, 6, |_| Some(120)));
+        assert_eq!(ui.departing.alpha, [0; 4]);
+        assert!(ui.departing.last[3].is_none());
     }
     #[test]
     fn vitals_stay_inside_native_cutout() {
