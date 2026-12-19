@@ -10,8 +10,18 @@ use zakuro_core::memory::Memory;
 struct Card {
     species: u16,
     level: u8,
+    raised: bool,
+    flash: u8,
     fill: u16,
     ko: bool,
+}
+
+// The starting level stays frozen for the entire results screen. As NEXT
+// wraps, IV counts the pending gains, then clears that count on the same
+// tick it commits the new level to stock. Never add gains to the live level.
+fn reward_level(base: u8, pending: u16, live: u8) -> (u8, bool) {
+    let level = base.saturating_add(pending.min(255) as u8).max(live);
+    (level, level > base)
 }
 
 fn reserves<'a>(stock: &'a [u8], party: &'a [u8]) -> impl Iterator<Item = u8> + 'a {
@@ -52,9 +62,21 @@ fn read(m: &Memory) -> Option<Vec<Card>> {
         if fill > 44 {
             continue;
         }
+        let (level, raised) = reward_level(
+            level,
+            half(m, r + 0xd49a + id * 2)?,
+            byte(m, demon + 0x164)?,
+        );
+        let flash = if raised && byte(m, r + 0xd4fe + id)? != 0 {
+            30u16.saturating_sub(half(m, r + 0xd4cc + id * 2)?) as u8
+        } else {
+            0
+        };
         cards.push(Card {
             species,
             level,
+            raised,
+            flash,
             fill,
             ko: half(m, demon + 0x160)? & 2 != 0,
         });
@@ -137,6 +159,8 @@ impl Ui {
             let Card {
                 species,
                 level,
+                raised,
+                flash,
                 fill,
                 ko,
             } = self.reserve.visible[i];
@@ -154,15 +178,32 @@ impl Ui {
                 self.art
                     .sprite(&mut self.canvas, "icon", 0, 5, [x + 1, y + 14, 22, 22], 1.);
             }
-            self.art.sprite(
-                &mut self.canvas,
-                "partypanel",
-                0,
-                3,
-                [x + 67, y + 5, 26, 13],
+            if raised {
+                self.rect([x + 66, y + 2, 60, 31], 0x79dc21, 255);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "levelupresult",
+                    0,
+                    99,
+                    [x + 2, y - 5, 86, 23],
+                    1.,
+                );
+            } else {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "partypanel",
+                    0,
+                    3,
+                    [x + 67, y + 5, 26, 13],
+                    1.,
+                );
+            }
+            self.iv_number(
+                [x + 89, y + 8, 34, 24],
+                if raised { 0 } else { 0xffffff },
+                &level.to_string(),
                 1.,
             );
-            self.iv_number([x + 89, y + 8, 34, 24], 0xffffff, &level.to_string(), 1.);
             self.art.sprite(
                 &mut self.canvas,
                 "levelupresult",
@@ -179,6 +220,9 @@ impl Ui {
                 let color = ((255 - 136 * t / 255) << 16) | 0xff00 | (255 - 210 * t / 255);
                 self.rect([x + 46 + j, y + 38, 1, 8], color as u32, 255);
             }
+            if flash > 0 {
+                self.rect([x + 2, y + 2, 124, 48], 0xebff72, flash * 3);
+            }
         }
     }
 }
@@ -188,11 +232,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reserve_level_survives_the_gauge_wrap_and_commit() {
+        assert_eq!(reward_level(16, 0, 16), (16, false));
+        assert_eq!(reward_level(15, 1, 15), (16, true));
+        assert_eq!(reward_level(15, 0, 16), (16, true));
+        assert_eq!(reward_level(15, 2, 17), (17, true));
+    }
+
+    #[test]
     fn reserve_progress_obeys_display_delay_and_resets_between_rewards() {
         let mut reserve = Reserve::default();
         let member = Card {
             species: 249,
             level: 11,
+            raised: false,
+            flash: 0,
             fill: 16,
             ko: false,
         };
