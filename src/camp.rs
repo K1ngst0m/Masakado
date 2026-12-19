@@ -26,7 +26,7 @@ fn commands(
     count: u32,
 ) -> Option<(&'static str, &'static [&'static str])> {
     Some(match (section, parent, count) {
-        (0 | 3 | 20, _, 8) => (
+        (0 | 3 | 5 | 20, _, 8) => (
             "Camp",
             &[
                 "Skill",
@@ -251,6 +251,9 @@ mod tests {
         assert_eq!(before[6], "Burroughs");
         assert_eq!(&after[6..], &["Mido", "Burroughs"]);
         assert_eq!(commands(3, 6, 8).unwrap().1, after);
+        for row in [0, 7, 6] {
+            assert_eq!(commands(5, row, 8).unwrap().1, after);
+        }
         assert_eq!(commands(3, 7, 4), commands(3, 6, 4));
     }
     #[test]
