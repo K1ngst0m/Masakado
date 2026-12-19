@@ -80,7 +80,7 @@ impl Ui {
             self.align([6, foot, 505, 30], GOLD, 24., &v.help[1], 1.);
         }
         if !v.menu.is_empty() {
-            let y = if sort { 316 } else { 301 };
+            let y = if sort { 316 } else { 325 };
             let height = 42 * v.menu.len() as i32;
             self.rect([0, 282, 520, (foot - 282).max(y + height - 282)], INK, 132);
             self.mido_header(42, y - 34, 436, v.caption, "");
@@ -99,7 +99,7 @@ impl Ui {
         }
         self.actions_at(
             &v.keys,
-            if talking { 520 } else { 660 },
+            if talking { 520 } else { 515 },
             if talking { 445 } else { 674 },
         );
     }

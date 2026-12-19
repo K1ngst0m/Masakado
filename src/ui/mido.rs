@@ -302,7 +302,7 @@ impl Ui {
             _ => self.search_mido(v),
         }
         if sheet {
-            self.actions_at(&v.keys, 660, 674);
+            self.actions_at(&v.keys, 515, 676);
         } else {
             self.actions_at(&v.keys, 1258, 438);
         }

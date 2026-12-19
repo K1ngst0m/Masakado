@@ -210,6 +210,13 @@ fn dropdown(
         .collect()
 }
 
+fn keys_for_lobby(keys: &[Action]) -> bool {
+    keys.iter().any(|k| k.1 == "Back")
+        && !keys
+            .iter()
+            .any(|k| matches!(k.1, "Zoom in" | "Zoom out" | "Sort"))
+}
+
 impl Page {
     pub fn read(m: &Memory) -> Option<Self> {
         let f = ptr(m, 0x43dd68)?;
@@ -288,7 +295,13 @@ impl Page {
         };
         match current {
             Fusion::Recommended(list) => {
-                if m.plain_read32(c + 0x18)? != 6 {
+                // On entry the field strip (Zoom) and the tutorial confirmation
+                // can coexist with fully populated recommended recipes. The
+                // lobby only accepts input once its own Back key is present.
+                if m.plain_read32(c + 0x18)? != 6
+                    || byte(m, root + 0x10)? != 2
+                    || !keys_for_lobby(&v.keys)
+                {
                     return None;
                 }
                 let n = m.plain_read32(c + 0x6c)?;
