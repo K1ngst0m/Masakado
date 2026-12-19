@@ -1,0 +1,21 @@
+# Masakado
+
+A work-in-progress Linux frontend for Shin Megami Tensei IV (USA). Requires your own decrypted CTR-P-AMXE cartridge. No game data or generated game code is included. The engine is pinned to Dagda via the `engine` submodule.
+
+```sh
+git submodule update --init
+./scripts/build.sh
+target/release/masakado --game "$ROM" --verify
+target/release/masakado --game "$ROM" --data "$HOME/.local/share/masakado"
+```
+
+Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders, Space/Backspace for Start/Select. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
+
+For deterministic diagnostics use an isolated directory and a recording with its original clock.
+
+```sh
+target/release/masakado --game "$ROM" --data "$RUN" --console --headless \
+    --raw-replay inputs.txt --frames 1800 --dump 540,900,1800 --trace
+```
+
+Captures are in `$RUN/captures`. Console mode disables custom projection and interpolation. The native UI is under development. Use the diagnostic mode for original screen comparisons. Saves live in `$RUN/user`. Local replay checkpoints require the same input and a separate copy of the matching user tree.

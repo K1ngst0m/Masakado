@@ -1,0 +1,181 @@
+mod desktop;
+mod iv;
+mod options;
+mod projection;
+#[path = "../engine/src/scene.rs"]
+mod scene;
+use options::Options;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+};
+use zakuro_common::Screen;
+use zakuro_core::{replay::Replay, FrameOutcome};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+fn developer_env(k: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(format!("MASAKADO_{k}"))
+}
+fn save(path: &Path, (pixels, w, h): &zakuro_core::Screen) -> Result<()> {
+    let mut f = BufWriter::new(fs::File::create(path)?);
+    write!(f, "P6\n{w} {h}\n255\n")?;
+    for p in pixels.chunks_exact(4) {
+        f.write_all(&p[..3])?
+    }
+    f.flush()?;
+    Ok(())
+}
+fn run() -> Result<()> {
+    let o = Options::parse()?;
+    let code = iv::verify(&o.game)?;
+    if o.verify {
+        return Ok(());
+    }
+    let mut desktop = if o.headless {
+        None
+    } else {
+        Some(desktop::Desktop::new(&o)?)
+    };
+    let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
+    let mut layer = None;
+    let mut replay = o.replay.as_deref().map(Replay::open).transpose()?;
+    let clock = replay.as_ref().map(Replay::clock).or(o.clock);
+    fs::create_dir_all(&o.data)?;
+    let capture = o.data.join("captures");
+    if !o.dump.is_empty() {
+        fs::create_dir_all(&capture)?
+    }
+    let mut s = iv::boot(&o, clock, &code)?;
+    let scene = scene::Scene::begin(&o, &mut s)?;
+    let mut pcm = Sha256::new();
+    let mut audio = 0;
+    let mut between = 0;
+    let mut trace = if o.trace {
+        Some(BufWriter::new(fs::File::create(o.data.join("trace.tsv"))?))
+    } else {
+        None
+    };
+    if let Some(f) = &mut trace {
+        writeln!(
+            f,
+            "frame\tpc\tstate\tmacca\texp\tap\tdirect\tinterpreted\tbetween"
+        )?
+    }
+    let mut completed = scene.start;
+    let mut faults = Vec::new();
+    for frame in scene.start + 1..=o.frames {
+        let live = if let Some(d) = &mut desktop {
+            let Some(i) = d.poll(o.aspect)? else { break };
+            i
+        } else {
+            Default::default()
+        };
+        let input = replay.as_mut().map(|r| r.input(frame - 1)).unwrap_or(live);
+        s.set_input(input);
+        let outcome = s.run_frame();
+        if outcome != FrameOutcome::Completed {
+            return Err(format!("{outcome:?} at {frame}").into());
+        }
+        if let Some(k) = s.keyboard_request() {
+            s.answer_keyboard("Flynn", k.buttons.len().saturating_sub(1))
+        }
+        completed = frame;
+        let current = s.memory.fault_summary();
+        if current != faults {
+            if current.len() != faults.len() {
+                eprintln!("fault_frame={frame} faults={current:?}");
+            }
+            faults = current;
+        }
+        between += s.shows_between() as u64;
+        if let Some(f) = &mut trace {
+            let state = s.memory.plain_read32(0x43e2ac).unwrap_or_default();
+            let read = |off| {
+                if (0x08000000..0x10000000).contains(&state) {
+                    s.memory.plain_read32(state + off).unwrap_or_default()
+                } else {
+                    0
+                }
+            };
+            writeln!(
+                f,
+                "{frame}\t{:08x}\t{state:08x}\t{}\t{}\t{}\t{}\t{}\t{}",
+                s.cpu.current_pc(),
+                read(0x8c),
+                read(0xc0),
+                read(0x9870),
+                s.recompiled_instructions,
+                s.interpreted_instructions,
+                s.shows_between() as u8
+            )?;
+        }
+        let samples = s.take_audio();
+        audio += samples.len();
+        if let Some(d) = &mut desktop {
+            d.audio(&samples)?;
+        }
+        if o.headless || o.trace {
+            for sample in samples.as_flattened() {
+                pcm.update(sample.to_le_bytes());
+            }
+        }
+        if desktop.is_some() || (!o.console && o.dump.contains(&frame)) {
+            let peek = desktop.as_ref().is_some_and(|d| d.peek);
+            let picture = if peek {
+                s.read_screen_scaled(Screen::Bottom)
+            } else {
+                s.upright_screen(Screen::Top, s.shows_between())
+                    .or_else(|| s.upright_screen(Screen::Top, false))
+                    .unwrap_or_else(|| s.read_screen_scaled(Screen::Top))
+            };
+            if !o.console && o.dump.contains(&frame) {
+                save(&capture.join(format!("screen-{frame}.ppm")), &picture)?;
+            }
+            if let Some(d) = &mut desktop {
+                d.draw(
+                    creator.as_ref().unwrap(),
+                    &mut layer,
+                    &picture.0,
+                    picture.1,
+                    picture.2,
+                    if peek { 4. / 3. } else { o.aspect },
+                )?;
+            }
+        }
+        if o.console && o.dump.contains(&frame) {
+            for (name, screen) in [("top", Screen::Top), ("bottom", Screen::Bottom)] {
+                save(
+                    &capture.join(format!("{name}-{frame}.ppm")),
+                    &s.read_screen_scaled(screen),
+                )?;
+            }
+        }
+        scene.finish_frame(&o, &mut s, frame)?;
+    }
+    if let Some(t) = &mut trace {
+        t.flush()?
+    }
+    if let Some(h) = &mut s.hints {
+        h.save()
+    }
+    if let Some(d) = &desktop {
+        println!(
+            "presented={} starved={} late={}",
+            d.presented, d.starved, d.late
+        );
+    }
+    let stats = &s.recompiled.as_mut().unwrap().plugin_state().unwrap().0;
+    println!("completed={} raw={} direct={} interpreted={} unmapped={} interpolated={between} cameras={} projections={} audio_samples={audio} pcm_sha256={:x}",completed,o.raw,s.recompiled_instructions,s.interpreted_instructions,s.memory.fault_summary().len(),stats[1],stats[2],pcm.finalize());
+    if s.recompiled_instructions == 0 {
+        return Err("No direct execution".into());
+    }
+    Ok(())
+}
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    if let Err(e) = run() {
+        eprintln!("masakado: {e}");
+        std::process::exit(1)
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "masakado"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[dependencies]
+zakuro-common = { path = "engine/vendor/zakuro-common" }
+zakuro-fs = { path = "engine/vendor/zakuro-fs" }
+zakuro-core = { path = "engine/vendor/zakuro-core" }
+zakuro-aot = { path = "engine/vendor/zakuro-aot" }
+zakuro-gpu = { path = "engine/vendor/zakuro-gpu" }
+recomp-abi = { path = "engine/vendor/recomp-abi" }
+sha2 = "0.10"
+env_logger = "0.11"
+log = "0.4"
+sdl3 = "0.23"
+ab_glyph = "0.2"
+
+[features]
+bundled-sdl = ["sdl3/build-from-source-static"]
+

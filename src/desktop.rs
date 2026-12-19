@@ -1,0 +1,239 @@
+use crate::{Options, Result};
+use sdl3::{
+    audio::{AudioFormat, AudioSpec, AudioStreamOwner},
+    event::Event,
+    gamepad::{Axis, Button, Gamepad},
+    keyboard::{Keycode, Scancode as Key},
+    pixels::{Color, PixelFormat},
+    render::{FRect, Texture, TextureCreator, WindowCanvas},
+    video::WindowContext,
+};
+use std::time::{Duration, Instant};
+use zakuro_core::{
+    kernel::thread::CPU_CLOCK_HZ,
+    services::hid::{InputState, PadState as Pad},
+    AUDIO_SAMPLE_RATE, CYCLES_PER_FRAME,
+};
+const STEP: Duration = Duration::from_nanos(CYCLES_PER_FRAME * 1_000_000_000 / CPU_CLOCK_HZ);
+const PREBUFFER: usize = (AUDIO_SAMPLE_RATE * 0.064) as usize;
+
+fn sound(sdl: &sdl3::Sdl) -> Result<AudioStreamOwner> {
+    let spec = AudioSpec {
+        freq: Some(AUDIO_SAMPLE_RATE.round() as i32),
+        channels: Some(2),
+        format: Some(AudioFormat::s16_sys()),
+    };
+    let audio = sdl.audio()?;
+    let stream = audio
+        .open_playback_device(&spec)?
+        .open_device_stream(Some(&spec))?;
+    stream.pause()?;
+    println!("audio_driver={}", audio.current_audio_driver());
+    Ok(stream)
+}
+pub struct Desktop {
+    pub canvas: WindowCanvas,
+    events: sdl3::EventPump,
+    pad: Option<Gamepad>,
+    pads: Option<sdl3::GamepadSubsystem>,
+    audio: Option<AudioStreamOwner>,
+    playing: bool,
+    pub peek: bool,
+    pub pointer: Option<(f32, f32)>,
+    pub clicked: bool,
+    next: Option<Instant>,
+    pub starved: u64,
+    pub presented: u64,
+    pub late: u64,
+    _sdl: sdl3::Sdl,
+}
+pub type Layer<'a> = Option<Texture<'a>>;
+impl Desktop {
+    pub fn new(o: &Options) -> Result<Self> {
+        let sdl = sdl3::init()?;
+        let video = sdl.video()?;
+        let mut builder = video.window("Masakado", 1280, (1280. / o.aspect).round() as u32);
+        builder.resizable().position_centered().high_pixel_density();
+        if o.fullscreen {
+            builder.fullscreen();
+        }
+        let canvas = builder.build()?.into_canvas();
+        let events = sdl.event_pump()?;
+        let pads = sdl.gamepad().ok();
+        let audio = sound(&sdl)
+            .map_err(|e| log::warn!("Audio unavailable: {e}"))
+            .ok();
+        let mut host = Self {
+            canvas,
+            events,
+            pad: None,
+            pads,
+            audio,
+            playing: false,
+            peek: false,
+            pointer: None,
+            clicked: false,
+            next: None,
+            starved: 0,
+            presented: 0,
+            late: 0,
+            _sdl: sdl,
+        };
+        host.connect();
+        Ok(host)
+    }
+    fn connect(&mut self) {
+        if self.pad.as_ref().is_some_and(Gamepad::connected) {
+            return;
+        }
+        self.pad = self.pads.as_ref().and_then(|p| {
+            p.gamepads()
+                .ok()?
+                .into_iter()
+                .find_map(|id| p.open(id).ok())
+        });
+    }
+    pub fn poll(&mut self, aspect: f32) -> Result<Option<InputState>> {
+        let mut reconnect = false;
+        self.clicked = false;
+        for event in self.events.poll_iter() {
+            match event {
+                Event::Quit { .. }
+                | Event::KeyDown {
+                    keycode: Some(Keycode::F10),
+                    ..
+                } => return Ok(None),
+                Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => reconnect = true,
+                Event::KeyDown {
+                    keycode: Some(Keycode::F11),
+                    repeat: false,
+                    ..
+                } => {
+                    let w = self.canvas.window_mut();
+                    w.set_fullscreen(w.fullscreen_state() == sdl3::video::FullscreenType::Off)?;
+                }
+                Event::MouseButtonDown {
+                    mouse_btn: sdl3::mouse::MouseButton::Left,
+                    ..
+                } => self.clicked = true,
+                _ => (),
+            }
+        }
+        if reconnect {
+            self.connect()
+        }
+        let keys = self.events.keyboard_state();
+        let held = |key| keys.is_scancode_pressed(key);
+        let mut input = InputState::default();
+        for (k, b, pad) in [
+            (Key::Return, Button::South, Pad::A),
+            (Key::Escape, Button::East, Pad::B),
+            (Key::X, Button::North, Pad::X),
+            (Key::Y, Button::West, Pad::Y),
+            (Key::Q, Button::LeftShoulder, Pad::L),
+            (Key::E, Button::RightShoulder, Pad::R),
+            (Key::Space, Button::Start, Pad::START),
+            (Key::Backspace, Button::Back, Pad::SELECT),
+            (Key::Up, Button::DPadUp, Pad::UP),
+            (Key::Down, Button::DPadDown, Pad::DOWN),
+            (Key::Left, Button::DPadLeft, Pad::LEFT),
+            (Key::Right, Button::DPadRight, Pad::RIGHT),
+        ] {
+            if held(k) || self.pad.as_ref().is_some_and(|p| p.button(b)) {
+                input.buttons |= pad;
+            }
+        }
+        let axis = |a| self.pad.as_ref().map_or(0., |p| p.axis(a) as f32 / 32768.);
+        let key_axis = |a, b| held(a) as i8 as f32 - held(b) as i8 as f32;
+        let (mut x, mut y) = (key_axis(Key::D, Key::A), key_axis(Key::W, Key::S));
+        if x == 0. && y == 0. {
+            x = axis(Axis::LeftX);
+            y = -axis(Axis::LeftY);
+        }
+        let len = x.hypot(y);
+        if len > 0.18 {
+            input.circle_x = x / len.max(1.);
+            input.circle_y = y / len.max(1.);
+        }
+        input.c_stick_x = axis(Axis::RightX);
+        input.c_stick_y = -axis(Axis::RightY);
+        self.peek = held(Key::Tab) || axis(Axis::TriggerLeft) > 0.5;
+        let mouse = self.events.mouse_state();
+        let rect = viewport(self.canvas.window().size(), aspect);
+        let (x, y) = ((mouse.x() - rect.x) / rect.w, (mouse.y() - rect.y) / rect.h);
+        self.pointer = ((0.0..1.).contains(&x) && (0.0..1.).contains(&y)).then_some((x, y));
+        if self.peek && (mouse.left() || self.clicked) {
+            let area = viewport(self.canvas.window().size(), 4. / 3.);
+            let x = (mouse.x() - area.x) / area.w;
+            let y = (mouse.y() - area.y) / area.h;
+            if (0.0..1.).contains(&x) && (0.0..1.).contains(&y) {
+                input.touch = Some(((x * 320.) as u16, (y * 240.) as u16))
+            }
+        }
+        Ok(Some(input))
+    }
+    pub fn audio(&mut self, samples: &[[i16; 2]]) -> Result<()> {
+        let Some(stream) = &self.audio else {
+            return Ok(());
+        };
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let queued = stream.queued_bytes()? as usize / 4;
+        if self.playing && queued < PREBUFFER && stream.available_bytes()? == 0 {
+            self.starved += 1;
+            stream.pause()?;
+            self.playing = false;
+        }
+        if queued < PREBUFFER * 2 {
+            stream.put_data_i16(samples.as_flattened())?;
+        }
+        if !self.playing && queued + samples.len() >= PREBUFFER {
+            stream.resume()?;
+            self.playing = true;
+        }
+        Ok(())
+    }
+    pub fn draw<'a>(
+        &mut self,
+        creator: &'a TextureCreator<WindowContext>,
+        layer: &mut Layer<'a>,
+        pixels: &[u8],
+        w: u32,
+        h: u32,
+        aspect: f32,
+    ) -> Result<()> {
+        if layer.as_ref().is_none_or(|t| {
+            let q = t.query();
+            (q.width, q.height) != (w, h)
+        }) {
+            *layer = Some(creator.create_texture_streaming(PixelFormat::RGBA32, w, h)?);
+        }
+        let t = layer.as_mut().unwrap();
+        t.update(None, pixels, w as usize * 4)?;
+        let dst = viewport(self.canvas.output_size()?, aspect);
+        self.canvas.set_draw_color(Color::RGB(0, 0, 0));
+        self.canvas.clear();
+        self.canvas.copy(t, None, dst)?;
+        self.canvas.present();
+        self.presented += 1;
+        let now = Instant::now();
+        let deadline = self.next.unwrap_or(now);
+        if now > deadline + STEP {
+            self.late += 1;
+        }
+        std::thread::sleep(deadline.saturating_duration_since(now));
+        self.next = Some((deadline + STEP).max(now));
+        Ok(())
+    }
+}
+fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
+    let height = (h as f32).min(w as f32 / aspect);
+    let width = height * aspect;
+    FRect::new(
+        (w as f32 - width) * 0.5,
+        (h as f32 - height) * 0.5,
+        width,
+        height,
+    )
+}
