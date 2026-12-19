@@ -575,10 +575,11 @@ impl Atlas {
                             }
                         }
                         if bank == "NUMBERFONT" && g == 2 {
-                            // The three digit sets use independent vertex gradients.
+                            // The four digit sets use independent vertex gradients.
                             let tones = match index {
                                 20..=29 => Some(([252, 79, 70], [220, 15, 20])),
                                 30..=39 => Some(([255; 3], [251, 235, 57])),
+                                40..=49 => Some(([208, 211, 235], [87, 47, 222])),
                                 50..=59 => Some(([255; 3], [114, 224, 39])),
                                 _ => None,
                             };
@@ -592,6 +593,7 @@ impl Atlas {
                                 0 => pic = tint(pic, [252, 79, 70]),
                                 2 => pic = tint(pic, [220, 15, 20]),
                                 1 | 4 => pic = tint(pic, [251, 235, 57]),
+                                3 | 56 => pic = tint(pic, [118, 88, 219]),
                                 5 | 57 => pic = tint(pic, [114, 224, 39]),
                                 6 => {
                                     let stride = pic.width() as usize * 4;

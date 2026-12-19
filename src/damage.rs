@@ -130,6 +130,7 @@ impl Feedback {
             let (sign, mp) = match (read(e + 4), read(e + 0x90)) {
                 (Some(1000), Some(1002)) => (-1, false),
                 (Some(1001), Some(1004)) => (1, false),
+                (Some(1056), Some(1003)) => (-1, true),
                 (Some(1057), Some(1005)) => (1, true),
                 _ => continue,
             };
@@ -175,12 +176,12 @@ impl Feedback {
         let suffix = if self.mp { 23 } else { 22 };
         let block = 12 * digits.len() as i32 + suffix;
         let start = ((96 - block) / 2 + self.shift[1]).min(96 - block);
-        let font = if self.mp {
-            50
-        } else if gain {
-            30
-        } else {
-            20
+        // NUMBERFONT and battlelow have separate masks for each combination.
+        let (font, unit, caption) = match (self.mp, gain) {
+            (false, false) => (20, 2, 0),
+            (false, true) => (30, 4, 1),
+            (true, false) => (40, 3, 56),
+            (true, true) => (50, 5, 57),
         };
         for (i, d) in digits.bytes().enumerate() {
             if !art.sprite(
@@ -198,20 +199,14 @@ impl Feedback {
             buf,
             "battlelow",
             1,
-            if self.mp {
-                5
-            } else if gain {
-                4
-            } else {
-                2
-            },
+            unit,
             [start + digits.len() as i32 * 12, 11, suffix, 13],
             1.,
         ) || !art.sprite(
             buf,
             "battlelow",
             1,
-            if self.mp { 57 } else { u16::from(gain) },
+            caption,
             [22 + self.shift[0], 24, if gain { 53 } else { 51 }, 13],
             1.,
         ) {
@@ -307,31 +302,39 @@ mod tests {
     }
 
     #[test]
-    fn chakra_drop_retains_guest_amount_and_mp_suffix() {
-        let pool = Feedback::read(4, |p| {
-            Some(match p.checked_sub(4 + 0x8208)? {
-                0 => 21,
-                4 => 1057,
-                0x90 => 1005,
-                0x124 => 1,
-                0x20 => 1f32.to_bits(),
-                0x118 => 119f32.to_bits(),
-                0x11c => 111f32.to_bits(),
-                0x13c => 16,
-                _ => return None,
+    fn spirit_drain_and_chakra_drop_have_distinct_signs_and_require_matching_units() {
+        let pool = |caption, unit, amount, slot: usize| {
+            Feedback::read(4, |p| {
+                Some(match p.checked_sub(4 + 0x8208)? {
+                    0 => 21,
+                    4 => caption,
+                    0x90 => unit,
+                    0x124 => 1,
+                    0x20 => 1f32.to_bits(),
+                    0x118 => (40.0 + 79.0 * slot as f32).to_bits(),
+                    0x11c => 111f32.to_bits(),
+                    0x13c => amount,
+                    _ => return None,
+                })
             })
-        });
-        assert_eq!(
-            pool[1],
-            Feedback {
-                amount: 16,
+        };
+        for (caption, unit, slot, amount) in [
+            (1056, 1003, 2, -41i32),
+            (1056, 1003, 3, -20),
+            (1057, 1005, 1, 16),
+        ] {
+            let mut expected = [Feedback::default(); 8];
+            expected[slot] = Feedback {
+                amount,
                 alpha: 255,
                 mp: true,
-                above: false,
-                shift: [0, 0],
-            }
-        );
-        assert_eq!(pool[0], Feedback::default());
+                ..Default::default()
+            };
+            assert_eq!(pool(caption, unit, amount.unsigned_abs(), slot), expected);
+        }
+        for (caption, unit) in [(1056, 1005), (1057, 1003), (1056, 1002)] {
+            assert_eq!(pool(caption, unit, 41, 2), [Feedback::default(); 8]);
+        }
     }
 
     #[test]
