@@ -8,25 +8,37 @@ const FOOT: i32 = 708;
 // target left of centre has its plate on the right, clear of the party.
 // Immediate draws run synchronously on the guest thread.
 thread_local! {
+    static INFO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LEFT_PLATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-pub fn observe_plate(
+pub fn observe_battle(
     _: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
     use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
-    if vertices.len() != 4
-        || regs[REG_TEXTURE_CONFIG] & 1 == 0
-        || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100
-        || vs.float_uniforms[1] != [-0.005, 0., 0., 1.]
-    {
+    if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
     let [x, y, z, ..] = vertices[0][0];
-    let [u, v, ..] = vertices[0][2];
     let [right, bottom, ..] = vertices[3][0];
+    // The full-width Info band slides up while Auto starts, and can
+    // return after B has restored manual controls. Only its top-screen
+    // background quad, not the battle mode, follows the actual message.
+    if z == 235. / 256.
+        && x == -20.
+        && right == 420.
+        && (220. ..=244.).contains(&y)
+        && bottom - y == 16.
+    {
+        INFO.set(true);
+        return;
+    }
+    if regs[REG_TEXTURE_CONFIG] & 1 == 0 || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100 {
+        return;
+    }
+    let [u, v, ..] = vertices[0][2];
     if z == 191. / 256.
         && x < 160.
         && (192.0..=195.0).contains(&y)
@@ -44,6 +56,8 @@ pub(super) struct Clearance {
     plate: u8,
     banner: u8,
     offset: i32,
+    info: u8,
+    info_lift: i32,
 }
 impl Clearance {
     pub(super) fn sample(
@@ -53,14 +67,17 @@ impl Clearance {
         height: i32,
     ) -> bool {
         let plate = LEFT_PLATE.replace(false);
+        let info = INFO.replace(false);
         let View::Battle(b) = view else {
-            let changed = self.offset != 0;
+            let changed = self.offset != 0 || self.info_lift != 0;
             *self = Self::default();
             return changed;
         };
         let banner =
             crate::game::ptr(m, 0x439ca8).and_then(|p| m.plain_read32(p + 0xc9d8)) == Some(1);
-        self.advance(plate, banner, b.mode == 28, height)
+        let previous = self.info_lift;
+        self.info = if info { 6 } else { self.info.saturating_sub(1) };
+        self.advance(plate, banner, b.mode == 28, height) || self.info_lift != previous
     }
     fn advance(&mut self, plate: bool, banner: bool, handoff: bool, height: i32) -> bool {
         // A draw reaches the display two ticks later. Keep the last left
@@ -77,17 +94,22 @@ impl Clearance {
             self.banner.saturating_sub(1)
         };
         let lift = |top: i32| FOOT - ((720 - height) / 2 + height * top / 240 - 12);
+        let info = if self.info > 0 { lift(220).max(0) } else { 0 };
+        self.info_lift += (info - self.info_lift).clamp(-20, 22);
         let target = if self.banner > 0 {
             lift(182)
         } else if self.plate > 0 {
             lift(192)
         } else {
-            0
+            self.info_lift
         };
         let old = self.offset;
         // Three ticks to clear the plate, slightly longer to settle back.
         self.offset += (target - old).clamp(-20, (lift(192) + 2) / 3);
         old != self.offset
+    }
+    pub(super) fn info_lift(&self) -> i32 {
+        self.info_lift
     }
     fn bottom(&self) -> i32 {
         FOOT - self.offset
@@ -120,24 +142,25 @@ impl Ui {
                         .any(|(i, id)| t.selectable(i) && t.species[..i].contains(id))))
     }
     pub(super) fn target_strip(&mut self, targets: &Targets) {
+        let y = 666 - self.clearance.info_lift();
         let step = (650 / targets.cells() as i32).min(80);
         let w = step - 12;
         let horde = targets.horde.is_some();
         let left = (642 - step * targets.cells() as i32 / 2).max(if horde { 632 } else { 518 });
         if horde {
-            self.rect([left - 106, 666, 98, 42], INK, 235);
-            self.text([left - 106, 666, 98, 42], GOLD, 26., "Horde");
+            self.rect([left - 106, y, 98, 42], INK, 235);
+            self.text([left - 106, y, 98, 42], GOLD, 26., "Horde");
         }
         for cell in 0..targets.cells() {
             let Some(slot) = targets.draw(&self.art, &mut self.eye, cell, self.glow) else {
                 continue;
             };
             let x = left + step * cell as i32;
-            let area = [x, 666, step - 4, w / 2 + 8];
+            let area = [x, y, step - 4, w / 2 + 8];
             let marked = targets.marks & (1 << slot) != 0;
             self.rect(area, if marked { LIME } else { 0x596673 }, 255);
-            self.rect([x + 2, 668, w + 4, w / 2 + 4], INK, 255);
-            crate::iv_art::blit(&mut self.canvas, &self.eye, [x + 4, 670, w, w / 2], 1.);
+            self.rect([x + 2, y + 2, w + 4, w / 2 + 4], INK, 255);
+            crate::iv_art::blit(&mut self.canvas, &self.eye, [x + 4, y + 4, w, w / 2], 1.);
             if targets.single().is_some() {
                 self.hits.push((area, Intent::Enemy(slot)));
             }
@@ -217,8 +240,9 @@ impl Ui {
             }
         }
         self.entrance.apply(&mut self.canvas, formation);
+        let lift = self.clearance.info_lift();
         if b.auto {
-            self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, FOOT - 40);
+            self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, FOOT - 40 - lift);
         } else if matches!(b.mode, 18 | 19 | 34) {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
@@ -249,7 +273,7 @@ impl Ui {
             } else {
                 self.battle_grid(b);
             }
-            self.actions_at(&b.keys, EDGE, if root { 469 } else { 302 });
+            self.actions_at(&b.keys, EDGE, (if root { 469 } else { 302 }) - lift);
             let width = if root { 528 } else { 312 };
             let x = EDGE - width;
             if !b.help.trim().is_empty() {
@@ -258,11 +282,16 @@ impl Ui {
                     "common",
                     0,
                     0,
-                    [x, FOOT - 64, width, 64],
+                    [x, FOOT - 64 - lift, width, 64],
                     1.,
                 );
                 for (i, line) in b.help.lines().take(2).enumerate() {
-                    self.iv_text([x + 6, 647 + 30 * i as i32, width - 12, 28], 0, line, 0.);
+                    self.iv_text(
+                        [x + 6, 647 - lift + 30 * i as i32, width - 12, 28],
+                        0,
+                        line,
+                        0.,
+                    );
                 }
             }
         }
@@ -272,10 +301,11 @@ impl Ui {
         // skill grid is a full list. Keep six rows visible in both cases.
         let start = b.selected.saturating_sub(5);
         let rows = b.list.iter().enumerate().skip(start).take(6);
-        let top = 638 - 43 * rows.len() as i32;
+        let bottom = 638 - self.clearance.info_lift();
+        let top = bottom - 43 * rows.len() as i32;
         if b.total > rows.len() {
             let first = b.first + start;
-            let height = 638 - top;
+            let height = bottom - top;
             let x = EDGE + 3;
             self.rect([x, top, 30, height], INK, 226);
             self.scroll_track([x, top + 5, 30, height - 10], first, rows.len(), b.total);
@@ -382,9 +412,37 @@ mod tests {
             quad[3][0] = [x + 165., y + 14., 191. / 256., 1.];
             quad[0][2] = [0., v / 256., 0., 1.];
             let original = quad;
-            observe_plate(1., &regs, &vs, &mut quad);
+            observe_battle(1., &regs, &vs, &mut quad);
             assert_eq!(quad, original);
             assert_eq!(LEFT_PLATE.replace(false), expected);
+        }
+    }
+    #[test]
+    fn info_strip_clears_the_partner_and_moves_the_stop_auto_hit() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let auto = Battle {
+            auto: true,
+            ..Default::default()
+        };
+        for height in [720, 768, 800] {
+            let c = &mut ui.clearance;
+            c.info = 6;
+            for _ in 0..3 {
+                c.advance(false, false, false, height);
+            }
+            let boundary = (720 - height) / 2 + height * 220 / 240;
+            assert!(c.bottom() + 9 < boundary);
+            let bottom = c.bottom();
+            ui.hits.clear();
+            ui.battle(&auto);
+            let at = |y: i32| ui.hit((1175. / 1280., y as f32 / 720.), false);
+            assert_eq!(at(bottom - 20), Some(Intent::Key(Pad::B)));
+            assert_eq!(at(704), None);
+            ui.clearance.info = 0;
+            for _ in 0..4 {
+                ui.clearance.advance(false, false, false, height);
+            }
+            assert_eq!(ui.clearance.bottom(), FOOT);
         }
     }
     #[test]

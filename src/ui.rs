@@ -4,7 +4,7 @@ mod camp;
 mod cards;
 mod change;
 mod combat;
-pub(crate) use combat::observe_plate;
+pub(crate) use combat::observe_battle;
 mod destinations;
 mod entrance;
 mod entry;
@@ -368,7 +368,11 @@ impl Ui {
         } else {
             640 - step * labels.len() as i32 / 2
         };
-        let y = if battle { 527 } else { 470 };
+        let y = if battle {
+            527 - self.clearance.info_lift()
+        } else {
+            470
+        };
         for (i, label) in labels.iter().enumerate() {
             let active = i == selected;
             let x = left + step * i as i32;
@@ -633,6 +637,8 @@ impl Ui {
                 View::Battle(b)
                     if self.effects_tail == 0
                         && grid
+                        && b.total <= 6
+                        && self.clearance.info_lift() == 0
                         && !buttons
                         && !b.list.is_empty()
                         && !b.commands.is_empty() =>
@@ -659,7 +665,8 @@ impl Ui {
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
                     if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
-                        self.clear_patch([516, 666, 1170, 708]);
+                        let lift = self.clearance.info_lift() as u32;
+                        self.clear_patch([516, 666 - lift, 1170, 708 - lift]);
                         self.hits.retain(|(_, h)| !matches!(h, Intent::Enemy(_)));
                         self.target_strip(t);
                     }
