@@ -230,6 +230,7 @@ impl Ui {
                 _ => (603, v.row),
             },
             View::Level(v) => (606, v.row),
+            View::Lesson(v) => (800 + v.stage as u64 * 128 + v.phase as u64, view.tag().1),
             View::Skills(v) => (602, v.row),
             View::Files { row, .. } => (601, *row),
             View::Title {
@@ -683,27 +684,7 @@ impl Ui {
             View::Skills(v) => self.skills(v),
             View::Apps(v) => self.apps(v),
             View::SkillChange(v) => self.change_skill(v),
-            View::Lesson(v) => {
-                for (x, name, skills, selected, enabled) in [
-                    (49, &v.pupil, &v.staged, v.dest, v.phase == 3),
-                    (762, &v.teacher, &v.offered, v.source, v.phase == 2),
-                ] {
-                    if skills.is_empty() {
-                        continue;
-                    }
-                    self.rect([x, 27, 469, 64 + 44 * skills.len() as i32], INK, 244);
-                    self.text([x + 6, 30, 457, 50], GOLD, 36., name);
-                    for (i, skill) in skills.iter().enumerate() {
-                        let area = [x + 8, 83 + 44 * i as i32, 453, 41];
-                        let active = i == selected && (enabled || v.phase == 4);
-                        self.row(area, skill, active, 30., enabled.then_some(Intent::Move(i)));
-                        if v.phase == 3 && x == 762 && i == selected {
-                            self.rect([x + 8, area[1], 8, 41], LIME, 255)
-                        }
-                    }
-                }
-                self.actions_at(&v.keys, 1231, 452);
-            }
+            View::Lesson(v) => self.lesson(v),
             View::Battle(b) => self.battle(b),
             View::ResultNext => self.actions_at(&[Action(Pad::A, "Next")], 795, 14),
             View::Level(v) => self.level(v),

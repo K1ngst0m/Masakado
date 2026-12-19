@@ -28,7 +28,23 @@ pub(crate) fn sheet_dialogue(view: &View) -> bool {
     )
 }
 
+// The level sheet slides out during the first two skill phases.
+// Keep the same crop until the guest switches to its central portrait.
+pub(super) fn growth_sheet(view: &View) -> bool {
+    matches!(view, View::Lesson(v) if v.stage==11 || (v.stage==13 && v.phase<=1))
+}
+
 impl Ui {
+    pub(super) fn lesson_band(&self) -> Box2 {
+        let h = self.viewport[1];
+        let y = (720 - h) / 2 + (34 * h + 120) / 240;
+        let end = (720 - h) / 2 + (115 * h + 120) / 240;
+        [0, y, self.growth_width(), end - y]
+    }
+    pub(super) fn growth_width(&self) -> i32 {
+        1280 - (184 * self.viewport[1] + 120) / 240
+    }
+
     pub(crate) fn regions(&self) -> Vec<Region> {
         let [w, h] = self.viewport;
         let (top, left) = ((720 - h) / 2, (1280 - w) / 2);
@@ -37,11 +53,20 @@ impl Ui {
         let talking = sheet_dialogue(&self.previous);
         let mut dialogue_edge = None;
         match &self.previous {
+            view if growth_sheet(view) => {
+                // An unlabelled system caption can slide over the bottom two
+                // stats in the middle of this phase. Preserve it in one piece.
+                let [_, y, w, dh] = self.lesson_band();
+                add([216, 0, 184, 240], [w, top, 1280 - w, h]);
+                add([0, 0, 216, 34], [0, top, w, y - top]);
+                add([0, 115, 216, 125], [0, y + dh, w, top + h - y - dh]);
+                add([0, 34, 190, 81], [0, y, 254, 108]);
+            }
             View::Level(_) => {
                 // The level sheet extends 25 pixels beyond the usual stat
                 // bars. Retain the +N cells and the full-height portrait.
-                let width = (184 * h + 120) / 240;
-                let seam = 1280 - width;
+                let seam = self.growth_width();
+                let width = 1280 - seam;
                 let y = top + (34 * h + 120) / 240;
                 add([216, 0, 184, 240], [seam, top, width, h]);
                 add([0, 0, 216, 34], [0, top, seam, y - top]);

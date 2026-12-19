@@ -168,7 +168,13 @@ impl Ui {
             self.sheet_footer(&v.help, &[]);
         }
     }
-    fn inherit_skill(&mut self, e: &crate::battle::Entry, b: Box2, focus: bool, staged: bool) {
+    pub(super) fn inherit_skill(
+        &mut self,
+        e: &crate::battle::Entry,
+        b: Box2,
+        focus: bool,
+        staged: bool,
+    ) {
         let [x, y, w, h] = b;
         let mid = y + h / 2;
         if focus {

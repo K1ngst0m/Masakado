@@ -353,65 +353,182 @@ pub fn apps(m: &Memory) -> Option<View> {
 pub struct Lesson {
     pub teacher: String,
     pub pupil: String,
-    pub offered: Vec<String>,
-    pub staged: Vec<String>,
+    pub offered: Vec<crate::battle::Entry>,
+    pub staged: Vec<crate::battle::Entry>,
     pub source: usize,
     pub dest: usize,
+    pub stage: u32,
     pub phase: u32,
     pub keys: Vec<crate::game::Action>,
+    pub answers: Option<(Vec<String>, usize)>,
+    pub help: [String; 2],
+    pub future: Vec<Option<u16>>,
+    pub learning: bool,
+    pub capacity: usize,
+    /// Left-side slot masks, separate from the skill IDs.
+    pub changed: u8,
+    pub boosted: u8,
+    /// Right-side rows unavailable for transfer. Still inspectable.
+    pub blocked: u8,
 }
-fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<String>> {
+
+impl Lesson {
+    pub fn inspectable(&self) -> bool {
+        self.stage == 13 && self.phase == 4 && self.answers.is_none()
+    }
+}
+fn lesson_icon(m: &Memory, id: u32) -> Option<u16> {
+    if (401..=500).contains(&id) {
+        Some(49)
+    } else {
+        Some(u16::from(crate::battle::skill_flags(m, id)? & 31))
+    }
+}
+
+fn moves(m: &Memory, addr: u32, count: u32) -> Option<Vec<crate::battle::Entry>> {
+    use crate::battle::{skill, Entry};
     if !(1..=8).contains(&count) {
         return None;
     }
     (0..count)
         .map(|i| {
-            let id = half(m, addr + 2 * i)?;
+            let id = u32::from(half(m, addr + 2 * i)?);
             if matches!(id, 0 | 65535) {
-                return Some("—".to_string());
+                return Some(Entry {
+                    name: "---".into(),
+                    icon: None,
+                    detail: String::new(),
+                    id: None,
+                });
             }
-            let (name, cost) = crate::battle::skill(m, id as u32)?;
-            Some(format!("{name}    {cost} MP"))
+            let (name, cost) = skill(m, id)?;
+            Some(Entry {
+                name,
+                icon: lesson_icon(m, id),
+                detail: format!("{cost} MP"),
+                id: Some(id),
+            })
         })
         .collect()
 }
+
+// USA 0x1cf008 calls 0x26a9fc before accepting a source. This
+// restriction is separate from duplicate detection and the MP cost.
+fn can_whisper(m: &Memory, id: u32) -> Option<bool> {
+    let (section, stride, index, bit) = match id {
+        1..=400 => (0, 104, id - 1, 31),
+        401..=500 => (1, 60, id - 401, 30),
+        _ => return None,
+    };
+    let (base, count) = table(m, 4, section, stride)?;
+    if index >= count {
+        return None;
+    }
+    let record = base + stride * index;
+    if u32::from(half(m, record + 32)?) != id {
+        return None;
+    }
+    Some(m.plain_read32(record + 56)? & (1 << bit) == 0)
+}
+
+fn lesson_marks(
+    offered: &[crate::battle::Entry],
+    staged: &[crate::battle::Entry],
+    saved: impl Fn(usize) -> Option<u16>,
+    boost: impl Fn(usize) -> Option<u16>,
+) -> Option<(u8, u8, u8)> {
+    let (mut changed, mut boosted, mut blocked) = (0, 0, 0);
+    for (i, entry) in staged.iter().enumerate() {
+        let Some(id) = entry.id else { continue };
+        if id != u32::from(saved(i)?) {
+            changed |= 1 << i;
+        } else if boost(i)? != 0 {
+            boosted |= 1 << i;
+        }
+        for (j, other) in offered.iter().enumerate() {
+            if other.id == Some(id) {
+                blocked |= 1 << j;
+            }
+        }
+    }
+    Some((changed, boosted, blocked))
+}
+
 pub fn lesson(m: &Memory) -> Option<View> {
     let l = ptr(m, 0x44dc20)?;
     let stage = m.plain_read32(l + 0x352c)?;
     let phase = m.plain_read32(l + 0x3534)?;
-    if !matches!((stage, phase), (13, 4) | (17, 2 | 3)) {
+    if !matches!((stage, phase), (11, 0..=3) | (13, 0..=4) | (17, 0..=5 | 10 | 20 | 99..=101)) {
         return None;
     }
     let stock = byte(m, l + 0x3654)?;
     if stock >= 24 {
         return None;
     }
-    let p = ptr(m, 0x43e2ac)? + 0x604 * stock as u32;
-    let id = half(m, p + 0x162)? as u32;
+    let s = ptr(m, 0x43e2ac)?;
+    let p = s + 0x604 * u32::from(stock);
+    let id = u32::from(half(m, p + 0x162)?);
     let (names, n) = table(m, 1, 1, 32)?;
     if id == 0 || id >= n {
         return None;
     }
     let teacher = string(m, names + id * 32, 32)?;
     let pupil = Hero::read(m)?.name;
-    let (offered, staged, source, dest) = if stage == 13 {
-        let panel = ptr(m, 0x44e190)?;
-        if half(m, panel + 0x47e)? as u32 != id {
+    let capacity = 4 + (byte(m, s + 0x982d)? & 0x78).count_ones() as usize;
+    let mut future = Vec::new();
+    let mut learning = false;
+    let mut pending = false;
+    let mut marks = (0, 0, 0);
+    let (offered, staged, source, dest) = if stage != 17 {
+        let h = ptr(m, 0x44e190)?;
+        if byte(m, h + 0x3fc)? != 1 || u32::from(half(m, h + 0x47e)?) != id {
             return None;
         }
-        (
-            moves(m, panel + 0x482, m.plain_read32(panel + 0x4f0)?)?,
-            Vec::new(),
-            m.plain_read32(panel + 0x4f4)? as usize,
-            0,
-        )
+        let offered = moves(m, h + 0x482, m.plain_read32(h + 0x4f0)?)?;
+        // The new skill is already in the visible list before the future
+        // list drops it. Never disclose its name from a question mark.
+        // The question mark lights up before H publishes the new row.
+        // While it travels, the old cursor is still valid but has no help.
+        if stage == 13 {
+            let next = u32::from(half(m, h + 0x4b2)?);
+            pending = (1..=500).contains(&next) && !offered.iter().any(|e| e.id == Some(next));
+            learning =
+                matches!(m.plain_read32(h + 0x400)?, 4 | 5) && m.plain_read32(h + 0x534)? != 0;
+        }
+        for i in 0..8 {
+            let next = u32::from(half(m, h + 0x4a2 + 2 * i)?);
+            if !(1..=500).contains(&next) {
+                break;
+            }
+            if !offered.iter().any(|e| e.id == Some(next)) {
+                future.push(lesson_icon(m, next));
+            }
+        }
+        (offered, Vec::new(), m.plain_read32(h + 0x4f4)? as usize, 0)
+    } else if matches!(phase, 0 | 1 | 20) {
+        // The tutorial draws both columns before either cursor exists.
+        // USA 0x29ad98 counts Flynn's app flags 119..122.
+        let open = 4 + ((half(m, s + 0x982c)? >> 7) & 15).count_ones();
+        let mut count = 0;
+        while count < 8 && matches!(half(m, p + 0x150 + 2 * count)?, 1..=500) {
+            count += 1;
+        }
+        (moves(m, p + 0x150, count)?, moves(m, s + 0xc4, open)?, 0, 0)
     } else {
-        // The left-hand slots are staged separately from both the proposed
-        // replacement and the permanent save record until the last prompt.
+        // The tentative destination (W+e8) can differ from the staged list.
+        // W+d8 has one halfword per slot and reports automatic rank gains.
         let w = l + 0xd04c;
+        let offered = moves(m, p + 0x150, m.plain_read32(w + 0x74)?)?;
+        let staged = moves(m, w + 0xc8, m.plain_read32(w + 0x10)?)?;
+        marks = lesson_marks(
+            &offered,
+            &staged,
+            |i| half(m, s + 0xc4 + 2 * i as u32),
+            |i| half(m, w + 0xd8 + 2 * i as u32),
+        )?;
         (
-            moves(m, p + 0x150, m.plain_read32(w + 0x74)?)?,
-            moves(m, w + 0xc8, m.plain_read32(w + 0x10)?)?,
+            offered,
+            staged,
             m.plain_read32(w + 0x84)? as usize,
             m.plain_read32(w + 0x20)? as usize,
         )
@@ -419,7 +536,18 @@ pub fn lesson(m: &Memory) -> Option<View> {
     if source >= offered.len() || (!staged.is_empty() && dest >= staged.len()) {
         return None;
     }
-    let keys = match crate::game::actions(m) {
+    if stage == 17 {
+        for (i, entry) in offered.iter().enumerate() {
+            if !entry.id.and_then(|id| can_whisper(m, id)).unwrap_or(false) {
+                marks.2 |= 1 << i;
+            }
+        }
+    }
+    let answers = match crate::game::choices(m) {
+        Some(View::Choice { rows, row, .. }) => Some((rows, row)),
+        _ => None,
+    };
+    let keys = match crate::game::read_actions(m, true) {
         Some(View::ResultNext) => vec![crate::game::Action(
             zakuro_core::services::hid::PadState::A,
             "Next",
@@ -427,6 +555,17 @@ pub fn lesson(m: &Memory) -> Option<View> {
         Some(View::Actions(keys)) => keys,
         _ => Vec::new(),
     };
+    let focus = match (stage, phase) {
+        (13, _) if pending => None,
+        (17, 3) => staged[dest].id,
+        (17, 2 | 10) | (11 | 13, _) => offered[source].id,
+        _ => None,
+    };
+    let text = focus
+        .and_then(|id| crate::battle::skill_help(m, id))
+        .unwrap_or_default();
+    let mut lines = text.lines();
+    let help = std::array::from_fn(|_| lines.next().unwrap_or_default().to_owned());
     Some(View::Lesson(Lesson {
         teacher,
         pupil,
@@ -434,7 +573,48 @@ pub fn lesson(m: &Memory) -> Option<View> {
         staged,
         source,
         dest,
+        stage,
         phase,
         keys,
+        answers,
+        help,
+        future,
+        learning,
+        capacity,
+        changed: marks.0,
+        boosted: marks.1,
+        blocked: marks.2,
     }))
+}
+
+#[cfg(test)]
+mod lesson_tests {
+    use super::*;
+    use crate::battle::Entry;
+    fn entries(ids: &[u32]) -> Vec<Entry> {
+        ids.iter()
+            .map(|id| Entry {
+                name: String::new(),
+                icon: None,
+                detail: String::new(),
+                id: (*id != 0).then_some(*id),
+            })
+            .collect()
+    }
+    #[test]
+    fn rank_gain_and_new_slot_are_independent() {
+        let offered = entries(&[1, 81]);
+        let saved = [10, 28, 19, 81, 0];
+        let check = |ids| {
+            lesson_marks(
+                &offered,
+                &entries(ids),
+                |i| Some(saved[i]),
+                |i| Some(u16::from(i == 3)),
+            )
+        };
+        assert_eq!(check(&[10, 28, 19, 81, 0]), Some((0, 8, 2)));
+        assert_eq!(check(&[10, 28, 19, 1, 0]), Some((8, 0, 1)));
+        assert_eq!(check(&[10, 28, 19, 81, 1]), Some((16, 8, 3)));
+    }
 }

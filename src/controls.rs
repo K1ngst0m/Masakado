@@ -139,10 +139,33 @@ impl Controls {
             (View::Apps(v), Intent::Move(to)) if v.sort.is_some() && to < 4 => {
                 (v.sort.unwrap(), to)
             }
-            (View::Lesson(v), Intent::Move(to)) if v.phase == 2 && to < v.offered.len() => {
+            (View::Lesson(v), Intent::Move(to)) if v.inspectable() && to < v.offered.len() => {
+                if v.source == to {
+                    return;
+                }
                 (v.source, to)
             }
-            (View::Lesson(v), Intent::Move(to)) if v.phase == 3 && to < v.staged.len() => {
+            (View::Lesson(v), Intent::Choice(to)) => {
+                let Some((answers, row)) = &v.answers else {
+                    return;
+                };
+                if to >= answers.len() {
+                    return;
+                }
+                (*row, to)
+            }
+            (View::Lesson(v), Intent::Move(to))
+                if v.stage == 17 && v.answers.is_none() && v.phase == 2 && to < v.offered.len() =>
+            {
+                // Passive and duplicate rows can receive focus for help.
+                if v.source == to && v.blocked & (1 << to) != 0 {
+                    return;
+                }
+                (v.source, to)
+            }
+            (View::Lesson(v), Intent::Move(to))
+                if v.stage == 17 && v.answers.is_none() && v.phase == 3 && to < v.staged.len() =>
+            {
                 (v.dest, to)
             }
             (View::Battle(b), Intent::Enemy(to)) if b.mode == 19 => {

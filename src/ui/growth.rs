@@ -1,4 +1,5 @@
 use super::*;
+use crate::pages::Lesson;
 impl Ui {
     fn result_label(&mut self, index: u16, b: Box2, fallback: &str, color: u32) {
         if !self
@@ -10,7 +11,7 @@ impl Ui {
     }
 
     pub(super) fn level(&mut self, v: &crate::pages::Level) {
-        let width = 1280 - (184 * self.viewport[1] + 120) / 240;
+        let width = self.growth_width();
         let center = width / 2;
         self.rect([0, 216, width, 504], 0, 255);
         self.rect([0, 216, width, 36], 0xffa400, 255);
@@ -112,6 +113,168 @@ impl Ui {
     }
 }
 
+impl Ui {
+    pub(super) fn lesson(&mut self, v: &Lesson) {
+        if v.stage == 17 {
+            self.whisper(v);
+            return;
+        }
+        let sheet = scene::growth_sheet(&self.previous);
+        // Before the reveal the teacher speaks over a centred bust.
+        // Anchor a single list outside the nameplate on the right. The
+        // preceding stat sheet has a shallower two-column space instead.
+        let [x, y, width, height] = if sheet {
+            self.lesson_band()
+        } else {
+            [913, 31, 356, 423]
+        };
+        let foot = y + height - 60;
+        let left = if sheet { 254 } else { width };
+        let band = if sheet { y + 108 } else { foot - 86 };
+        if !sheet {
+            self.mido_header(x, y, width, "Skills", &v.teacher);
+        }
+        self.rect([x, band, left, 26], 0xffa400, 255);
+        self.iv_name([x, band + 2, left, 22], 0, "Learnable Skills", 0.5);
+        self.silver_paper([x, band + 26, left, foot - band - 26]);
+        for (j, kind) in v.future.iter().enumerate() {
+            let column = (j % 4) as i32;
+            let row = (j / 4) as i32;
+            let a = x + 8 + (left - 10) * column / 4;
+            let b = band + 30 + row * 24;
+            if let Some(icon) = kind {
+                self.art
+                    .sprite(&mut self.canvas, "icon", 1, *icon, [a, b, 22, 22], 1.);
+            }
+            self.iv_text([a + 24, b, 19, 22], 0, "?", 0.5);
+        }
+        if v.future.is_empty() {
+            self.iv_name([x + 14, band + 33, left - 28, 22], 0, "None", 0.);
+        }
+        let (start, top, w, h, rows) = if sheet {
+            (x + left, y, width - left, foot - y, 4)
+        } else {
+            (x, y + 36, width, band - y - 36, 8)
+        };
+        self.silver_paper([start, top, w, h]);
+        let count = (v.capacity.max(v.offered.len()).div_ceil(rows) * rows).min(8);
+        let cell = (w - 12) / (count / rows) as i32;
+        let step = (h - 8) / rows as i32;
+        for i in 0..count {
+            let b = [
+                start + 6 + (i / rows) as i32 * cell,
+                top + 4 + (i % rows) as i32 * step,
+                cell,
+                step,
+            ];
+            if i >= v.capacity {
+                self.rect(b, 0, 132);
+            }
+            self.rect([b[0], b[1] + b[3] - 1, b[2], 1], 0, 120);
+            if let Some(e) = v.offered.get(i) {
+                self.inherit_skill(e, b, i == v.source, v.learning && i + 1 == v.offered.len());
+                if v.inspectable() {
+                    self.hits.push((b, Intent::Move(i)));
+                }
+            }
+        }
+        self.lesson_help(x, foot, width, &v.help);
+        self.actions_at(&v.keys, 896, 8);
+        if let Some((rows, selected)) = &v.answers {
+            self.choice(rows, *selected, None, false);
+        }
+    }
+
+    fn lesson_help(&mut self, x: i32, y: i32, w: i32, lines: &[String; 2]) {
+        self.rect([x, y, w, 60], 0xdcdcdc, 245);
+        self.art
+            .sprite(&mut self.canvas, "common", 0, 0, [x, y, w, 60], 1.);
+        for (i, line) in lines.iter().enumerate() {
+            self.iv_text([x + 7, y + 3 + 27 * i as i32, w - 14, 26], 0, line, 0.);
+        }
+    }
+
+    fn whisper(&mut self, v: &Lesson) {
+        // Keep both inventories on either side of the teacher during
+        // instruction, selection, the transfer itself and both questions.
+        let modal = v.answers.is_some();
+        let width = 370;
+        self.rect([18, 7, width, 35], 0, 249);
+        self.result_label(208, [26, 12, 220, 24], "Select skill", GOLD);
+        for (right, x, name, entries, cap, pick) in [
+            (false, 18, &v.pupil, &v.staged, v.staged.len(), v.dest),
+            (true, 892, &v.teacher, &v.offered, v.capacity, v.source),
+        ] {
+            let active = !modal && v.phase == if right { 2 } else { 3 };
+            self.rect([x, 42, width, 35], 0xffa000, 255);
+            self.iv_text([x + 10, 44, width - 20, 30], 0, name, 0.);
+            self.silver_paper([x, 77, width, 314]);
+            for i in (0..8).filter(|i| *i != pick).chain([pick]) {
+                let y = 82 + 38 * i as i32;
+                let bit = 1u8 << i;
+                let focus = i == pick && active;
+                let lifted = if focus {
+                    (self.motion.lift(i) * 4.).round() as i32
+                } else {
+                    0
+                };
+                let b = [
+                    x + 6 - lifted,
+                    y - lifted,
+                    width - 12 + 2 * lifted,
+                    38 + 2 * lifted,
+                ];
+                if i >= cap {
+                    self.rect(b, 0, 136);
+                }
+                self.rect([x + 6, y + 37, width - 12, 1], 0, 151);
+                let Some(e) = entries.get(i) else {
+                    if i < cap {
+                        self.iv_text([x + 25, y + 6, 75, 25], 0, "---", 0.);
+                    }
+                    continue;
+                };
+                if right && i == v.source && matches!(v.phase, 3 | 4) {
+                    self.rect(b, 0x91d520, 245);
+                }
+                let learned = !right && (v.changed | v.boosted) & bit != 0;
+                self.inherit_skill(e, b, focus, learned);
+                if right && v.blocked & bit != 0 {
+                    self.rect(b, if focus { 0 } else { 0x999999 }, 106);
+                }
+                if active {
+                    self.hits.push((b, Intent::Move(i)));
+                }
+            }
+            if active && v.help.iter().any(|s| !s.is_empty()) {
+                self.lesson_help(x, 391, width, &v.help);
+            }
+        }
+        self.actions_at(&v.keys, 1262, 0);
+        if let Some((answers, at)) = &v.answers {
+            let x = 440;
+            let w = 400;
+            let top = 365 - answers.len() as i32 * 46;
+            self.silver_paper([x - 5, top - 6, w + 10, answers.len() as i32 * 46 + 12]);
+            for (i, label) in answers.iter().enumerate() {
+                let y = top + i as i32 * 46;
+                let b = [x, y, w, 46];
+                let on = i == *at;
+                if on {
+                    self.rect(b, 0, 255);
+                    self.result_label(278, [x + 15, y + 12, 11, 22], ">", LIME);
+                }
+                self.iv_text(
+                    [x + 33, y + 8, w - 41, 30],
+                    if on { 0xb3ff34 } else { 0 },
+                    label,
+                    0.,
+                );
+                self.hits.push((b, Intent::Choice(i)));
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +324,75 @@ mod tests {
         assert_eq!(input.buttons, Pad::LEFT);
         ui.update(&View::Actions(vec![Action(Pad::A, "OK")]), 2, None);
         assert!(ui.hit((510. / 1280., 421. / 720.), false).is_none());
+    }
+
+    fn sample() -> Lesson {
+        let e = crate::battle::Entry {
+            id: Some(1),
+            icon: None,
+            name: "Agi".to_owned(),
+            detail: "5 MP".to_owned(),
+        };
+        Lesson {
+            teacher: "Teacher".into(),
+            pupil: "Pupil".into(),
+            offered: vec![e.clone(); 3],
+            staged: vec![e; 5],
+            source: 0,
+            dest: 4,
+            stage: 17,
+            phase: 2,
+            keys: vec![],
+            answers: None,
+            help: Default::default(),
+            future: vec![],
+            learning: false,
+            capacity: 4,
+            changed: 0,
+            boosted: 8,
+            blocked: 2,
+        }
+    }
+
+    #[test]
+    fn whisper_owns_only_the_active_column_and_then_the_answers() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut v = sample();
+        for (frame, phase) in [20, 10, 2, 3, 4, 5, 99, 100, 101].into_iter().enumerate() {
+            v.phase = phase;
+            v.answers = (phase == 100).then(|| (vec!["Yes".into(), "No".into()], 0));
+            let page = View::Lesson(v.clone());
+            ui.update(&page, frame as u64 + 1, None);
+            let hit = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+            assert_eq!(hit(995., 100.), (phase == 2).then_some(Intent::Move(0)));
+            assert_eq!(hit(995., 215.), None);
+            assert_eq!(hit(105., 251.), (phase == 3).then_some(Intent::Move(4)));
+            assert_eq!(hit(105., 297.), None);
+            assert_eq!(hit(570., 342.), (phase == 100).then_some(Intent::Choice(1)));
+        }
+    }
+
+    #[test]
+    fn passive_and_learned_rows_navigate_without_advancing() {
+        let mut ctl = Controls::default();
+        let mut v = sample();
+        for (stage, phase) in [(17, 2), (13, 4), (13, 3), (11, 2)] {
+            v.stage = stage;
+            v.phase = phase;
+            v.source = 0;
+            let mut input = InputState::default();
+            ctl.apply(&View::Lesson(v.clone()), &mut input, Some(Intent::Move(1)));
+            if (stage, phase) == (17, 2) || v.inspectable() {
+                assert_eq!(input.buttons, Pad::DOWN)
+            } else {
+                assert!(input.buttons.is_empty())
+            }
+            v.source = 1;
+            for _ in 0..16 {
+                let mut input = InputState::default();
+                ctl.apply(&View::Lesson(v.clone()), &mut input, None);
+                assert!(!input.buttons.contains(Pad::A));
+            }
+        }
     }
 }

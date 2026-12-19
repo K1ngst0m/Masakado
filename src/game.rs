@@ -326,9 +326,9 @@ impl View {
             .or_else(|| crate::book::Book::read(m).map(Self::Book))
             .or_else(|| crate::change::SkillChange::read(m))
             .or_else(|| pages::apps(m))
+            .or_else(|| pages::lesson(m))
             .or_else(|| choices(m))
             .or_else(|| pages::files(m))
-            .or_else(|| pages::lesson(m))
             .or_else(|| pages::level(m))
             .or_else(|| crate::mido::Page::read(m).map(Self::Mido))
             .or_else(|| crate::status::Status::read(m).map(Self::Status))
@@ -382,9 +382,16 @@ impl View {
             Self::Level(v) => ("level", v.row),
             Self::Battle(v) => v.tag(),
             Self::SkillChange(v) => v.tag(),
-            Self::Lesson(v) => match v.phase {
-                2 => ("whisper", v.source),
-                3 => ("replace", v.dest),
+            Self::Lesson(v) => match (v.stage, v.phase, &v.answers) {
+                (_, _, Some((_, row))) => ("learn_choice", *row),
+                (17, 2, _) => ("whisper", v.source),
+                (17, 3, _) => ("replace", v.dest),
+                (17, 10, _) => ("learn_boost", v.dest),
+                (17, 4 | 5, _) => ("staging", v.dest),
+                (17, 99..=101, _) => ("learn_confirm", v.dest),
+                (17, _, _) => ("learn_intro", 0),
+                (11, _, _) => ("demon_level", v.source),
+                (13, 4, _) => ("learn_inspect", v.source),
                 _ => ("learn", v.source),
             },
             Self::Apps(pages::Apps {
