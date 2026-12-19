@@ -19,7 +19,7 @@ Open **Control bindings** in the pause menu to change a gameplay key or controll
 
 Preferences live in `settings.toml` under the data directory. Explicit launch arguments take priority. Console mode, verification, headless runs and replays ignore this file.
 
-While the minimap is visible, click it or press M or the right stick to open Mapper. **The game keeps running.** Drag the map or pan with WASD, the arrows, the left stick or the D-pad.
+Click the minimap, press M or click the right stick to open Mapper. The minimap fades when a field prompt overlaps it. You can still open it in the same spot. **The game keeps running.** Drag the map or pan with WASD, the arrows, the left stick or the D-pad.
 
 | Mapper | Keyboard | Steam Deck |
 | --- | --- | --- |
@@ -63,7 +63,9 @@ Build a portable x86-64 binary with `./scripts/build-linux.sh` on a Linux host w
 
 On displays near 60 Hz or an integer multiple, Masakado normally aligns two interpolated views to scanout. With the experimental `MASAKADO_SAMPLING=adaptive` mode, if several pairs of frames approach the time budget, the renderer temporarily reuses the game’s original endpoint alongside the interpolated midpoint. Resolution, audio and game timing stay the same. The switch can shift a moving object by part of one refresh.
 
-The experimental `MASAKADO_SAMPLING=ramp` mode uses midpoint pairs for most of the interval between refresh corrections. Over the last 24 guest ticks before a correction, it gradually shifts the motion samples to make room for the extra picture. During that transition the renderer does the same extra work as phased sampling. For a 60 Hz test with `22-deck.txt`, check movement around guest ticks 1597 and 2660 and the second Bufu around 4433.
+The experimental `MASAKADO_SAMPLING=ramp` mode uses midpoint pairs for most of the interval between refresh corrections. Over the last 24 guest ticks before a correction, it gradually shifts the motion samples to make room for the extra picture. During that transition the renderer does the same extra work as phased sampling.
+
+For a 60 Hz stress test, copy the matching `wcheck/user` save tree to a fresh run directory and replay the first 11800 ticks of `58-breakfast.txt`. Check enemy arrival around tick 5486, then the camera turn and return to movement at ticks 10762–10891. Compare the busiest 60 consecutive ticks as well as the full run. Use a fresh copy of the same save for each run and vary one of resolution, sampling mode or engine revision at a time.
 
 Use `MASAKADO_TIMING=1` on a bounded desktop replay to record `timing.tsv`. The `midpoint` column marks requests for the lower-cost path. `between` records actual intermediate frames and `extra` counts refresh corrections. For comparisons, use `MASAKADO_SAMPLING=phased` or `MASAKADO_SAMPLING=midpoint` with the same replay, refresh rate and resolution. Both modes retain refresh corrections. The default remains `phased`.
 
