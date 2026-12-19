@@ -193,6 +193,10 @@ fn name(m: &Memory) -> Option<View> {
     };
     Some(View::Name { keys, row, phase })
 }
+fn journal_phase(m: &Memory) -> Option<u32> {
+    m.plain_read32(ptr(m, 0x43dd50)? + 4)
+}
+
 fn file_transition(m: &Memory) -> bool {
     let Some(c) = ptr(m, 0x43da90) else {
         return false;
@@ -355,6 +359,29 @@ impl View {
                         v.keys.clear();
                         return;
                     }
+                    // Camp closes G before the journal publishes rows.
+                    // On B the journal exits through 3, then 0, before
+                    // Camp reclaims the strip. A tavern has no such parent.
+                    (Self::Camp(v), Some(35 | 36), Some(6))
+                        if v.parent == "Quest" && matches!(journal_phase(m), Some(0 | 1)) =>
+                    {
+                        v.stock.phase = 0;
+                        v.keys.clear();
+                        return;
+                    }
+                    (Self::Challenges(v), Some(35 | 36), Some(6))
+                        if matches!(journal_phase(m), Some(0 | 3)) =>
+                    {
+                        v.switching = true;
+                        v.keys.clear();
+                        return;
+                    }
+                    (Self::Challenges(v), Some(5), Some(35 | 36))
+                    | (Self::Challenges(v), Some(1 | 2), Some(5))
+                        if v.switching =>
+                    {
+                        return
+                    }
                     (Self::Camp(v), Some(27), Some(3)) | (Self::Camp(v), Some(28), Some(27))
                         if v.labels.get(v.row).is_some_and(|s| s == "Mido") =>
                     {
@@ -478,12 +505,26 @@ impl View {
             .or_else(|| crate::town::Terminal::read(m))
             .or_else(|| crate::town::Town::read(m).map(Self::Town))
             .or_else(|| {
-                // The outgoing tavern or camp strip survives the opening slide.
+                // The outgoing camp strip survives two ticks before the
+                // journal starts sliding. Tavern has no camp task and can
+                // still own the live Quest key during phase zero.
                 let view = actions(m)?;
-                if matches!(&view, Self::Actions(keys) if keys.iter().any(|a| matches!(a.1, "Quest" | "Zoom in" | "Zoom out")))
-                    && ptr(m, 0x43dd50).and_then(|q| m.plain_read32(q + 4)) == Some(1)
-                {
-                    return None;
+                if let Self::Actions(keys) = &view {
+                    let opening = match journal_phase(m) {
+                        Some(0) => matches!(
+                            ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18)),
+                            Some(35 | 36)
+                        ),
+                        Some(1) => true,
+                        _ => false,
+                    };
+                    if opening
+                        && keys
+                            .iter()
+                            .any(|a| matches!(a.1, "Quest" | "Zoom in" | "Zoom out"))
+                    {
+                        return None;
+                    }
                 }
                 Some(view)
             })
