@@ -662,7 +662,7 @@ impl Ui {
                     self.canvas.data_mut()[range.clone()]
                         .copy_from_slice(&self.panel.backdrop.data()[range]);
                     self.hits.retain(|(_, h)| !matches!(h, Intent::Camp(_)));
-                    self.commands(&c.labels, c.row, false, true);
+                    self.commands(&c.labels, c.row, false, c.stock.phase != 0);
                     return;
                 }
                 _ => (),

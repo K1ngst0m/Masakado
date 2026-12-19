@@ -215,6 +215,35 @@ impl View {
                     m.plain_read32(c + 0x18),
                     m.plain_read32(c + 0x24),
                 ) {
+                    // The guest removes its command strip before the next
+                    // sheet opens. Retire input immediately but keep the
+                    // selected command and roster over the empty grid.
+                    (Self::Camp(v), Some(4), Some(6))
+                        if v.labels.get(v.row).is_some_and(|s| s == "Skill") =>
+                    {
+                        v.stock.phase = 0;
+                        v.keys.clear();
+                        return;
+                    }
+                    (Self::Camp(v), Some(3), Some(6))
+                    | (Self::Camp(v), Some(27), Some(3))
+                    | (Self::Camp(v), Some(28), Some(27))
+                        if v.labels.get(v.row).is_some_and(|s| s == "Mido") =>
+                    {
+                        v.stock.phase = 0;
+                        v.keys.clear();
+                        return;
+                    }
+                    // The new controller still publishes the old Camp keys
+                    // for several ticks over black before its dialogue.
+                    (_, Some(2 | 6), Some(28)) if matches!(&next, Self::Actions(keys) if keys.iter().any(|a| a.1 == "Zoom in" || a.1 == "Zoom out")) =>
+                    {
+                        next = Self::Hidden;
+                    }
+                    (Self::Skills(v), Some(15), Some(5)) if v.sort.is_none() => {
+                        v.keys.clear();
+                        return;
+                    }
                     (Self::Camp(v), Some(4), Some(15)) | (Self::Camp(v), Some(15), Some(5))
                         if v.parent == "Use skill" =>
                     {
