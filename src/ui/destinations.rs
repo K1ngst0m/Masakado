@@ -117,7 +117,7 @@ impl Ui {
                 self.text([785, y + 7, 58, 26], 0xffef4a, 23., "NEW");
             }
             let left = if r.new { 842 } else { 793 };
-            let right = if r.taken { 1159 } else { 1256 };
+            let right = if r.taken || v.delivery { 1159 } else { 1256 };
             self.align(
                 [left, y, right - left, 40],
                 if selected { LIME } else { INK },
@@ -125,7 +125,10 @@ impl Ui {
                 &r.name,
                 0.,
             );
-            if r.taken {
+            if v.delivery {
+                self.rect([1159, y + 5, 96, 30], 0x67288c, 255);
+                self.text([1159, y + 5, 96, 30], PAPER, 23., "Delivery");
+            } else if r.taken {
                 self.rect([1160, y + 6, 92, 28], 0x80ed84, 255);
                 self.text([1160, y + 6, 92, 28], INK, 24., "Taken");
             }

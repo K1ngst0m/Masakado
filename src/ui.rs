@@ -571,7 +571,7 @@ impl Ui {
             self.actions_at(chunk, CX + 150, CY + 111 + 50 * i as i32)
         }
     }
-    fn choice(&mut self, rows: &[String], row: usize) {
+    fn choice(&mut self, rows: &[String], row: usize, held: Option<&(String, u32)>) {
         // The guest story caption starts at the bottom quarter. Keep short
         // prompts at the upper edge, clear of the speaker and name banner.
         let step = (410 / rows.len() as i32).min(56);
@@ -589,7 +589,14 @@ impl Ui {
         let w = (width + 92).clamp(270, 880);
         let h = step * rows.len() as i32;
         let x = 1258 - w;
-        let y = 81;
+        let y = if let Some((name, count)) = held {
+            self.plate([819, 79, 439, 48], false);
+            self.align([829, 79, 322, 48], PAPER, 31., name, 0.);
+            self.align([1150, 79, 98, 48], GOLD, 31., &format!("× {count}"), 1.);
+            139
+        } else {
+            81
+        };
         self.rect([x - 4, y - 6, w + 8, h + 12], 0x050607, 249);
         self.rect([x, y, w, h], 0xf6f5f7, 248);
         self.art
@@ -1026,6 +1033,7 @@ impl Ui {
                 }
             }
             View::Choice {
+                held,
                 rows,
                 row,
                 keys,
@@ -1035,7 +1043,7 @@ impl Ui {
                     self.travel_help([44, 338, 560, 90], help);
                 }
                 self.actions(keys);
-                self.choice(rows, *row);
+                self.choice(rows, *row, held.as_ref());
             }
             View::Title {
                 row,

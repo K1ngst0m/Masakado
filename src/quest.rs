@@ -14,6 +14,7 @@ pub struct QuestRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Challenges {
     pub rows: Vec<QuestRow>,
+    pub delivery: bool,
     pub row: usize,
     pub start: usize,
     pub sort: Option<usize>,
@@ -80,7 +81,14 @@ impl Challenges {
         let Some(View::Actions(keys)) = read_actions(m, true) else {
             return None;
         };
+        // Sorting temporarily replaces Give with OK. Keep the original
+        // list context underneath the modal while its keys are inactive.
+        let delivery = keys.iter().any(|a| a.1 == "Give")
+            || (sort.is_some()
+                && m.plain_read32(q + 0x5f8) == Some(1)
+                && m.plain_read32(q + 0x61c) == Some(4));
         Some(Self {
+            delivery,
             rows,
             row: row as usize,
             start: start as usize,
@@ -89,4 +97,21 @@ impl Challenges {
             help: [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?],
         })
     }
+}
+
+// By the time the NPC requests a delivery the list task has been freed.
+// The choice window publishes both the required item and the live count.
+pub(crate) fn held_item(m: &Memory, w: u32) -> Option<(String, u32)> {
+    if m.plain_read32(w + 0x64)? != 1 {
+        return None;
+    }
+    let id = u16::try_from(m.plain_read32(w + 0x68)?).ok()?;
+    if id == 0 {
+        return None;
+    }
+    let (base, count) = table(m, 8, 0, 88)?;
+    let item = (0..count.min(120))
+        .map(|i| base + i * 88)
+        .find(|&at| half(m, at + 80) == Some(id))?;
+    Some((string(m, item, 32)?, m.plain_read32(w + 0x6c)?))
 }

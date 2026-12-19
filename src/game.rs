@@ -23,6 +23,7 @@ pub enum View {
     Level(Level),
     ResultNext,
     Choice {
+        held: Option<(String, u32)>,
         help: [String; 2],
         keys: Vec<Action>,
         rows: Vec<String>,
@@ -257,6 +258,7 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [6, 0, 0x1c, 0] => Action(Pad::R, "All"),
             [5, 0, 0x30, 0] => Action(Pad::L, "Brief"),
             [6, 0, 0x30, 0] => Action(Pad::R, "Brief"),
+            [1, 0, 0x32, 0] => Action(Pad::A, "Give"),
             [1, 0, 0x31, 0] => Action(Pad::A, "Take"),
             [1, 0, 0x33, 0] => Action(Pad::A, "Abandon"),
             [4, 0, 0x33, 0] => Action(Pad::Y, "Abandon"),
@@ -344,6 +346,7 @@ fn choices(m: &Memory) -> Option<View> {
         }
     }
     Some(View::Choice {
+        held: crate::quest::held_item(m, window),
         rows,
         row,
         keys,
