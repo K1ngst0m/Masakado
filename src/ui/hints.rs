@@ -91,7 +91,14 @@ impl Ui {
     }
 
     pub(super) fn actions(&mut self, a: &[Action]) {
-        self.actions_at(a, 1252, 14);
+        // Story quest sheets fill the upper screen. Their free strip is
+        // beside the tabs at the bottom, below the last line of text.
+        let y = if a.iter().any(|Action(_, s)| matches!(*s, "Info" | "Note")) {
+            668
+        } else {
+            14
+        };
+        self.actions_at(a, 1252, y);
     }
 
     pub(super) fn actions_at(&mut self, a: &[Action], mut right: i32, y: i32) {
@@ -171,6 +178,27 @@ mod tests {
                 );
             }
             assert_eq!(ui.layer().data().iter().any(|p| *p != 0), visible);
+        }
+    }
+    #[test]
+    fn story_quest_tabs_leave_the_header_clear() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        for (i, label) in ["Info", "Note"].into_iter().enumerate() {
+            let v = View::Actions(vec![
+                Action(Pad::L, label),
+                Action(Pad::R, label),
+                Action(Pad::B, "Next"),
+                Action(Pad::A, "Next"),
+            ]);
+            ui.update(&v, 1 + i as u64, None);
+            assert_eq!(ui.hits.len(), 2);
+            for (([x, y, w, h], intent), key) in ui.hits.iter().zip([Pad::L, Pad::R]) {
+                assert!(*x > 500 && *y >= 660 && y + h <= 720);
+                assert_eq!(*intent, Intent::Key(key));
+                let at = (x + w / 2) as f32 / 1280.;
+                assert_eq!(ui.hit((at, 30. / 720.), false), None);
+                assert_eq!(ui.hit((at, 688. / 720.), false), Some(*intent));
+            }
         }
     }
     #[test]

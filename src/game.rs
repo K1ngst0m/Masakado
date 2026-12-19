@@ -475,6 +475,8 @@ pub(crate) fn read_actions(m: &Memory, changing: bool) -> Option<View> {
             [6, 0, 0x1c, 0] => Action(Pad::R, "All"),
             [5, 0, 0x2e, 0] => Action(Pad::L, "Info"),
             [6, 0, 0x2e, 0] => Action(Pad::R, "Info"),
+            [5, 0, 0x2f, 0] => Action(Pad::L, "Note"),
+            [6, 0, 0x2f, 0] => Action(Pad::R, "Note"),
             [5, 0, 0x30, 0] => Action(Pad::L, "Brief"),
             [6, 0, 0x30, 0] => Action(Pad::R, "Brief"),
             [1, 0, 0x32, 0] => Action(Pad::A, "Give"),

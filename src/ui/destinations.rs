@@ -319,7 +319,11 @@ impl Ui {
             }
             self.travel_help([28, 629, 778, 82], &v.help);
         } else {
-            let tab = if sheet.brief { "Brief" } else { "Info" };
+            let tab = match (v.main, sheet.brief) {
+                (_, false) => "Info",
+                (true, true) => "Note",
+                (false, true) => "Brief",
+            };
             self.rect([28, 624, 125, 38], 0x91ef40, 255);
             self.text([28, 624, 125, 38], INK, 26., tab);
         }

@@ -131,6 +131,11 @@ impl Challenges {
         let root = ptr(m, 0x43da2c)?;
         let phase = m.plain_read32(q + 4)?;
         let switching = matches!(phase, 4 | 5);
+        // The story popup retains a populated list cursor while Info and
+        // Note slide. The return phase distinguishes it from the camp list.
+        if switching && m.plain_read32(q + 0xc)? == 29 {
+            return None;
+        }
         let sort = match phase {
             2 | 4 | 5 => None,
             30 => {
@@ -205,7 +210,10 @@ impl Challenges {
             .map(|row| row.iter().map(|(s, _)| s.as_str()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        let mut body = lines(m, q + 0x5d4)?;
+        // A main quest keeps both substituted descriptions alive. A
+        // challenge instead uses its second tab for the objective tally.
+        let desc = if main && brief { 0x5dc } else { 0x5d4 };
+        let mut body = lines(m, q + desc)?;
         let mut tally = String::new();
         let target = u32::from(half(m, at + 366)?);
         let need = half(m, at + 368)?;
@@ -225,7 +233,7 @@ impl Challenges {
                     body.push(vec![("Deliver them to K's Tavern.".into(), false)]);
                 }
             }
-        } else if brief && half(m, at + 364)? == 2 {
+        } else if !main && brief && half(m, at + 364)? == 2 {
             let (p, n) = table(m, 1, 1, 32)?;
             if target >= n {
                 return None;
