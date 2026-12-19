@@ -318,6 +318,22 @@ impl Ui {
             } else {
                 44
             };
+            let glow = self.feedback.visible.partner_flash;
+            if glow > 0 {
+                // Keep the critical HP warning against black at peak brightness.
+                let mut light = Paint {
+                    blend_mode: tiny_skia::BlendMode::Plus,
+                    ..Paint::default()
+                };
+                light.set_color_rgba8(255, 188, 20, glow * 17);
+                self.canvas.fill_rect(
+                    Rect::from_xywh(38., y as f32, 140., 30.).unwrap(),
+                    &light,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            let low = crate::pages::low_hp(p.hp, p.max_hp);
             self.iv_name([left, y + 4, 178 - left, 22], 0xffffff, &p.name, 0.);
             self.art.sprite(
                 &mut self.canvas,
@@ -335,18 +351,23 @@ impl Ui {
                 [186, y + 20, 76, 5],
                 1.,
             );
-            let pixels = 76 * i32::from(p.hp) / i32::from(p.max_hp);
+            let pixels = (76 * i32::from(p.hp) / i32::from(p.max_hp)).max(i32::from(p.hp > 0));
             if pixels > 0 {
                 self.art.sprite(
                     &mut self.canvas,
                     "battlelow",
                     0,
-                    10,
+                    if low { 11 } else { 10 },
                     [186, y + 20, pixels, 5],
                     1.,
                 );
             }
-            self.iv_number([263, y + 3, 41, 24], 0xffffff, &p.hp.to_string(), 1.);
+            self.iv_number(
+                [263, y + 3, 41, 24],
+                if low { 0xff3931 } else { 0xffffff },
+                &p.hp.to_string(),
+                1.,
+            );
             if let Some(label) = self.feedback.visible.labels[8] {
                 label.draw(&self.art, &mut self.canvas, 324, y + 15, 110);
             }

@@ -838,8 +838,24 @@ impl Battle {
     }
 }
 
+// The fifth recipient has no floating damage counter. Its strip flashes
+// on the FX timer while the prior HP is still latched. Read the guest
+// timer so a checkpoint in the middle of a hit resumes at the right phase.
+fn partner_flash(fx: u32, hp: u16, read: impl Fn(u32) -> Option<u32>) -> u8 {
+    if read(fx + 4).map(|v| v as u8) != Some(1)
+        || read(fx + 0x120).is_none_or(|pair| (pair >> 16) <= u32::from(hp))
+    {
+        return 0;
+    }
+    match read(fx + 0x44) {
+        Some(tick @ 1..=20) => (tick % 14).abs_diff(7) as u8,
+        _ => 0,
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq)]
 pub struct Effects {
+    pub partner_flash: u8,
     pub smirks: [crate::smirk::Frame; 4],
     pub damage: [crate::damage::Feedback; 8],
     pub labels: [Option<crate::damage::HitLabel>; 9],
@@ -873,6 +889,9 @@ impl FeedbackQueue {
             }
             self.slots = slots;
             let now = Effects {
+                partner_flash: b.partner.as_ref().map_or(0, |p| {
+                    partner_flash(base + 0x54a0 + 0x77c, p.hp, |a| m.plain_read32(a))
+                }),
                 smirks: std::array::from_fn(|i| {
                     let active = b.members.iter().any(|(slot, h)| *slot == i && h.smirk);
                     crate::smirk::Frame::read(m, base, i, active)
@@ -891,6 +910,23 @@ impl FeedbackQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn supporting_samurai_flash_tracks_only_a_live_hp_loss() {
+        let sample = |active, hp, tick| {
+            partner_flash(0, hp, |off| match off {
+                4 => Some(active),
+                0x120 => Some((265 << 16) | 281),
+                0x44 => Some(tick),
+                _ => None,
+            })
+        };
+        for (tick, light) in [(1, 6), (7, 0), (14, 7), (20, 1), (21, 0)] {
+            assert_eq!(sample(1, 42, tick), light);
+        }
+        assert_eq!(sample(1, 265, 14), 0);
+        assert_eq!(sample(0, 42, 14), 0);
+    }
+
     #[test]
     fn partner_slide_uses_the_live_assist_clock_only() {
         for (tick, expected) in [
