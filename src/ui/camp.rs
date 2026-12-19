@@ -360,6 +360,51 @@ mod tests {
     use crate::camp::Inventory;
 
     #[test]
+    fn burroughs_releases_both_commands_during_file_transitions() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut menu = Camp {
+            members: vec![],
+            reserves: vec![],
+            loadout: vec![],
+            labels: ["Save", "Load", "App", "StreetPass", "Play Log"]
+                .map(String::from)
+                .to_vec(),
+            parent: "Burroughs",
+            help: "Save the game.".into(),
+            row: 0,
+            macca: 3869,
+            keys: vec![],
+            stock: crate::stock::Stock {
+                capacity: 8,
+                compact: false,
+                party: [None; 3],
+                order: vec![None; 8],
+                selected: None,
+                source: None,
+                sort: None,
+                recipients: None,
+                dimmed: 0,
+                phase: 1,
+            },
+        };
+        for (frame, phase) in [(1, 1), (2, 0), (3, 1)] {
+            menu.stock.phase = phase;
+            menu.keys = if phase == 0 {
+                vec![]
+            } else {
+                vec![Action(Pad::A, "OK")]
+            };
+            ui.update(&View::Camp(menu.clone()), frame, None);
+            for (i, x) in [318., 479.].into_iter().enumerate() {
+                assert_eq!(
+                    ui.hit((x / 1280., 534. / 720.), false),
+                    (phase != 0).then_some(Intent::Camp(i))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn inventory_sort_releases_the_list_before_accepting_sort_clicks() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut items = Inventory {

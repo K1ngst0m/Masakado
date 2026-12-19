@@ -193,11 +193,52 @@ fn name(m: &Memory) -> Option<View> {
     };
     Some(View::Name { keys, row, phase })
 }
+fn file_transition(m: &Memory) -> bool {
+    let Some(c) = ptr(m, 0x43da90) else {
+        return false;
+    };
+    match (m.plain_read32(c + 0x18), m.plain_read32(c + 0x24)) {
+        (Some(46 | 47), Some(6)) => matches!(
+            ptr(m, 0x44de2c).and_then(|f| m.plain_read32(f + 8)),
+            None | Some(0 | 1 | 3 | 4 | 16)
+        ),
+        (Some(5), Some(46 | 47)) | (Some(1 | 2), Some(5)) => true,
+        _ => false,
+    }
+}
+
 impl View {
-    pub fn refresh(&mut self, m: &Memory) {
+    pub fn refresh(&mut self, m: &Memory, file_menu: &mut Option<crate::camp::Camp>) {
         let returning =
             matches!(self, Self::Mido(v) if matches!(v.tag, "fusion_recommended" | "mido"));
         let mut next = Self::read_after(m, returning);
+        // Slot previews temporarily replace the live party. Keep the original
+        // Burroughs page until the slots open, then put it aside for Cancel.
+        // A title-screen Load never has a Camp page to return to.
+        if let Self::Camp(menu) = self {
+            if menu.parent == "Burroughs" && menu.row < 2 {
+                let opening = matches!(next, Self::Files { .. });
+                if opening
+                    || (matches!(next, Self::Actions(_) | Self::Hidden) && file_transition(m))
+                {
+                    menu.stock.phase = 0;
+                    menu.keys.clear();
+                    if !opening {
+                        return;
+                    }
+                    if let Self::Camp(frozen) = std::mem::take(self) {
+                        *file_menu = Some(frozen);
+                    }
+                }
+            }
+        } else if file_menu.is_some() && !matches!(next, Self::Files { .. } | Self::FilePrompt(_)) {
+            if let Some(menu) = file_menu.take() {
+                if matches!(next, Self::Actions(_) | Self::Hidden) && file_transition(m) {
+                    *self = Self::Camp(menu);
+                    return;
+                }
+            }
+        }
         // Swap slides the whole top screen in and out. Repartitioning it
         // mid-slide would split the arena and leave disconnected stat rows.
         // Returning from a detail tab reuses phase 0, but the portrait

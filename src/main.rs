@@ -127,6 +127,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
     let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console), o.aspect)?;
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
+    let mut file_menu = None;
     let mut controls = controls::Controls::default();
     let mut mapper = mapper::Mapper::default();
     let mut last_audio = None;
@@ -232,7 +233,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
         }
         completed = frame;
         if !o.console || o.trace {
-            view.refresh(&s.memory);
+            view.refresh(&s.memory, &mut file_menu);
             mapper.sync(&mut view);
             layout = layout_for(&view, &s.memory);
             if !o.console {
