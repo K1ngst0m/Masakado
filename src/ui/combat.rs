@@ -4,48 +4,93 @@ use crate::{battle::Battle, targets::Targets};
 const EDGE: i32 = 1230;
 const FOOT: i32 = 708;
 
-// Nameplates enter during targeting, before the cursor is interactive.
-// The attack banner has its own lifetime, independent of the acting slot.
-// Hold through the handoff and the final fade in the top-screen queue.
-#[derive(Default)]
-pub(super) struct Clearance(u8);
-
-impl Clearance {
-    pub(super) fn sample(&mut self, view: &View, m: &zakuro_core::memory::Memory) -> bool {
-        let old = self.0;
-        self.0 = match view {
-            View::Battle(b) => {
-                let base = crate::game::ptr(m, 0x439ca8);
-                let banner = base.and_then(|p| m.plain_read32(p + 0xc9d8)) == Some(1);
-                // A horde has one marked slot even for a group spell.
-                // Range 8 shows no name. Do not lift for the zero value
-                // before the item controller publishes its selection.
-                let named = matches!(b.mode, 18 | 19)
-                    && base
-                        .and_then(|p| m.plain_read32(p + 0x54a0 + 0x29ac))
-                        .is_some_and(|x| !matches!((x >> 16) & 255, 0 | 8))
-                    && b.enemies.as_ref().is_none_or(|e| e.single().is_some());
-                if named {
-                    20
-                } else if banner {
-                    12
-                } else if b.mode == 28 || old <= 12 {
-                    old.saturating_sub(1)
-                } else {
-                    6
-                }
-            }
-            _ => 0,
-        };
-        (old == 0) != (self.0 == 0)
+// Observe the plate itself. Hordes with one logical target can skip it. A
+// target left of centre has its plate on the right, clear of the party.
+// Immediate draws run synchronously on the guest thread.
+thread_local! {
+    static LEFT_PLATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub fn observe_plate(
+    _: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
+    if vertices.len() != 4
+        || regs[REG_TEXTURE_CONFIG] & 1 == 0
+        || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100
+        || vs.float_uniforms[1] != [-0.005, 0., 0., 1.]
+    {
+        return;
     }
+    let [x, y, z, ..] = vertices[0][0];
+    let [u, v, ..] = vertices[0][2];
+    let [right, bottom, ..] = vertices[3][0];
+    if z == 191. / 256.
+        && x < 160.
+        && (192.0..=195.0).contains(&y)
+        && right - x == 165.
+        && bottom - y == 14.
+        && u == 0.
+        && v == 193. / 256.
+    {
+        LEFT_PLATE.set(true);
+    }
+}
 
-    fn bottom(&self, height: i32) -> i32 {
-        if self.0 == 0 {
-            FOOT
-        } else {
-            (720 - height) / 2 + height * 182 / 240 - 6
+#[derive(Default)]
+pub(super) struct Clearance {
+    plate: u8,
+    banner: u8,
+    offset: i32,
+}
+impl Clearance {
+    pub(super) fn sample(
+        &mut self,
+        view: &View,
+        m: &zakuro_core::memory::Memory,
+        height: i32,
+    ) -> bool {
+        let plate = LEFT_PLATE.replace(false);
+        let View::Battle(b) = view else {
+            let changed = self.offset != 0;
+            *self = Self::default();
+            return changed;
+        };
+        let banner =
+            crate::game::ptr(m, 0x439ca8).and_then(|p| m.plain_read32(p + 0xc9d8)) == Some(1);
+        self.advance(plate, banner, b.mode == 28, height)
+    }
+    fn advance(&mut self, plate: bool, banner: bool, handoff: bool, height: i32) -> bool {
+        // A draw reaches the display two ticks later. Keep the last left
+        // plate clear until the next picture, and bridge confirmation to
+        // the attack banner without bobbing down and up between them.
+        if plate {
+            self.plate = 4;
+        } else if !handoff || banner {
+            self.plate = self.plate.saturating_sub(1);
         }
+        self.banner = if banner {
+            12
+        } else {
+            self.banner.saturating_sub(1)
+        };
+        let lift = |top: i32| FOOT - ((720 - height) / 2 + height * top / 240 - 12);
+        let target = if self.banner > 0 {
+            lift(182)
+        } else if self.plate > 0 {
+            lift(192)
+        } else {
+            0
+        };
+        let old = self.offset;
+        // Three ticks to clear the plate, slightly longer to settle back.
+        self.offset += (target - old).clamp(-20, (lift(192) + 2) / 3);
+        old != self.offset
+    }
+    fn bottom(&self) -> i32 {
+        FOOT - self.offset
     }
 }
 
@@ -108,8 +153,7 @@ impl Ui {
         if self.effects_tail > 0 || self.entrance.offscreen() {
             return;
         }
-        let formation =
-            cards::Formation::new(self.clearance.bottom(self.viewport[1]), b.partner.is_some());
+        let formation = cards::Formation::new(self.clearance.bottom(), b.partner.is_some());
         self.battle_cards(b, formation);
         if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
             let acting = b.actor == 4 && (b.mode == 31 || b.auto && b.mode == 32);
@@ -253,6 +297,63 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_guest_left_plate_requests_space() {
+        use zakuro_gpu::{
+            registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG},
+            shader::ShaderUnit,
+        };
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        for (x, y, v, expected) in [
+            (224., 192., 193., false),
+            (24., 192., 193., true),
+            (24., 195., 193., true),
+            (24., 192., 207., false),
+        ] {
+            let mut quad = [[[0.; 4]; 16]; 4];
+            quad[0][0] = [x, y, 191. / 256., 1.];
+            quad[3][0] = [x + 165., y + 14., 191. / 256., 1.];
+            quad[0][2] = [0., v / 256., 0., 1.];
+            let original = quad;
+            observe_plate(1., &regs, &vs, &mut quad);
+            assert_eq!(quad, original);
+            assert_eq!(LEFT_PLATE.replace(false), expected);
+        }
+    }
+    #[test]
+    fn no_phantom_lift_for_hordes_or_right_targets() {
+        for (height, step) in [(720, 48), (768, 44), (800, 40)] {
+            let mut c = Clearance::default();
+            for _ in 0..32 {
+                assert!(!c.advance(false, false, false, height));
+            }
+            assert_eq!(c.bottom(), 708);
+            for i in 0..3 {
+                let old = c.bottom();
+                c.advance(i % 2 == 0, false, false, height);
+                assert!((1..=step).contains(&(old - c.bottom())));
+            }
+            let raised = c.bottom();
+            assert!(raised + 9 < (720 - height) / 2 + height * 192 / 240);
+            for _ in 0..16 {
+                assert!(!c.advance(false, false, true, height));
+            }
+            c.advance(false, true, true, height);
+            assert!(c.bottom() <= raised);
+            for _ in 0..11 {
+                assert!(!c.advance(false, false, false, height));
+            }
+            for _ in 0..10 {
+                c.advance(false, false, false, height);
+            }
+            assert_eq!(c.bottom(), 708);
+        }
+    }
+
     #[test]
     fn preserve_attack_hits_and_inline_targets() {
         assert_eq!(

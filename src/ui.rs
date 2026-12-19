@@ -4,6 +4,7 @@ mod camp;
 mod cards;
 mod change;
 mod combat;
+pub(crate) use combat::observe_plate;
 mod destinations;
 mod entrance;
 mod entry;
@@ -216,7 +217,7 @@ impl Ui {
             None
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
-        self.hints_changed |= self.clearance.sample(view, m);
+        self.hints_changed |= self.clearance.sample(view, m, self.viewport[1]);
         let before = self.effects_tail;
         self.effects_tail = match view {
             View::Battle(b) if b.mode == 2 && !b.auto => 12,

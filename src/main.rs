@@ -199,6 +199,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
         }
         if !o.console {
             s.gpu.immediate_transform = match &view {
+                game::View::Battle(b) if matches!(b.mode, 18 | 19) => Some((1., ui::observe_plate)),
                 game::View::Shop(v) if v.fitting && v.message() => {
                     Some((1., projection::sheet_message))
                 }
