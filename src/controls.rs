@@ -608,7 +608,7 @@ mod tests {
         let mut ui = crate::ui::Ui::new(None, 1.6).unwrap();
         let lobby = View::Mido(v.clone());
         ui.update(&lobby, 1, None);
-        let click = ui.hit((220. / 1280., 125. / 720.), false);
+        let click = ui.hit((1060. / 1280., 125. / 720.), false);
         assert_eq!(click, Some(Intent::Preview(1)));
         let mut input = InputState::default();
         c.apply(&lobby, &mut input, click);

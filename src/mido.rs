@@ -478,6 +478,12 @@ fn recommended_lesson(m: &Memory, f: u32, c: u32, phase: u32) -> Option<Fusion> 
     })
 }
 
+// The two Recommended draws at 0x1f265c/0x1f2d20 call 0x29ed08.
+// Bit 1 of +0x2e is registration. Bit 1 of +0x16 only means seen.
+fn unregistered(m: &Memory, s: u32, id: u16) -> Option<bool> {
+    Some(half(m, s + 0xc1f8 + 52 * u32::from(id) + 0x2e)? & 2 == 0)
+}
+
 fn staged_matches(m: &Memory, h: u32, staged: &[Entry]) -> bool {
     staged
         .iter()
@@ -826,8 +832,7 @@ impl Page {
                 for r in list {
                     v.results.push(demon(r.result, false)?);
                     v.pairs.push(parents(&r)?);
-                    let at = s + 0xc20e + 52 * u32::from(r.result);
-                    v.unregistered.push(byte(m, at)? & 2 == 0);
+                    v.unregistered.push(unregistered(m, s, r.result)?);
                 }
                 if n == 4 && selected < v.results.len() {
                     v.tag = "fusion_recommended";
@@ -885,8 +890,7 @@ impl Page {
                     v.heading = "Special".into();
                     v.components = special::components(m, f, s, result)?;
                     let d = special::entry(m, f, s, result)?;
-                    v.unregistered
-                        .push(byte(m, s + 0xc20e + 52 * u32::from(result))? & 2 == 0);
+                    v.unregistered.push(unregistered(m, s, result)?);
                     v.rows.push(d.name.clone());
                     v.results.push(d);
                     v.total = 1;
@@ -929,8 +933,7 @@ impl Page {
                             demon(id, false)?
                         };
                         v.rows.push(d.name.clone());
-                        v.unregistered
-                            .push(byte(m, s + 0xc20e + 52 * u32::from(id))? & 2 == 0);
+                        v.unregistered.push(unregistered(m, s, id)?);
                         v.results.push(d);
                     }
                 }
