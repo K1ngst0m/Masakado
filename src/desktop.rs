@@ -358,7 +358,10 @@ impl Desktop {
                 canvas: [cw, ch],
                 pixels: ui.map_or(&[][..], |u| u.layer().data()),
                 revision: ui.map_or(0, |u| u.revision),
-                offset: [(w - cw) as f32 * 0.5, (h - ch) as f32 * 0.5],
+                offset: [
+                    (w - cw) as f32 * 0.5,
+                    (h - ch) as f32 * 0.5 + ui.map_or(0, |u| u.battle_inset()) as f32,
+                ],
                 gap: 0.,
                 column_gap: [0.; 2],
                 opacity: 1.,
@@ -507,7 +510,7 @@ impl Desktop {
         let k = (dst.w / 1280.).min(dst.h / 720.);
         let rect = FRect::new(
             dst.x + dst.w / 2. - cw as f32 * 0.5 * k,
-            dst.y + dst.h / 2. - ch as f32 * 0.5 * k,
+            dst.y + dst.h / 2. - (ch as f32 * 0.5 - ui.battle_inset() as f32) * k,
             cw as f32 * k,
             ch as f32 * k,
         );

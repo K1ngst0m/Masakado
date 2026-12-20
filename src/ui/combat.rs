@@ -11,8 +11,19 @@ thread_local! {
     static ACTION_LABEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static INFO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PLAYER_RIBBON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LEADER: std::cell::Cell<Leader> = const { std::cell::Cell::new(Leader::Idle) };
     static LEFT_PLATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+// IV submits a diagonal, a horizontal tail, the plate and its glyphs
+// in order. Keep the diagonal and the enemy marker exactly where drawn.
+// Only the left-hand plate competes with the party.
+#[derive(Clone, Copy)]
+enum Leader {
+    Idle,
+    Tail,
+    Text(f32),
+}
+
 pub fn observe_battle(
     label_y: f32,
     regs: &[u32],
@@ -20,6 +31,7 @@ pub fn observe_battle(
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
     use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
+    let leader = LEADER.replace(Leader::Idle);
     if vertices.len() != 4 {
         return;
     }
@@ -58,6 +70,40 @@ pub fn observe_battle(
     if vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
+    let dim = regs[REG_TEXTURE0_DIMENSIONS];
+    let [u, v, ..] = vertices[0][2];
+    // The left-hand tail runs back to x176 from the elbow at y202.
+    // Turn it down into the top border, preserving the one-pixel width
+    // and winding. The bottom of the translated plate (219) stays clear
+    // of the Info strip at 220 and the enemy selection controls.
+    if z == 191. / 256.
+        && dim == 0x01000100
+        && [u, v] == [0., 0.]
+        && [y, right, bottom] == [202., 176., 203.]
+        && vertices[1][0][..2] == [176., 202.]
+        && vertices[2][0][..2] == [x, 203.]
+        && (173. ..=329.).contains(&x)
+    {
+        for (i, vertex) in vertices.iter_mut().enumerate() {
+            vertex[0][0] = x + if i < 2 { -0.5 } else { 0.5 };
+            vertex[0][1] = if i % 2 == 0 { 202. } else { 206. };
+        }
+        LEADER.set(Leader::Tail);
+        return;
+    }
+    if let Leader::Text(top) = leader {
+        // Level digits and proportional type use different atlases.
+        if z == 190. / 256.
+            && matches!(dim, 0x00400020 | 0x01000100)
+            && x >= 24.
+            && right <= 189.
+            && y >= top
+            && bottom <= top + 14.
+        {
+            shift_plate(vertices, top);
+            return;
+        }
+    }
     // Skill input goes live before PLAYER TURN fades. Centre its native
     // lettering over the free space left of the list. Keep the ribbon at
     // full width by moving only the inner edges of its two solid caps.
@@ -89,7 +135,6 @@ pub fn observe_battle(
     if regs[REG_TEXTURE_CONFIG] & 1 == 0 || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100 {
         return;
     }
-    let [u, v, ..] = vertices[0][2];
     if z == 191. / 256.
         && x < 160.
         && (192.0..=195.0).contains(&y)
@@ -98,8 +143,21 @@ pub fn observe_battle(
         && u == 0.
         && v == 193. / 256.
     {
-        LEFT_PLATE.set(true);
+        if x == 24. && matches!(leader, Leader::Tail) {
+            shift_plate(vertices, y);
+        } else {
+            // Keep the original clearance motion for other layouts.
+            LEFT_PLATE.set(true);
+        }
     }
+}
+
+fn shift_plate(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], top: f32) {
+    for vertex in vertices {
+        vertex[0][0] += 168. - 24.;
+        vertex[0][1] += 205. - top;
+    }
+    LEADER.set(Leader::Text(top));
 }
 
 #[derive(Default)]
@@ -112,6 +170,7 @@ pub(super) struct Clearance {
 }
 impl Clearance {
     pub(super) fn sample(&mut self, view: &View, height: i32) -> bool {
+        LEADER.set(Leader::Idle);
         PLAYER_RIBBON.set(false);
         let plate = LEFT_PLATE.replace(false);
         let info = INFO.replace(false);
@@ -139,7 +198,7 @@ impl Clearance {
         } else {
             self.plate.saturating_sub(1)
         };
-        let lift = |top: i32| FOOT - ((720 - height) / 2 + height * top / 240 - 12);
+        let lift = |top: i32| FOOT - (720 - height + height * top / 240 - 12);
         let info = if self.info > 0 { lift(220).max(0) } else { 0 };
         self.info_lift += (info - self.info_lift).clamp(-20, 22);
         let target = if self.plate > 0 {
@@ -402,7 +461,11 @@ impl Ui {
                 );
             }
         }
-        self.entrance.apply(&mut self.canvas, formation);
+        self.entrance.apply(
+            &mut self.canvas,
+            formation,
+            b.partner.as_ref().is_some_and(|p| p.escort),
+        );
         let lift = self.clearance.info_lift();
         if b.auto {
             self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, FOOT - 40 - lift);
@@ -431,25 +494,34 @@ impl Ui {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
             }
-            let mut keys_y = 450;
+            // The selected enemy's plate is projected in guest space. Keep
+            // the skill, cost and hint strip above it on tall displays.
+            // A single Horde has no nameplate. Keep the summary below
+            // its front rank and reserve the last 42px for the eye strip.
+            let slot = if b.enemies.as_ref().is_some_and(|t| t.horde.is_some()) {
+                615 - lift
+            } else {
+                526 - self.battle_inset()
+            };
+            let mut keys_y = slot - 76;
             if let Some(entry) = b.list.get(b.selected) {
                 let basic = matches!(entry.name.as_str(), "Attack" | "Shoot");
                 if entry.icon == Some(14) && entry.detail.is_empty() && !b.help.is_empty() {
                     // Talk keeps the selected negotiation's effect during targeting.
-                    self.rect([925, 494, 305, 32], INK, 241);
-                    self.iv_name([932, 498, 292, 22], PAPER, &b.help, 0.);
+                    self.rect([925, slot - 32, 305, 32], INK, 241);
+                    self.iv_name([932, slot - 28, 292, 22], PAPER, &b.help, 0.);
                 } else if let Some((detail, range)) =
                     target_help(&b.help, basic || b.target.is_some())
                 {
                     if !detail.is_empty() {
                         keys_y -= 26;
-                        self.rect([925, 468, 305, 26], INK, 241);
-                        self.iv_name([932, 472, 292, 22], 0xffffff, detail, 0.);
+                        self.rect([925, slot - 58, 305, 26], INK, 241);
+                        self.iv_name([932, slot - 54, 292, 22], 0xffffff, detail, 0.);
                     }
-                    self.rect([925, 494, 305, 32], INK, 241);
-                    self.iv_name([932, 498, 292, 22], 0xffffff, range, 0.);
+                    self.rect([925, slot - 32, 305, 32], INK, 241);
+                    self.iv_name([932, slot - 28, 292, 22], 0xffffff, range, 0.);
                 }
-                let area = [925, 526, 305, 46];
+                let area = [925, slot, 305, 46];
                 self.move_row(entry, area, true);
                 if b.mode == 19 && b.enemies.is_some()
                     || b.mode == 35 && b.keys.iter().any(|k| k.0 == Pad::A)
@@ -465,7 +537,12 @@ impl Ui {
             } else {
                 self.battle_grid(b);
             }
-            self.actions_at(&b.keys, EDGE, (if root { 469 } else { 302 }) - lift);
+            let keys_y = match b.mode {
+                1 => 469,
+                10 => 434,
+                _ => 302,
+            };
+            self.actions_at(&b.keys, EDGE, keys_y - lift);
             let width = if root {
                 528.max(88 * b.commands.len() as i32)
             } else {
@@ -507,12 +584,19 @@ impl Ui {
         }
     }
     pub(super) fn battle_grid(&mut self, b: &Battle) {
-        // Both the item and skill lists use the guest's visible window.
-        let rows = b.list.iter().enumerate().take(6);
+        // Keep the item tray at the bottom even with a full inventory.
+        // Indices and eligibility still refer to the guest's six-row page.
+        let items = b.mode == 10;
+        let limit = if items { 3 } else { 6 };
+        let skip = b
+            .selected
+            .saturating_sub(limit - 1)
+            .min(b.list.len().saturating_sub(limit));
+        let rows = b.list.iter().enumerate().skip(skip).take(limit);
         let bottom = 638 - self.clearance.info_lift();
         let top = bottom - 43 * rows.len() as i32;
         if b.total > rows.len() {
-            let first = b.first;
+            let first = b.first + skip;
             let height = bottom - top;
             let x = EDGE + 3;
             self.rect([x, top, 30, height], INK, 226);
@@ -527,9 +611,14 @@ impl Ui {
                     Intent::Key(Pad::DOWN),
                 ));
             }
-            self.rect([EDGE - 110, top - 34, 110, 29], INK, 239);
+            let (nx, ny) = if items {
+                (EDGE - 445, bottom - 29)
+            } else {
+                (EDGE - 110, top - 34)
+            };
+            self.rect([nx, ny, 110, 29], INK, 239);
             self.iv_number(
-                [EDGE - 104, top - 31, 98, 24],
+                [nx + 6, ny + 3, 98, 24],
                 GOLD,
                 &format!("{}/{}", b.first + b.selected + 1, b.total),
                 0.5,
@@ -540,9 +629,24 @@ impl Ui {
                 let lift = self.list_motion.lift(b.first + i);
                 let grow = (13. * lift).round() as i32;
                 let dy = (3. * lift).round() as i32;
-                let y = top + 43 * i as i32;
+                let y = top + 43 * (i - skip) as i32;
                 let area = [EDGE - 312 - grow, y - dy, 312 + grow, 42 + 2 * dy];
                 self.move_ink(entry, area, active, b.dimmed & (1 << i) != 0);
+                if active {
+                    // The PLAYER TURN ribbon crosses the first live row.
+                    // Trace the other three edges, retaining IV's red baseline.
+                    let [x, y, w, h] = area;
+                    self.rect([x, y, w, 2], PAPER, 255);
+                    for left in [x, x + w - 2] {
+                        self.rect([left, y + 2, 2, h - 5], PAPER, 255);
+                    }
+                    if entry.detail.ends_with(" MP") {
+                        let mid = y + h / 2;
+                        for dy in [-15, 14] {
+                            self.rect([x + w - 74, mid + dy, 67, 1], 0xc6ff69, 255);
+                        }
+                    }
+                }
                 self.hits.push((area, Intent::Move(b.first + i)));
             }
         }
@@ -710,9 +814,11 @@ mod tests {
         ui.list_motion.advance(1, 5, 1);
         ui.battle_grid(&b);
         let click = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
-        assert_eq!(click(1240., 418.), Some(Intent::Key(Pad::UP)));
+        assert_eq!(click(1240., 418.), None);
+        assert_eq!(click(1240., 532.), Some(Intent::Key(Pad::UP)));
         assert_eq!(click(1240., 600.), None);
-        assert_eq!(click(960., 398.), Some(Intent::Move(2)));
+        assert_eq!(click(960., 398.), None);
+        assert_eq!(click(960., 532.), Some(Intent::Move(5)));
         assert_eq!(click(960., 614.), Some(Intent::Move(7)));
         let grey = click(960., 574.);
         assert_eq!(grey, Some(Intent::Move(6)));
@@ -832,6 +938,55 @@ mod tests {
         }
     }
     #[test]
+    fn left_leader_attaches_to_the_translated_plate_and_keeps_text_unscaled() {
+        use zakuro_gpu::{
+            registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG},
+            shader::ShaderUnit,
+        };
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        let mut draw = |[x, y, r, b]: [f32; 4], depth: f32, v: f32, dim| {
+            regs[REG_TEXTURE0_DIMENSIONS] = dim;
+            let mut q = [[[0.; 4]; 16]; 4];
+            for (i, p) in q.iter_mut().enumerate() {
+                p[0] = [
+                    if i < 2 { x } else { r },
+                    if i % 2 == 0 { y } else { b },
+                    depth / 256.,
+                    1.,
+                ];
+                p[2][1] = v / 256.;
+            }
+            if x > r {
+                q.swap(1, 2);
+            } // Reversed winding of the left-pointing tail.
+            observe_battle(212., &regs, &vs, &mut q);
+            q.map(|p| [p[0][0], p[0][1]])
+        };
+        for y in [192., 195.] {
+            let tail = draw([232.5, 202., 176., 203.], 191., 0., 0x1000100);
+            let plate = draw([24., y, 189., y + 14.], 191., 193., 0x1000100);
+            assert_eq!(plate[0], [168., 205.]);
+            assert_eq!(plate[3], [333., 219.]);
+            assert_eq!(tail[0], [232., 202.]);
+            assert_eq!(tail[3], [233., 206.]);
+            assert!(!LEFT_PLATE.replace(false));
+            let lvl = draw([47., y + 1., 54., y + 13.], 190., 0., 0x400020);
+            assert_eq!((lvl[0], lvl[3]), ([191., 206.], [198., 218.]));
+            let name = draw([105., y, 112., y + 11.], 190., 0., 0x1000100);
+            assert_eq!((name[0], name[3]), ([249., 205.], [256., 216.]));
+            let marker = draw([272., 151., 282., 161.], 190., 0., 0x1000100);
+            assert_eq!(marker[0], [272., 151.]);
+            assert_eq!(
+                draw([105., y, 112., y + 11.], 190., 0., 0x1000100)[0],
+                [105., y]
+            );
+        }
+    }
+
+    #[test]
     fn only_the_guest_left_plate_requests_space() {
         use zakuro_gpu::{
             registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG},
@@ -859,6 +1014,35 @@ mod tests {
         }
     }
     #[test]
+    fn bottom_aligned_skills_hit_only_at_their_displayed_positions() {
+        for aspect in [1.6, 5. / 3., 16. / 9., 21. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let skill = Battle {
+                mode: 8,
+                commands: vec!["Skill".to_owned()],
+                list: vec![crate::battle::Entry {
+                    rank: 0,
+                    name: "Zan".into(),
+                    detail: "5 MP".into(),
+                    id: None,
+                    icon: Some(3),
+                }],
+                total: 1,
+                ..Default::default()
+            };
+            let h = ui.viewport[1];
+            let extra = (h - 720) / 2;
+            ui.update(&View::Battle(skill), 1, None);
+            assert_eq!(ui.battle_inset(), extra);
+            let at = |y: i32| ui.hit((980. / 1280., y as f32 / 720.), false);
+            assert_eq!(at(630 + extra), Some(Intent::Move(0)));
+            assert_eq!(at(587 + extra), None);
+            ui.update(&View::Hidden, 2, None);
+            assert_eq!(ui.battle_inset(), 0);
+        }
+    }
+
+    #[test]
     fn info_strip_clears_the_partner_and_moves_the_stop_auto_hit() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let auto = Battle {
@@ -871,7 +1055,7 @@ mod tests {
             for _ in 0..3 {
                 c.advance(false, height);
             }
-            let boundary = (720 - height) / 2 + height * 220 / 240;
+            let boundary = 720 - height + height * 220 / 240;
             assert!(c.bottom() + 9 < boundary);
             let bottom = c.bottom();
             ui.hits.clear();
@@ -888,7 +1072,7 @@ mod tests {
     }
     #[test]
     fn no_phantom_lift_for_hordes_or_right_targets() {
-        for (height, step) in [(720, 48), (768, 44), (800, 40)] {
+        for (height, step) in [(720, 48), (768, 52), (800, 54)] {
             let mut c = Clearance::default();
             for _ in 0..32 {
                 assert!(!c.advance(false, height));
@@ -900,7 +1084,7 @@ mod tests {
                 assert!((1..=step).contains(&(old - c.bottom())));
             }
             let raised = c.bottom();
-            assert!(raised + 9 < (720 - height) / 2 + height * 192 / 240);
+            assert!(raised + 9 < 720 - height + height * 192 / 240);
             for _ in 0..3 {
                 assert!(!c.advance(false, height));
             }

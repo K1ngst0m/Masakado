@@ -135,8 +135,16 @@ impl Ui {
             gamepad: None,
         })
     }
+    // The battle HUD is bottom-aligned instead of centred on taller
+    // displays. Use the same origin for both compositors and input.
+    pub fn battle_inset(&self) -> i32 {
+        match &self.previous {
+            View::Battle(b) if b.mode != 2 || b.auto => (self.viewport[1] - 720) / 2,
+            _ => 0,
+        }
+    }
     pub fn hit(&self, (x, y): (f32, f32), inspecting: bool) -> Option<Intent> {
-        let (x, y) = (x * 1280., y * 720.);
+        let (x, y) = (x * 1280., y * 720. - self.battle_inset() as f32);
         let hit = |hits: &[(Box2, Intent)]| {
             hits.iter()
                 .rev()
@@ -770,7 +778,7 @@ impl Ui {
             let layer = self.layer();
             let (x, y) = (
                 ((width - layer.width()) / 2) as i32,
-                ((height - layer.height()) / 2) as i32,
+                ((height - layer.height()) / 2) as i32 + self.battle_inset(),
             );
             out.draw_pixmap(
                 x,
