@@ -188,6 +188,14 @@ impl SignFade {
 
 impl Ui {
     pub(super) fn chart(&mut self, c: &crate::chart::Chart, a: &[Action]) {
+        if c.failed {
+            self.rect([954, 68, 300, 48], 0, 235);
+            self.rect([956, 70, 296, 44], 0xd92324, 255);
+            self.rect([958, 72, 292, 40], 0, 255);
+            self.iv_text([963, 78, 282, 28], 0xff4942, &c.title, 0.5);
+            self.sign.apply(&mut self.canvas);
+            return self.actions(a);
+        }
         if !self.terrain.ready(c) {
             return self.actions(a);
         }

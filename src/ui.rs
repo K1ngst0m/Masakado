@@ -608,6 +608,7 @@ impl Ui {
             if !pop_changed
                 && !before.open
                 && !now.open
+                && before.failed == now.failed
                 && before.atlas == now.atlas
                 && self.terrain.ready(now)
                 && old == new

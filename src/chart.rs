@@ -20,6 +20,7 @@ struct Tile {
 pub struct Chart {
     pub atlas: u32,
     pub title: String,
+    pub failed: bool,
     pub viewed: Option<String>,
     pub category: u8,
     pub player: Option<[i32; 2]>,
@@ -215,6 +216,17 @@ fn tokyo_origin(atlas: u32, x: f32, z: f32, pan: [f32; 2]) -> Option<[i32; 2]> {
     (left.abs() < 65536. && top.abs() < 65536.).then_some([left as i32, top as i32])
 }
 
+// USA 0x39f74c and 0x2891e0. The map task and even the texture can
+// survive a failed analysis. Each alternate Tokyo has its own unlock.
+fn analysis_failed(area: u32, section: u32, flag: impl FnOnce(u32) -> Option<bool>) -> bool {
+    match area {
+        19 => matches!(section, 6..=8),
+        25..=30 | 102 => flag(324) == Some(false),
+        31..=35 | 103 => flag(346) == Some(false),
+        _ => false,
+    }
+}
+
 impl Chart {
     pub fn city(&self) -> bool {
         CITY_ATLASES.contains(&self.atlas)
@@ -257,6 +269,7 @@ impl Chart {
             atlas,
             category: atlas as u8,
             title,
+            failed: false,
             viewed: None,
             floor: 0,
             player: Some(player),
@@ -274,6 +287,28 @@ impl Chart {
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, 0x44cdf0)?;
         let atlas = m.plain_read32(p + 40)?;
+        if analysis_failed(m.plain_read32(0x49f91c)?, m.plain_read32(0x49f920)?, |id| {
+            let flags = ptr(m, 0x43e2ac)? + 0xb9a4;
+            Some(byte(m, flags + id / 8)? & (1 << (id % 8)) != 0)
+        }) {
+            return Some(Self {
+                atlas,
+                failed: true,
+                title: string(m, 0x404cf0, 46)?,
+                viewed: None,
+                category: atlas as u8,
+                player: None,
+                floor: 0,
+                buttons: [false; 4],
+                pressed: [0; 4],
+                zoomed_out: false,
+                open: false,
+                heading: 0,
+                tiles: Vec::new(),
+                markers: Vec::new(),
+                cells: BTreeSet::new(),
+            });
+        }
         if CITY_ATLASES.contains(&atlas) {
             return Self::tokyo(m, p, atlas);
         }
@@ -362,6 +397,7 @@ impl Chart {
         Some(Self {
             atlas,
             title,
+            failed: false,
             viewed,
             category,
             player,
@@ -560,6 +596,20 @@ pub(crate) fn facing(heading: i32) -> usize {
 mod tests {
     use super::*;
     #[test]
+    fn failed_analysis_tracks_the_current_world_even_when_tiles_are_loaded() {
+        for area in [25, 30, 102] {
+            assert!(analysis_failed(area, 1, |bit| Some(bit == 346)));
+            assert!(!analysis_failed(area, 1, |bit| Some(bit == 324)));
+        }
+        for area in [31, 35, 103] {
+            assert!(analysis_failed(area, 1, |bit| Some(bit == 324)));
+            assert!(!analysis_failed(area, 1, |bit| Some(bit == 346)));
+        }
+        assert!(analysis_failed(19, 7, |_| None));
+        assert!(!analysis_failed(19, 9, |_| None));
+        assert!(!analysis_failed(101, 1, |_| Some(false)));
+    }
+    #[test]
     fn tokyo_discovery_moves_with_the_player_and_pan() {
         assert_eq!(
             tokyo_origin(101, -565., -4709., [0., 0.]),
@@ -655,6 +705,7 @@ mod tests {
         let chart = Chart {
             atlas: 13,
             title: String::new(),
+            failed: false,
             viewed: None,
             category: 81,
             player: None,

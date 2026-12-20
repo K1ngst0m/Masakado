@@ -19,10 +19,9 @@ pub struct Mapper {
 }
 impl Mapper {
     pub fn sync(&mut self, view: &mut View) {
-        if let View::Field(c, _) = view {
-            c.open = self.open;
-        } else {
-            self.close()
+        match view {
+            View::Field(c, _) if !c.failed => c.open = self.open,
+            _ => self.close(),
         }
     }
     fn close(&mut self) {
@@ -40,7 +39,7 @@ impl Mapper {
         mouse: Option<(f32, f32)>,
     ) -> bool {
         let enabled = match view {
-            View::Field(c, _) => Some(c.buttons),
+            View::Field(c, _) if !c.failed => Some(c.buttons),
             _ => None,
         };
         self.translate(enabled, i, click, mouse)
