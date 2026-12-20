@@ -113,6 +113,7 @@ def main():
             image = out / "Masakado-x86_64.AppImage"
             manifest(tree, image.name)
             (tree / "AppRun").symlink_to(exe.name)
+            (tree / ".DirIcon").symlink_to("masakado.png")
             (tree / "masakado.desktop").write_text(
                 "[Desktop Entry]\nType=Application\nName=Masakado\nExec=masakado\n"
                 "Icon=masakado\nCategories=Game;RolePlaying;\nTerminal=false\n")
