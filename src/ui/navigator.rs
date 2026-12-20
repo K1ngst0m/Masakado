@@ -175,13 +175,20 @@ fn fit_right_strip(
     } else {
         (192., 48., 40., 224.)
     };
-    if ((dx * dx + dz * dz) - width * width).abs() > 1.
+    // A rotating ribbon has quantised endpoints (e.g. 191.990 at
+    // Shinobazu Pond). Test the length in world units, not squared
+    // units. Resolve the full span even before the wipe exposes A.
+    let [reveal, bottom, ..] = vertices[3][2];
+    if !(0.16..=1.).contains(&reveal)
+        || gate && reveal != 1.
+        || (dx.hypot(dz) - width * reveal).abs() > 0.03
         || (y - v - height).abs() > 0.1
         || vertices[0][2][..2] != [0., 0.]
-        || vertices[3][2][..2] != [1., 1.]
+        || bottom != 1.
     {
         return;
     }
+    let (dx, dz) = (dx / reveal, dz / reveal);
     // Keep the marker fixed and fit the printed key in homogeneous
     // space. Limit the adjustment as the sign leaves view.
     let point = |s: f32, t: f32| [x + dx * s / 256., y - t, z + dz * s / 256.];
@@ -276,7 +283,8 @@ impl SignFade {
         let fade = t * t * (3. - 2. * t);
         let [x, y, w, h] = MINI_FRAME.map(|v| v as usize);
         // Keep the cached panel opaque. A gate covers only the rows below
-        // its projected top. Ordinary markers dim the whole map.
+        // its projected top. A ladder needs the entire panel clear.
+        let alpha = 255 - (255. * fade).round() as u16;
         let stride = canvas.width() as usize * 4;
         for (line, row) in canvas
             .data_mut()
@@ -285,12 +293,9 @@ impl SignFade {
             .skip(y)
             .take(h)
         {
-            let dim = match self.gate {
-                Some(top) if (line as i32) < top => continue,
-                Some(_) => 255.,
-                None => 199.,
-            };
-            let alpha = 255 - (dim * fade).round() as u16;
+            if self.gate.is_some_and(|top| (line as i32) < top) {
+                continue;
+            }
             for byte in &mut row[4 * x..4 * (x + w)] {
                 *byte = ((u16::from(*byte) * alpha + 127) / 255) as u8;
             }
@@ -317,7 +322,9 @@ impl Ui {
         }
         const CX: i32 = Pane::MINI.center[0];
         const CY: i32 = Pane::MINI.center[1];
-        let label = c.viewed.as_ref().unwrap_or(&c.title);
+        // Closing Mapper does not necessarily centre its camera. Keep
+        // the location header tied to Flynn until the real floor changes.
+        let label = &c.title;
         let browsing = c.viewed.is_some();
         // Composite the static IV backdrop and name once per floor.
         // Copy the rendered texels directly on subsequent movement ticks.
@@ -344,12 +351,7 @@ impl Ui {
                 let v = 51 - (d * 49 / 40) as u32;
                 self.rect([CX - 148, CY - 145 + d, 296, 1], v * 0x10101, 255);
             }
-            self.iv_text(
-                [CX - 144, CY - 139, 288, 28],
-                if browsing { 0xffbf42 } else { 0xffffff },
-                label,
-                0.5,
-            );
+            self.iv_text([CX - 144, CY - 139, 288, 28], 0xffffff, label, 0.5);
             for y in [CY - 102, CY + 100] {
                 self.rect([CX - 148, y, 296, 2], 0xe8e8e8, 194);
             }
@@ -360,7 +362,22 @@ impl Ui {
                 self.map_panel = Some((label.clone(), browsing, bg));
             }
         }
-        self.plot(c, Pane::MINI);
+        let mut pane = Pane::MINI;
+        if let Some(viewed) = &c.viewed {
+            // Retain the guest's grey preview without inventing a player
+            // marker. Fit its legend inside the existing map damage bounds.
+            pane.center[1] -= 16;
+            pane.half[1] -= 8;
+            self.rect([CX - 148, CY + 68, 296, 32], 0x090808, 255);
+            self.rect([CX - 148, CY + 68, 296, 2], 0xffbf42, 245);
+            self.iv_name(
+                [CX - 144, CY + 72, 288, 24],
+                0xffbf42,
+                &format!("Map   {viewed}"),
+                0.5,
+            );
+        }
+        self.plot(c, pane);
         self.sign.apply(&mut self.canvas);
         if !a.is_empty() {
             self.mini_hit();
@@ -376,8 +393,8 @@ impl Ui {
     pub(super) fn mini_hit(&mut self) {
         self.hits.retain(|(_, i)| *i != Intent::Key(Pad::ZL));
         let mut hit = MINI_FRAME;
-        if let Some(top) = self.sign.gate.filter(|_| self.sign.fade == 12) {
-            hit[3] = (top - hit[1]).clamp(0, hit[3]);
+        if self.sign.fade == 12 {
+            hit[3] = (self.sign.gate.unwrap_or(hit[1]) - hit[1]).clamp(0, hit[3]);
         }
         if hit[3] > 0 {
             self.hits.push((hit, Intent::Key(Pad::ZL)));
@@ -754,6 +771,11 @@ mod tests {
             assert_eq!(ui.canvas.pixel(1100, y).unwrap().alpha(), opacity);
             assert_eq!(click(&ui, y as f32), if opacity == 0 { None } else { map });
         }
+        SIGN_OVER_MAP.set(true);
+        ui.sign.sample(true);
+        ui.mini_hit();
+        assert_eq!(click(&ui, 91.), None);
+        assert_eq!(click(&ui, 210.), None);
         ui.sign.sample(false);
         ui.mini_hit();
         assert_eq!(click(&ui, 210.), map);
@@ -799,6 +821,45 @@ mod tests {
     }
 
     #[test]
+    fn oblique_pond_ribbon_fits_during_the_whole_wipe() {
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[3] = [0.69893456, 0.6707532, -0.24815471, -1447.4904];
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            vs.float_uniforms[1] =
+                [-0.5448184, 6.448779e-5, -1.5343217, 2136.3706].map(|v| v * 1.6 / aspect);
+            let mut origin = None;
+            for n in 1..=6 {
+                let u = n as f32 / 6.;
+                let mut quad = [(0., 0.), (0., 1.), (u, 0.), (u, 1.)].map(|(s, t)| {
+                    let mut v = [[0.; 4]; 16];
+                    v[0] = [
+                        2256.4063 - 39.90625 * s,
+                        338.8086 - 48. * t,
+                        551.8125 + 187.79688 * s,
+                        1.,
+                    ];
+                    v[2] = [s, t, 0., 1.];
+                    v
+                });
+                fit_right_strip(&vs, &mut quad, false);
+                let [x, y, z, _] = quad[0][0];
+                let [r, b, d, _] = quad[3][0];
+                let first: f32 = *origin.get_or_insert(x);
+                assert!((x - first).abs() < 0.01);
+                let dot = |[a, b, c, d]: [f32; 4]| a * x + b * y + c * z + d;
+                assert!(dot(vs.float_uniforms[3]) > 0.);
+                let [x, y, z] = [
+                    x + (r - x) * 0.875 / u,
+                    y + (b - y) * 0.75,
+                    z + (d - z) * 0.875 / u,
+                ];
+                let dot = |[a, b, c, d]: [f32; 4]| a * x + b * y + c * z + d;
+                assert!(-dot(vs.float_uniforms[1]) / dot(vs.float_uniforms[3]) <= 0.981);
+            }
+        }
+    }
+
+    #[test]
     fn distant_edge_on_icon_does_not_dim_map_during_a_turn() {
         let mut regs = [0; 0x100];
         regs[REG_TEXTURE_CONFIG] = 1;
@@ -835,8 +896,8 @@ mod tests {
         sign.apply(&mut image);
         for (x, y, expected) in [
             (953, 64, 255),
-            (954, 64, 56),
-            (1253, 316, 56),
+            (954, 64, 0),
+            (1253, 316, 0),
             (1254, 316, 255),
             (1253, 317, 255),
         ] {
