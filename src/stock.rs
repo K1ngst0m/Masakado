@@ -14,6 +14,8 @@ impl Cell {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stock {
+    /// Visible cells of the locked Fusion Lite parents, excluding duplicate stock cards.
+    pub materials: u32,
     pub compact: bool,
     pub capacity: usize,
     pub party: [Option<u8>; 3],
@@ -34,6 +36,7 @@ enum Owner {
     Camp(u32),
     Swap,
     Revive,
+    Fusion,
 }
 
 impl Stock {
@@ -67,6 +70,7 @@ impl Stock {
     ) -> Option<Self> {
         let owner = match (mode, read(g.checked_add(0x66c)?)?) {
             (26, 2 | 3) => Owner::Swap,
+            (27, 10 | 11) => Owner::Fusion,
             (20, 5) | (21, 8) => Owner::Revive,
             _ => return None,
         };
@@ -93,6 +97,7 @@ impl Stock {
         let modal = phase == 15;
         match (camp, phase) {
             (_, 0 | 4 | 6 | 8 | 15 | 21) if swap => (),
+            (_, 0 | 3 | 8 | 11 | 14 | 15 | 21) if owner == Owner::Fusion => (),
             (_, 0 | 8 | 15 | 21) if owner == Owner::Revive => (),
             (6, 0 | 1)
             | (11 | 15, 8 | 10 | 19 | 20)
@@ -281,6 +286,7 @@ impl Stock {
             None
         };
         Some(Self {
+            materials: 0,
             dimmed,
             recipients,
             compact,

@@ -402,6 +402,7 @@ mod tests {
             macca: 3869,
             keys: vec![],
             stock: crate::stock::Stock {
+                materials: 0,
                 capacity: 8,
                 compact: false,
                 party: [None; 3],

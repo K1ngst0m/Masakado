@@ -479,6 +479,23 @@ impl Ui {
         self.move_ink(entry, area, on, false);
     }
     fn move_ink(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool, dim: bool) {
+        self.colored_row(
+            entry,
+            area,
+            on,
+            if dim {
+                0x626264
+            } else if on {
+                0xffffff
+            } else {
+                0
+            },
+        );
+    }
+    fn inherited_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool) {
+        self.colored_row(entry, area, on, if on { LIME } else { 0x177711 });
+    }
+    fn colored_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool, color: u32) {
         let [x, y, w, h] = area;
         if on {
             self.rect(area, 0x000000, 255);
@@ -513,13 +530,7 @@ impl Ui {
         let label_h = if on { 30 } else { 26 };
         self.iv_text(
             [x + 44, mid - label_h / 2, label_width, label_h],
-            if dim {
-                0x626264
-            } else if on {
-                0xffffff
-            } else {
-                0
-            },
+            color,
             &entry.name,
             0.,
         );
