@@ -16,6 +16,7 @@ pub struct Page {
     pub heading: String,
     pub phase: u32,
     pub reveal: u8,
+    pub pledge_fade: u8,
     pub horizontal: bool,
     pub row: usize,
     pub start: usize,
@@ -97,6 +98,7 @@ pub enum Stamp {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScanFrame {
     pub cards: [Stamp; 3],
+    pub fade: u8,
     pub current: Option<usize>,
     pub done: bool,
 }
@@ -171,6 +173,13 @@ const SWEEPS: [(u32, u32); 3] = [(65, 160), (205, 285), (340, 415)];
 fn scan_frame(phase: u32, tick: u32, accident: bool, states: &[u32]) -> ScanFrame {
     let mut frame = ScanFrame {
         cards: [Stamp::Portrait; 3],
+        // U+8 counts the fade-in during phase 2. Carry it through the
+        // same display queue as the portraits, including the black lead-in.
+        fade: match phase {
+            1 => 255,
+            2 => 255 - fade_amount(tick.saturating_sub(1)),
+            _ => 0,
+        },
         current: None,
         done: phase == 6 && !accident,
     };
@@ -213,6 +222,17 @@ mod scan_tests {
             assert_eq!(frame.current, None);
         }
         assert!(scan_frame(6, 0, false, &[0; 2]).done);
+    }
+    #[test]
+    fn scan_enters_from_black_once_the_loading_phase_finishes() {
+        let mask = |phase, tick| scan_frame(phase, tick, false, &[1; 2]).fade;
+        assert_eq!(mask(1, 4), 255);
+        assert_eq!(mask(2, 1), 255);
+        for step in 1..=10 {
+            assert_eq!(mask(2, step + 1), 255 - fade_amount(step));
+        }
+        assert_eq!(mask(2, 14), 0);
+        assert_eq!(mask(3, 0), 0);
     }
     #[test]
     fn all_three_sweeps_release_before_their_first_stamp() {
@@ -605,7 +625,28 @@ fn book_cost(m: &Memory, s: u32, id: u16) -> Option<u32> {
     Some(total.min(99_999_999))
 }
 
+// Both transitions use ten logic steps. At full black the controllers
+// can remain stationary for several display ticks while loading.
+fn fade_amount(step: u32) -> u8 {
+    ((step.min(10) * 255 + 5) / 10) as u8
+}
+
 impl Page {
+    pub fn hold_pledge(&mut self, m: &Memory) -> bool {
+        let Some(f) = ptr(m, 0x43dd68) else {
+            return false;
+        };
+        self.pledge_fade = match m.plain_read32(f + 0x400) {
+            Some(21 | 28) => 0, // Waiting for the last spoken line.
+            // F+3fc restarts on entering phase 22. The displayed upper
+            // image begins to darken at tick 3 and reaches black at 12.
+            Some(22) => fade_amount(m.plain_read32(f + 0x3fc).unwrap_or(12).saturating_sub(2)),
+            _ => return false,
+        };
+        self.tag = "fusion_pledge";
+        true
+    }
+
     pub(crate) fn transitioning(&self) -> bool {
         matches!(self.phase, 9 | 16 | 31 | 33)
     }
@@ -689,6 +730,7 @@ impl Page {
             tag: "mido",
             phase,
             reveal: 0,
+            pledge_fade: 0,
             horizontal: false,
             row: 0,
             heading: "Cathedral of Shadows".to_owned(),

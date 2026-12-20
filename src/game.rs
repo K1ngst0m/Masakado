@@ -372,12 +372,8 @@ impl View {
         if let Self::Mido(page) = self {
             if matches!(page.tag, "fusion_confirm" | "fusion_pledge")
                 && matches!(next, Self::Actions(_) | Self::Hidden)
-                && matches!(
-                    ptr(m, 0x43dd68).and_then(|f| m.plain_read32(f + 0x400)),
-                    Some(21 | 22 | 28)
-                )
+                && page.hold_pledge(m)
             {
-                page.tag = "fusion_pledge";
                 page.keys = match next {
                     Self::Actions(keys) => keys,
                     _ => Vec::new(),

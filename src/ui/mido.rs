@@ -374,9 +374,17 @@ impl Ui {
     }
     pub(super) fn scan(&mut self, v: &crate::mido::Scan) {
         // Keep the central cylinder, Mido and the lower dialogue unobstructed.
-        self.actions_at(&v.keys, 1252, 660);
         use crate::mido::Stamp;
         let display = v.display;
+        if display.fade == 255 {
+            return;
+        }
+        let first_key = self.hits.len();
+        self.actions_at(&v.keys, 1252, 660);
+        // The live Skip key enters on the lower image along with the cards.
+        for i in first_key..self.hits.len() {
+            self.rect(self.hits[i].0, 0, display.fade);
+        }
         if display.done {
             // The new demon fills the screen and speaks while this phase persists.
             self.rect([1038, 14, 220, 44], 0, 225);
@@ -505,8 +513,14 @@ impl Ui {
                 1.,
             );
         }
+        if display.fade != 0 {
+            self.rect([x, y, w, 298], 0, display.fade);
+        }
     }
     fn fusion_pledge(&mut self, v: &Page) {
+        if v.pledge_fade == 255 {
+            return;
+        }
         self.rect([0, 216, 520, 246], 0, 255);
         self.iv_name([9, 220, 220, 22], 0xffad00, "Skills", 0.);
         self.silver_paper([0, 246, 520, 216]);
@@ -538,7 +552,11 @@ impl Ui {
                 }
             }
         }
-        self.actions_at(&v.keys, 515, 465);
+        if v.pledge_fade == 0 {
+            self.actions_at(&v.keys, 515, 465);
+        } else {
+            self.rect([0, 216, 520, 246], 0, v.pledge_fade);
+        }
     }
     fn recommended_sheet(&mut self, v: &Page) {
         self.fusion_band("Recommended", v);
@@ -938,6 +956,27 @@ mod tests {
         assert!(i.buttons.is_empty());
         controls.apply(&view, &mut i, click(&ui, 490., 694.));
         assert_eq!(i.buttons, Pad::A);
+    }
+    #[test]
+    fn pledge_fades_the_paper_and_retires_hits_before_scan() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut page = Page {
+            tag: "fusion_pledge",
+            keys: vec![Action(Pad::X, "Skip")],
+            ..Page::default()
+        };
+        for (frame, fade) in [0, 128, 255, 255, 0].into_iter().enumerate() {
+            page.pledge_fade = fade;
+            ui.update(&View::Mido(page.clone()), frame as u64 + 1, None);
+            assert_eq!(ui.hits.is_empty(), fade != 0);
+            if fade == 255 {
+                assert!(ui.canvas.data().iter().all(|&c| c == 0));
+            } else {
+                let pixel = ui.canvas.pixel(20, 300).unwrap();
+                assert_eq!(pixel.alpha(), 255);
+                assert!(pixel.red() <= 255 - fade);
+            }
+        }
     }
     #[test]
     fn empty_recommendations_never_create_preview_hits() {
