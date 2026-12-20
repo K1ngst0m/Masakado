@@ -2,11 +2,45 @@
 use super::*;
 use crate::game::Balance;
 const BALANCE_WIDTH: i32 = 384;
+const LEFT: i32 = 38;
+
+// Negotiation portraits use a 512-square ETC1A4 sheet. The padding is
+// asymmetric, so a quad's centre alone puts even Kingu on the right.
+#[derive(Clone, Copy)]
+struct Negotiator {
+    offset: usize,
+    x: i32,
+    y: i32,
+}
+impl Negotiator {
+    fn right_heavy(self, ram: &[u8]) -> Option<bool> {
+        let sheet = ram.get(self.offset..)?.get(..512 * 512)?;
+        let mut weight = [0u32; 2];
+        // Sample the first alpha nibble per 8x8 tile in the upper face
+        // band. The game stores this texture in RAM, no framebuffer read.
+        for row in 0..64 {
+            if !(16..112).contains(&(self.y + row * 8)) {
+                continue;
+            }
+            for col in 0..64 {
+                let x = self.x + col * 8;
+                if (0..400).contains(&x) {
+                    let tile = (row * 64 + col) as usize;
+                    weight[usize::from(x >= 200)] += u32::from(sheet[tile * 64] & 15);
+                }
+            }
+        }
+        let [left, right] = weight;
+        // Keep centred poses on the usual layout, including wide wings.
+        (left + right != 0).then_some(right * 2 > left * 3)
+    }
+}
 
 // Story busts use 256-square tiles at depth 191. Only sample the
 // orthographic upper screen. The centre hologram and the 64x128
 // characters in room menus should not displace the answer list.
 thread_local! {
+    static NEGOTIATOR: std::cell::Cell<Option<Negotiator>> = const { std::cell::Cell::new(None) };
     static SPEAKERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 pub(crate) fn observe_dialogue(
@@ -15,16 +49,40 @@ pub(crate) fn observe_dialogue(
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
-    use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
-    if vertices.len() != 4
-        || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100
-        || vs.float_uniforms[1] != [-0.005, 0., 0., 1.]
-    {
+    use zakuro_common::memory_map::FCRAM_PADDR;
+    use zakuro_gpu::registers::{
+        REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
+    };
+    if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
     let [x, y, z, _] = vertices[0][0];
     let [right, bottom, ..] = vertices[3][0];
-    if z != 191. / 256. || (right - x).abs() != 256. || bottom - y != 256. {
+    if regs[REG_TEXTURE0_DIMENSIONS] == 0x02000200
+        && regs[REG_TEXTURE0_FORMAT] & 15 == 13
+        && z == 105. / 256.
+        && right - x == 512.
+        && bottom - y == 512.
+        && (-512.0..400.).contains(&x)
+        && (-512.0..240.).contains(&y)
+    {
+        if let Some(offset) = regs[REG_TEXTURE0_ADDRESS]
+            .checked_mul(8)
+            .and_then(|p| p.checked_sub(FCRAM_PADDR))
+        {
+            NEGOTIATOR.set(Some(Negotiator {
+                offset: offset as usize,
+                x: x as i32,
+                y: y as i32,
+            }));
+        }
+        return;
+    }
+    if regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100
+        || z != 191. / 256.
+        || (right - x).abs() != 256.
+        || bottom - y != 256.
+    {
         return;
     }
     let centre = (x + right) * 0.5;
@@ -41,17 +99,26 @@ pub(crate) fn observe_dialogue(
 #[derive(Default)]
 pub(super) struct Speakers {
     last: u8,
+    demon: Option<Negotiator>,
     reply_left: Option<bool>,
 }
 impl Speakers {
-    pub(super) fn sample(&mut self, view: &View) -> bool {
+    pub(super) fn sample(&mut self, view: &View, ram: &[u8]) -> bool {
         // IV redraws on alternate ticks. Latch the side while the same
         // answers are live so the pointer target cannot slide on a held pose.
         let now = SPEAKERS.replace(0);
+        let portrait = NEGOTIATOR.take();
+        let demon = portrait.or(self.demon);
+        self.demon = portrait;
         let previous = self.reply_left;
         let occupied = now | self.last;
         self.last = now;
         match view {
+            View::Choice { battle: true, .. } => {
+                if self.reply_left.is_none() {
+                    self.reply_left = demon.and_then(|d| d.right_heavy(ram));
+                }
+            }
             View::Choice {
                 battle: false,
                 held: None,
@@ -113,7 +180,12 @@ impl Ui {
         let Some(balance) = balance else {
             return 81;
         };
-        let (x, y, w) = (1258 - BALANCE_WIDTH, 79, BALANCE_WIDTH);
+        let x = if self.speakers.reply_left == Some(true) {
+            LEFT
+        } else {
+            1258 - BALANCE_WIDTH
+        };
+        let (y, w) = (79, BALANCE_WIDTH);
         let line = |ui: &mut Self, top, split, color| {
             ui.rect([x, top, w, 46], color, 255);
             ui.rect([x + split, top + 3, w - split - 4, 40], 0xe1e0e4, 255);
@@ -246,7 +318,7 @@ impl Ui {
                 labels = rows.iter().map(|s| vec![s.as_str()]).collect();
             }
         }
-        let x = if reply_left { 38 } else { 1258 - w };
+        let x = if reply_left { LEFT } else { 1258 - w };
         self.answer_rows(&labels, row, [x, y, w, step], battle);
     }
     pub(super) fn elevator(&mut self, floor: &str, rows: &[String], row: usize) {
@@ -374,13 +446,13 @@ mod tests {
             let original = q;
             observe_dialogue(aspect, &regs, &vs, &mut q);
             assert_eq!(q, original);
-            ui.speakers.sample(&View::Hidden);
-            assert!(ui.speakers.sample(&v));
-            assert!(!ui.speakers.sample(&v));
+            ui.speakers.sample(&View::Hidden, &[]);
+            assert!(ui.speakers.sample(&v, &[]));
+            assert!(!ui.speakers.sample(&v, &[]));
             q[0][0][0] = -16.;
             q[3][0][0] = 240.;
             observe_dialogue(aspect, &regs, &vs, &mut q);
-            assert!(!ui.speakers.sample(&v));
+            assert!(!ui.speakers.sample(&v, &[]));
             ui.update(&v, 1, None);
             let at = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
             for y in [90., 169.] {
@@ -392,10 +464,70 @@ mod tests {
             let mut input = zakuro_core::services::hid::InputState::default();
             crate::controls::Controls::default().apply(&v, &mut input, at(130., 162.));
             assert_eq!(input.buttons, Pad::DOWN);
-            assert!(ui.speakers.sample(&View::Hidden));
+            assert!(ui.speakers.sample(&View::Hidden, &[]));
             observe_dialogue(aspect, &regs, &vs, &mut q);
-            ui.speakers.sample(&v);
+            ui.speakers.sample(&v, &[]);
             assert_eq!(ui.speakers.reply_left, Some(false));
+        }
+    }
+
+    #[test]
+    fn negotiation_uses_the_opaque_pose_and_moves_every_hit_with_the_quote() {
+        use zakuro_gpu::registers::{
+            REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
+        };
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x02000200;
+        regs[REG_TEXTURE0_FORMAT] = 13;
+        regs[REG_TEXTURE0_ADDRESS] = zakuro_common::memory_map::FCRAM_PADDR / 8;
+        let mut vs = zakuro_gpu::shader::ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        let mut quad = [[[0.; 4]; 16]; 4];
+        quad[0][0] = [59., -1., 105. / 256., 1.];
+        quad[3][0] = [571., 511., 105. / 256., 1.];
+        let view = View::Choice {
+            battle: true,
+            elevator: None,
+            held: Some(Balance::Item {
+                name: "Nerve Gas".into(),
+                icon: None,
+                count: 4,
+            }),
+            help: Default::default(),
+            keys: vec![],
+            rows: vec![
+                "Comply".into(),
+                "Refuse".into(),
+                "Cheat".into(),
+                "End talks".into(),
+            ],
+            row: 0,
+        };
+        let mut ram = vec![0; 512 * 512];
+        // Same placement and texture size, with opaque tiles on opposite sides.
+        for (col, current, old) in [(26, 220., 1100.), (7, 1100., 220.)] {
+            ram.fill(0);
+            for r in 3..13 {
+                for c in col..col + 6 {
+                    ram[(r * 64 + c) * 64] = 15;
+                }
+            }
+            let mut ui = Ui::new(None, 1.6).unwrap();
+            observe_dialogue(1.6, &regs, &vs, &mut quad);
+            ui.speakers.sample(&View::Hidden, &ram);
+            assert!(ui.speakers.sample(&view, &ram));
+            ui.update(&view, 1, None);
+            let hit = |x, y| ui.hit((x / 1280., y / 720.), false);
+            assert_eq!(hit(current, 99.), None);
+            for i in 0..4 {
+                let y = 145. + i as f32 * 56.;
+                assert_eq!(hit(current, y), Some(Intent::Choice(i)));
+                assert_eq!(hit(old, y), None);
+            }
+            assert!(!ui.speakers.sample(&view, &[]));
+            ui.speakers.sample(&View::Hidden, &[]);
+            ui.update(&View::Hidden, 2, None);
+            assert_eq!(ui.hit((current / 1280., 145. / 720.), false), None);
         }
     }
 
