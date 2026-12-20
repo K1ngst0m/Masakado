@@ -639,9 +639,10 @@ mod tests {
             assert!(has_rim(5, 248));
             assert!(has_rim(134, 248));
             assert!(!has_rim(263, 248));
-            assert!(!has_rim(392, 248));
+            assert!(has_rim(392, 248));
             assert!(!has_rim(5, if compact { 321 } else { 357 }));
             assert_eq!(ui.hit((73. / 1280., 270. / 720.), false), None);
+            assert_eq!(ui.hit((448. / 1280., 270. / 720.), false), None);
         }
         menu.stock.recipients = Some(1 << 4);
         assert!(!menu.stock.group_target(Cell::Stock(0)));

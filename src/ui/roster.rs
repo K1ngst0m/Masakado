@@ -211,13 +211,9 @@ impl Ui {
             } else {
                 self.large_roster_card(area, u, deployed, glow);
             }
-            // The guest's eligibility mask describes who can benefit,
-            // not everyone in the spell's range. Keep the scope visible
-            // on healthy allies without granting any extra click targets.
-            let in_range = matches!(g.phase, 10 | 20)
-                && g.recipients.is_some()
-                && !deployed
-                && !u.knocked_out();
+            // IV outlines the whole group, including full and fallen allies.
+            // Only the recipient mask grants a hit or flashes a real gain.
+            let in_range = matches!(g.phase, 10 | 20) && g.recipients.is_some() && !deployed;
             if dim {
                 self.rect(area, 0x767676, if in_range { 85 } else { 145 });
                 if selected {
