@@ -36,12 +36,13 @@ impl Negotiator {
     }
 }
 
-// Story busts use 256-square tiles at depth 191. Only sample the
-// orthographic upper screen. The centre hologram and the 64x128
-// characters in room menus should not displace the answer list.
+// Track the screen halves occupied by story portraits separately from
+// the active speaker. The centre hologram and small room characters
+// should not displace the answer list.
 thread_local! {
     static NEGOTIATOR: std::cell::Cell<Option<Negotiator>> = const { std::cell::Cell::new(None) };
     static SPEAKERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static LIT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 pub(crate) fn observe_dialogue(
     _: f32,
@@ -53,15 +54,44 @@ pub(crate) fn observe_dialogue(
     use zakuro_gpu::registers::{
         REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
     };
-    if vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
-        super::navigator::fit_near_sign(regs, vs, vertices);
-        return;
-    }
     if vertices.len() != 4 {
         return;
     }
     let [x, y, z, _] = vertices[0][0];
     let [right, bottom, ..] = vertices[3][0];
+    // In the bar IV puts both busts in perspective. The speaker uses
+    // full vertex colour while the listener is darkened to 127/255.
+    let m = vs.float_uniforms[1];
+    if regs[REG_TEXTURE0_DIMENSIONS] == 0x02000200
+        && regs[REG_TEXTURE0_FORMAT] & 15 == 0
+        && m[0] < -1.
+        && m[3] == 0.
+    {
+        let [r, g, b, a] = vertices[0][1];
+        if (y - 25.).abs() < 0.01
+            && (bottom + 25.).abs() < 0.01
+            && ((right - x).abs() - 50.).abs() < 0.01
+            && a > 0.5
+        {
+            let centre = (x + right) * 0.5;
+            let side = if centre >= 3. {
+                2
+            } else if centre <= -3. {
+                1
+            } else {
+                3
+            };
+            SPEAKERS.set(SPEAKERS.get() | side);
+            if r.min(g).min(b) > 0.75 {
+                LIT.set(LIT.get() | side);
+            }
+            return;
+        }
+    }
+    if m != [-0.005, 0., 0., 1.] {
+        super::navigator::fit_near_sign(regs, vs, vertices);
+        return;
+    }
     if regs[REG_TEXTURE0_DIMENSIONS] == 0x02000200
         && regs[REG_TEXTURE0_FORMAT] & 15 == 13
         && z == 105. / 256.
@@ -103,6 +133,8 @@ pub(crate) fn observe_dialogue(
 #[derive(Default)]
 pub(super) struct Speakers {
     last: u8,
+    last_lit: u8,
+    paired: bool,
     demon: Option<Negotiator>,
     reply_left: Option<bool>,
 }
@@ -110,7 +142,10 @@ impl Speakers {
     pub(super) fn sample(&mut self, view: &View, ram: &[u8]) -> bool {
         // IV redraws on alternate ticks. Latch the side while the same
         // answers are live so the pointer target cannot slide on a held pose.
-        let now = SPEAKERS.replace(0);
+        let now = SPEAKERS.take();
+        let lit = LIT.take();
+        let speaking = if now == 0 { self.last_lit } else { lit };
+        self.last_lit = lit;
         let portrait = NEGOTIATOR.take();
         let demon = portrait.or(self.demon);
         self.demon = portrait;
@@ -129,11 +164,19 @@ impl Speakers {
                 keys,
                 ..
             } if !keys.iter().any(|a| a.1 == "Quest") => {
-                if occupied != 0 {
-                    self.reply_left.get_or_insert(occupied == 2);
+                if occupied != 0 && self.reply_left.is_none() {
+                    self.paired = occupied == 3 && matches!(speaking, 1 | 2);
+                    self.reply_left = Some(if self.paired {
+                        speaking == 2
+                    } else {
+                        occupied == 2
+                    });
                 }
             }
-            _ => self.reply_left = None,
+            _ => {
+                self.paired = false;
+                self.reply_left = None;
+            }
         }
         previous != self.reply_left
     }
@@ -322,6 +365,14 @@ impl Ui {
                 labels = rows.iter().map(|s| vec![s.as_str()]).collect();
             }
         }
+        // Keep the passive face visible as well. Reserve the band above
+        // the nameplate for short replies and grow longer lists upward.
+        let y = if self.speakers.paired && !battle && held.is_none() {
+            let nameplate = 360 + self.viewport[1] * (165 - 120) / 240;
+            y.max(nameplate - 26 - step * rows.len() as i32)
+        } else {
+            y
+        };
         let x = if reply_left { LEFT } else { 1258 - w };
         self.answer_rows(&labels, row, [x, y, w, step], battle);
     }
@@ -500,6 +551,58 @@ mod tests {
             observe_dialogue(aspect, &regs, &vs, &mut q);
             ui.speakers.sample(&v, &[]);
             assert_eq!(ui.speakers.reply_left, Some(false));
+        }
+    }
+
+    #[test]
+    fn paired_portraits_keep_replies_below_the_listener_until_the_list_closes() {
+        use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+        let mut vs = zakuro_gpu::shader::ShaderUnit::new();
+        vs.float_uniforms[1] = [-2.8935142, 0., 0., 0.];
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x02000200;
+        let draw = |right_speaks: bool| {
+            for (x, on) in [(-42.35, !right_speaks), (-15.44, right_speaks)] {
+                let mut quad = [[[0.; 4]; 16]; 4];
+                quad[0][0] = [x, 25., 300., 1.];
+                quad[3][0] = [x + 50., -25., 300., 1.];
+                quad[0][1] = if on {
+                    [1.; 4]
+                } else {
+                    [0.498, 0.498, 0.498, 1.]
+                };
+                observe_dialogue(1.6, &regs, &vs, &mut quad);
+            }
+        };
+        let view = View::Choice {
+            battle: false,
+            held: None,
+            elevator: None,
+            help: Default::default(),
+            keys: vec![Action(Pad::A, "OK")],
+            row: 0,
+            rows: vec!["First answer".into(), "Second answer".into()],
+        };
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            for (right, live, old) in [(true, 150., 1120.), (false, 1120., 150.)] {
+                draw(right);
+                ui.speakers.sample(&View::Hidden, &[]);
+                assert!(ui.speakers.sample(&view, &[]));
+                draw(!right);
+                assert!(!ui.speakers.sample(&view, &[]));
+                ui.update(&view, 12, None);
+                let hit = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+                assert_eq!(hit(live, 390.), Some(Intent::Choice(0)));
+                assert_eq!(hit(live, 442.), Some(Intent::Choice(1)));
+                assert_eq!(hit(old, 390.), None);
+                assert_eq!(hit(live, 145.), None);
+                assert_eq!(hit(old, 145.), None);
+                assert_eq!(hit(live, 496.), None);
+                ui.speakers.sample(&View::Hidden, &[]);
+                ui.update(&View::Hidden, 13, None);
+                assert_eq!(ui.hit((live / 1280., 390. / 720.), false), None);
+            }
         }
     }
 
