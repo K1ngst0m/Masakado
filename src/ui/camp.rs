@@ -229,24 +229,62 @@ impl Ui {
             );
         }
         if let Some(row) = c.stock.sort {
-            self.rect([0, 0, 1280, 594], INK, 166);
-            self.plate([431, 74, 418, 400], false);
-            self.rect([434, 77, 412, 48], GOLD, 255);
-            self.text([434, 77, 412, 48], INK, 33., "Sort");
-            for (i, label) in ["Level", "Race", "HP", "MP", "Type", "Alphabetic"]
-                .iter()
-                .enumerate()
+            self.stock_sort(c, row);
+        } else {
+            let help = if c.parent == "Burroughs"
+                && c.labels.get(c.row).is_some_and(|s| s == "StreetPass")
             {
-                self.row(
-                    [435, 128 + 57 * i as i32, 410, 54],
-                    label,
-                    row == i,
-                    32.,
-                    (!c.keys.is_empty()).then_some(Intent::Move(i)),
-                );
+                "StreetPass is offline. DDS cannot be enabled here.\nNintendo 3DS settings do not apply to this version."
+            } else {
+                &c.help
+            };
+            self.camp_help(help, &c.keys);
+        }
+    }
+
+    fn stock_sort(&mut self, c: &Camp, row: usize) {
+        const NAMES: [&str; 6] = ["Level", "Race", "HP", "MP", "Type", "Alphabetic"];
+        let (x, y, w, step) = (390, 166, 500, 54);
+        let bottom = y + step * NAMES.len() as i32;
+        self.rect([0, 0, 1280, 720], INK, 166);
+        self.rect([x - 4, y - 52, w + 8, bottom - y + 138], 0, 253);
+        self.rect([x, y - 48, w, 48], 0xffa000, 255);
+        self.iv_text([x, y - 41, w, 34], 0, "Sort", 0.5);
+        self.silver_paper([x, y, w, bottom - y]);
+        // Paint the raised row last, including its overlap and hit area.
+        for i in (0..NAMES.len()).filter(|&i| i != row).chain([row]) {
+            let active = i == row;
+            let top = y + step * i as i32;
+            let lift = (self.motion.lift(i) * 5.).round() as i32;
+            let b = [x - 3 * lift, top - lift, w + 6 * lift, step + 2 * lift];
+            if active {
+                self.rect(b, 0, 255);
+                self.rect([b[0], b[1] + b[3] - 4, b[2], 4], 0xc60000, 255);
+            } else {
+                self.rect([x, top + step - 2, w, 2], 0x404040, 148);
+            }
+            let h = if active { 38 } else { 30 };
+            self.iv_text(
+                [x, top + (step - h) / 2, w, h],
+                if active { 0xffffff } else { 0 },
+                NAMES[i],
+                0.5,
+            );
+            if !c.keys.is_empty() {
+                self.hits.push((b, Intent::Move(i)));
             }
         }
-        self.camp_help(&c.help, &c.keys)
+        self.art
+            .sprite(&mut self.canvas, "common", 0, 0, [x, bottom + 6, w, 76], 1.);
+        for (i, line) in c.help.lines().take(2).enumerate() {
+            self.iv_text(
+                [x + 12, bottom + 12 + i as i32 * 32, w - 24, 30],
+                INK,
+                line,
+                0.,
+            );
+        }
+        self.actions_at(&c.keys, x + w, bottom + 89);
     }
     pub(super) fn inventory(&mut self, v: &crate::camp::Inventory) {
         self.heading("Item", v.macca, v.escort.as_ref());
@@ -498,6 +536,86 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn group_outline_does_not_turn_healthy_ko_or_deployed_rows_into_targets() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut menu = menu_fixture();
+        menu.parent = "Use item";
+        menu.labels.clear();
+        menu.keys = vec![Action(Pad::A, "OK")];
+        let unit = crate::pages::Hero {
+            species: 1,
+            smirk: false,
+            ailments: 0,
+            unit: 1,
+            name: "Test".into(),
+            hp: 100,
+            max_hp: 100,
+            mp: 12,
+            max_mp: 24,
+            level: 12,
+        };
+        menu.members = vec![
+            (0, unit.clone()),
+            (1, unit.clone()),
+            (
+                3,
+                crate::pages::Hero {
+                    hp: 0,
+                    ..unit.clone()
+                },
+            ),
+        ];
+        menu.reserves = vec![None; 8];
+        menu.reserves[0] = Some(unit);
+        menu.stock.order[0] = Some(0);
+        menu.stock.party[0] = Some(0);
+        menu.stock.phase = 10;
+        menu.stock.recipients = Some(0);
+        menu.stock.dimmed = u32::MAX;
+        for compact in [false, true] {
+            menu.stock.compact = compact;
+            ui.update(&View::Camp(menu.clone()), 1, None);
+            let has_rim = |x, y| {
+                let p = ui.canvas.pixel(x, y).unwrap();
+                [p.red(), p.green(), p.blue()] == [0xa2, 0xe1, 0x49]
+            };
+            assert!(has_rim(5, 248));
+            assert!(has_rim(134, 248));
+            assert!(!has_rim(263, 248));
+            assert!(!has_rim(392, 248));
+            assert!(!has_rim(5, if compact { 321 } else { 357 }));
+            assert_eq!(ui.hit((73. / 1280., 270. / 720.), false), None);
+        }
+        menu.stock.recipients = Some(1 << 4);
+        assert!(!menu.stock.group_target(Cell::Stock(0)));
+    }
+
+    #[test]
+    fn stock_sort_captures_only_the_raised_rows_until_dismissed() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut menu = menu_fixture();
+        menu.stock.phase = 15;
+        menu.keys = vec![Action(Pad::A, "OK")];
+        for row in [0, 1, 5] {
+            menu.stock.sort = Some(row);
+            ui.motion.advance(617, row, 1);
+            ui.update(&View::Camp(menu.clone()), 1, None);
+            let hit = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+            for i in 0..6 {
+                assert_eq!(hit(660., 190. + 54. * i as f32), Some(Intent::Move(i)));
+            }
+            assert_eq!(hit(315., 545.), None);
+            assert_eq!(hit(570., 515.), None);
+            if row == 0 {
+                assert_eq!(hit(378., 223.), Some(Intent::Move(row)));
+            }
+        }
+        menu.keys.clear();
+        ui.update(&View::Camp(menu.clone()), 1, None);
+        assert_eq!(ui.hit((660. / 1280., 195. / 720.), false), None);
+    }
+
     #[test]
     fn burroughs_releases_both_commands_during_file_transitions() {
         let mut ui = Ui::new(None, 1.6).unwrap();

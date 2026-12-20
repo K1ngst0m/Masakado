@@ -40,10 +40,15 @@ enum Owner {
 }
 
 impl Stock {
+    pub fn deployed(&self, cell: Cell) -> bool {
+        matches!(cell, Cell::Stock(i) if self.order.get(i).is_some_and(|id| id.is_some() && self.party.contains(id)))
+    }
+
     /// A group cast has no movable cursor. Its mask stays on the affected
     /// cards during recovery, then refreshes even if the page stays open.
     pub fn group_target(&self, cell: Cell) -> bool {
         matches!(self.phase, 10 | 20)
+            && !self.deployed(cell)
             && self
                 .recipients
                 .is_some_and(|mask| mask & (1 << cell.index()) != 0)

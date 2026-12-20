@@ -187,8 +187,7 @@ impl Ui {
     ) {
         let selected = g.selected == Some(cell);
         let source = g.source == Some(cell);
-        let deployed =
-            matches!(cell, Cell::Stock(i) if g.order[i].is_some() && g.party.contains(&g.order[i]));
+        let deployed = g.deployed(cell);
         let dim = !source && g.dimmed & (1 << cell.index()) != 0;
         let compact = g.compact || h < 58;
         let glow = if source {
@@ -212,11 +211,22 @@ impl Ui {
             } else {
                 self.large_roster_card(area, u, deployed, glow);
             }
+            // The guest's eligibility mask describes who can benefit,
+            // not everyone in the spell's range. Keep the scope visible
+            // on healthy allies without granting any extra click targets.
+            let in_range = matches!(g.phase, 10 | 20)
+                && g.recipients.is_some()
+                && !deployed
+                && !u.knocked_out();
             if dim {
-                self.rect(area, 0x767676, 145);
+                self.rect(area, 0x767676, if in_range { 85 } else { 145 });
                 if selected {
                     self.rect(area, 0xa6ff23, 85);
                 }
+            }
+            if in_range && !g.group_target(cell) {
+                self.rect(area, 0x95f123, 25);
+                self.roster_edge(area, 0xa2e149);
             }
         } else {
             self.rect(area, 0xffffff, 63);
@@ -238,14 +248,18 @@ impl Ui {
         }
         if source {
             // The source is committed, even if it was an empty party slot.
-            for b in [
-                [x, y, w, 2],
-                [x, y + h - 2, w, 2],
-                [x, y, 2, h],
-                [x + w - 2, y, 2, h],
-            ] {
-                self.rect(b, 0xffff87, 255);
-            }
+            self.roster_edge(area, 0xffff87);
+        }
+    }
+
+    fn roster_edge(&mut self, [x, y, w, h]: Box2, color: u32) {
+        for b in [
+            [x, y, w, 2],
+            [x, y + h - 2, w, 2],
+            [x, y, 2, h],
+            [x + w - 2, y, 2, h],
+        ] {
+            self.rect(b, color, 255);
         }
     }
 

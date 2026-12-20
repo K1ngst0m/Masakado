@@ -201,17 +201,6 @@ impl Ui {
             }
         }
     }
-    fn row(&mut self, b: Box2, label: &str, active: bool, size: f32, link: Option<Intent>) {
-        self.rect(
-            b,
-            if active { LIME } else { 0x172024 },
-            if active { 255 } else { 235 },
-        );
-        self.text(b, if active { INK } else { PAPER }, size, label);
-        if let Some(i) = link {
-            self.hits.push((b, i))
-        }
-    }
     fn key(&self, p: Pad) -> &'static str {
         self.bindings.legend(p, self.gamepad)
     }
@@ -310,7 +299,10 @@ impl Ui {
                 500 + 2 * u64::from(q.main) + u64::from(q.sort.is_some()),
                 q.sort.unwrap_or(q.start + q.row),
             ),
-            View::Camp(c) => (1 + c.labels.len() as u64, c.row),
+            View::Camp(c) => c
+                .stock
+                .sort
+                .map_or((1 + c.labels.len() as u64, c.row), |row| (617, row)),
             View::SkillChange(v) => (if v.answers.is_some() { 611 } else { 610 }, v.tag().1),
             View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
             View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
