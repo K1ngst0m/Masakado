@@ -331,7 +331,9 @@ impl Ui {
         // Keep both inventories on either side of the teacher during
         // instruction, selection, the transfer itself and both questions.
         let modal = v.answers.is_some();
-        let width = self.skill_column_width(100);
+        // Napaea leans over the left column. Leave room for her
+        // temple throughout the lesson, including the raised cursor.
+        let width = self.skill_column_width(120);
         let teacher_width = self.skill_column_width(116);
         self.rect([18, 7, width, 35], 0, 249);
         if let Some(slot) = v.staged.get(v.dest).filter(|_| v.phase == 3 && !modal) {
@@ -643,6 +645,7 @@ mod tests {
             assert_eq!(hit(995., 100.), None);
             assert_eq!(hit(1090., 215.), None);
             assert_eq!(hit(105., 251.), (phase == 3).then_some(Intent::Move(4)));
+            assert_eq!(hit(270., 251.), None);
             assert_eq!(hit(360., 251.), None);
             assert_eq!(hit(105., 297.), None);
             assert_eq!(hit(570., 342.), None);

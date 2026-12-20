@@ -24,8 +24,8 @@ pub(super) fn growth_sheet(view: &View) -> bool {
 }
 
 impl Ui {
-    // The speaker scales with viewport height. Principality's face extends
-    // 100 source pixels left of centre, Nata Taishi's 116 to the right.
+    // The speaker scales with viewport height. Measure clearance in
+    // source pixels from the centre, independently for each side.
     pub(super) fn skill_column_width(&self, clearance: i32) -> i32 {
         (640 - 18 - (self.viewport[1] * clearance + 239) / 240).clamp(240, 362)
     }
