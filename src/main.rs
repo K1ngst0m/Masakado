@@ -217,8 +217,11 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
                 game::View::Battle(_) => Some((ui.action_label_y(), ui::observe_battle)),
                 // The first battle caption arrives while the outgoing placement
                 // grid is still on screen. Move it before the party returns.
-                game::View::Status(v) if v.summoning() => {
-                    Some((ui.action_label_y(), ui::observe_battle))
+                game::View::RosterExit { sheet, .. } if sheet.summoning() => {
+                    Some((ui.action_label_y(), |y, regs, vs, vertices| {
+                        projection::sheet_footer(y, regs, vs, vertices);
+                        ui::observe_battle(y, regs, vs, vertices);
+                    }))
                 }
                 game::View::RosterExit { .. } => Some((o.aspect, projection::sheet_footer)),
                 game::View::Field(..) => Some((o.aspect, ui::observe_field)),

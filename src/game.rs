@@ -336,6 +336,18 @@ impl View {
                 }
             }
         }
+        // A committed placement drops its cursor immediately. Carry only
+        // its visual selection onto the sliding sheet, never its controls.
+        if let Self::RosterExit { sheet, .. } = &mut next {
+            if let Self::Status(old) | Self::RosterExit { sheet: old, .. } = &*self {
+                use crate::status::Content::Roster;
+                if let (Roster { grid: source, .. }, Roster { grid, .. }) =
+                    (&old.content, &mut sheet.content)
+                {
+                    grid.selected = source.selected;
+                }
+            }
+        }
         // G is released one display tick before its last quarter clears.
         // Never postpone a live command or a cancel back into a list.
         if let (Self::RosterExit { age, .. }, Self::Battle(b)) = (&mut *self, &next) {
@@ -548,13 +560,6 @@ impl View {
                     return;
                 }
                 Self::Status(sheet) if matches!(&next, Self::Status(_)) => {
-                    // Keep the last usable cursor but pass through the summon
-                    // phase so the first caption clears the returning party.
-                    if matches!(&next, Self::Status(v) if v.summoning()) {
-                        if let crate::status::Content::Roster { grid, .. } = &mut sheet.content {
-                            grid.phase = 14;
-                        }
-                    }
                     sheet.tag = "status_transition";
                     sheet.keys.clear();
                     return;
@@ -599,7 +604,20 @@ impl View {
             .or_else(|| crate::mido::Scan::read(m).map(Self::Scan))
             .or_else(|| crate::status::Status::recommended_tab(m).map(Self::Status))
             .or_else(|| crate::mido::Page::read(m, returning).map(Self::Mido))
-            .or_else(|| crate::status::Status::read(m).map(Self::Status))
+            .or_else(|| {
+                let sheet = crate::status::Status::read(m)?;
+                if sheet.summoning() {
+                    // Advance by guest time even when the renderer skips a
+                    // frame or starts in the middle of the exit.
+                    let tick = m.plain_read32(ptr(m, 0x43dcf0)? + 0x18)?;
+                    Some(Self::RosterExit {
+                        sheet,
+                        age: tick.saturating_sub(1) as u8 * 2,
+                    })
+                } else {
+                    Some(Self::Status(sheet))
+                }
+            })
             .or_else(|| crate::play_log::PlayLog::read(m))
             .or_else(|| crate::camp::Camp::read(m))
             .or_else(|| Battle::read(m))
