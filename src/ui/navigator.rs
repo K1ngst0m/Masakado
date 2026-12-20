@@ -62,7 +62,10 @@ pub(super) fn fit_near_sign(
     }
     // Ease in only towards the upper left. The ordinary right-hand
     // ladder prompt uses its own fit around the stationary marker.
-    let approach = (dot(m[0]).min(dot(m[1])) / depth).clamp(0., 1.);
+    // A lower Check sign at Ichigaya clears this edge. Scaling it
+    // towards its bottom corner would put the word behind Flynn.
+    let upper = (dot(m[0]) / depth - 0.45) * 2.;
+    let approach = upper.min(dot(m[1]) / depth).clamp(0., 1.);
     let scale = (0.44 / height).max(1. - approach).max(0.55);
     if scale >= 1. || !scale.is_finite() {
         return;
@@ -616,6 +619,34 @@ mod tests {
                 assert!((marker[0][0][0] - ribbon[0][0][0] - scale * 10.).abs() < 0.001);
                 assert!((marker[0][0][1] - ribbon[0][0][1] - scale * 7.).abs() < 0.001);
             }
+        }
+    }
+
+    #[test]
+    fn check_by_the_reactor_keeps_its_height_above_flynn() {
+        use zakuro_gpu::registers::REG_TEXTURE0_FORMAT;
+        // 214-palace, f4177. Same 192 x 48 ribbon below the upper edge.
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[0] = [0., 2.5993192, -0.17327468, -367.37424];
+        vs.float_uniforms[1] = [-1.62818, 0., 0., 65.1271];
+        vs.float_uniforms[3] = [0., -0.06651395, -0.99778557, 290.02222];
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_FORMAT] = 13;
+        for (dim, x, y, w) in [
+            (0x0100_0040, -95., 194.79102, 192.),
+            (0x0040_0040, -84., 200.79102, 48.),
+        ] {
+            regs[REG_TEXTURE0_DIMENSIONS] = dim;
+            let mut quad = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)].map(|(s, t)| {
+                let mut v = [[0.; 4]; 16];
+                v[0] = [x + s * w, y - t * 48., 80., 1.];
+                v[2] = [s, t, 0., 1.];
+                v
+            });
+            let before = quad;
+            observe_field(1.6, &regs, &vs, &mut quad);
+            assert_eq!(quad, before);
         }
     }
 
