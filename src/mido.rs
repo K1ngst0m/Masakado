@@ -896,7 +896,13 @@ impl Page {
                     v.total = 1;
                     v.charges.push(Some(w(0x418)?));
                     v.money = m.plain_read32(s + 0x8c)?;
-                    v.help = if v.results[0].name == "???" {
+                    // The help follows the viewed result or parent, even when
+                    // the incomplete recipe still hides its result.
+                    let focused = match byte(m, f + 0x6ce0)? {
+                        0 => v.results.first(),
+                        i => v.components.get(usize::from(i - 1)),
+                    };
+                    v.help = if focused.is_none_or(|d| d.name == "???") {
                         [
                             "Ailment resistance: ?".into(),
                             "Normal attack: ? element x ? hits, ?".into(),
