@@ -77,14 +77,41 @@ impl Demon {
 }
 
 // The scan controller owns its parents after they leave live stock.
-// Never expose its proposed result before the game's reveal.
+// Keep the artwork in sync with the displayed guest picture. Input, including
+// Skip, must still be sampled from the current strip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scan {
     pub parents: Vec<Demon>,
-    pub stamps: [u8; 3],
+    pub display: ScanFrame,
+    queued: [ScanFrame; 3],
+    pub keys: Vec<Action>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stamp {
+    Portrait,
+    Scanned(u8),
+    Error(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScanFrame {
+    pub cards: [Stamp; 3],
     pub current: Option<usize>,
     pub done: bool,
-    pub keys: Vec<Action>,
+}
+
+impl ScanFrame {
+    pub fn error(&self) -> bool {
+        matches!(self.cards[0], Stamp::Error(_))
+    }
+
+    pub fn count(&self) -> usize {
+        self.cards
+            .iter()
+            .filter(|card| matches!(card, Stamp::Scanned(1..) | Stamp::Error(1..)))
+            .count()
+    }
 }
 
 impl Scan {
@@ -95,7 +122,8 @@ impl Scan {
         }
         let u = ptr(m, 0x43dd90)?;
         let phase = m.plain_read32(u + 4)?;
-        if !matches!(phase, 1..=3 | 6) {
+        let accident = byte(m, u + 0x20)? == 1;
+        if !matches!(phase, 1..=3 | 6) && !(accident && phase == 4) {
             return None;
         }
         let n = half(m, u + 0x1e)?;
@@ -103,52 +131,71 @@ impl Scan {
             return None;
         }
         let mut parents = Vec::new();
+        let mut states = [0; 3];
         for i in 0..u32::from(n) {
             let mut d = Demon::read(m, half(m, u + 0xe + i * 2)?)?;
             d.level = u8::try_from(half(m, u + 0x16 + i * 2)?).ok()?;
             parents.push(d);
+            states[i as usize] = m.plain_read32(u + 0x660 + 0x8c * i)?;
         }
-        let mut stamps = [0; 3];
-        for i in 0..u32::from(n) {
-            let state = m.plain_read32(u + 0x660 + 0x8c * i)?;
-            stamps[i as usize] = stamp_progress(state, phase);
-        }
-        let current = scan_focus(phase, m.plain_read32(u + 8)?, &stamps[..parents.len()]);
+        let display = scan_frame(
+            phase,
+            m.plain_read32(u + 8)?,
+            accident,
+            &states[..parents.len()],
+        );
         let keys = match read_actions(m, true) {
             Some(View::Actions(keys)) => keys,
             _ => vec![],
         };
         Some(Self {
             parents,
-            stamps,
-            current,
-            done: phase == 6,
+            display,
+            queued: [display; 3],
             keys,
         })
     }
-}
 
-// A skip switches every stamp to sequence 2, whose counter restarts at 1.
-// Normal scanning runs sequence 1 up to 8. Ignore stale sprites during load.
-fn stamp_progress(state: u32, phase: u32) -> u8 {
-    match (phase, state as u16) {
-        (6, _) | (3, 2) => 8,
-        (3, 1) => (state >> 16).min(8) as u8,
-        _ => 0,
+    pub fn present_after(&mut self, previous: &Self) {
+        if self.parents == previous.parents {
+            let [display, a, b] = previous.queued;
+            self.queued = [a, b, self.display];
+            self.display = display;
+        }
     }
 }
 
-fn scan_focus(phase: u32, tick: u32, stamps: &[u8]) -> Option<usize> {
-    // Only the two-parent sequence has verified framing for the green cursor.
-    if phase != 3 || stamps.len() != 2 {
-        return None;
-    }
-    let index = match tick {
-        62..167 => 0,
-        202..292 => 1,
-        _ => return None,
+// IV's scan windows at 0x403404 / 0x403414. The cursor starts five
+// logic ticks before the sweep and clears five ticks after (0x329fd0).
+const SWEEPS: [(u32, u32); 3] = [(65, 160), (205, 285), (340, 415)];
+fn scan_frame(phase: u32, tick: u32, accident: bool, states: &[u32]) -> ScanFrame {
+    let mut frame = ScanFrame {
+        cards: [Stamp::Portrait; 3],
+        current: None,
+        done: phase == 6 && !accident,
     };
-    (stamps[index] == 0).then_some(index)
+    if phase < 3 {
+        return frame;
+    }
+    for (i, &state) in states.iter().enumerate() {
+        let (start, end) = SWEEPS[i];
+        let fade = (state >> 16).min(8) as u8;
+        // The accident flag is known at payment. Reveal only when the
+        // movie restarts each seal, including a jump here via Skip.
+        frame.cards[i] = if accident && (phase >= 4 || tick >= 655 + 4 * i as u32) {
+            Stamp::Error(if phase >= 4 { 8 } else { fade })
+        } else if phase == 6 || state as u16 == 2 {
+            Stamp::Scanned(8)
+        } else if tick >= end + 5 {
+            Stamp::Scanned(fade)
+        } else {
+            if tick >= start - 5 {
+                frame.current = Some(i);
+            }
+            Stamp::Portrait
+        };
+    }
+    frame
 }
 
 #[cfg(test)]
@@ -156,16 +203,59 @@ mod scan_tests {
     use super::*;
     #[test]
     fn skip_restarts_the_sprite_timer_without_revealing_either_parent_again() {
-        assert_eq!(stamp_progress(0x80001, 1), 0);
-        assert_eq!(stamp_progress(0x40001, 3), 4);
-        assert_eq!(stamp_progress(2, 3), 8);
-        assert_eq!(stamp_progress(0x10002, 3), 8);
-        assert_eq!(stamp_progress(0, 6), 8);
-        assert_eq!(scan_focus(3, 62, &[0, 0]), Some(0));
-        assert_eq!(scan_focus(3, 167, &[1, 0]), None);
-        assert_eq!(scan_focus(3, 202, &[8, 0]), Some(1));
-        assert_eq!(scan_focus(3, 202, &[8, 8]), None);
-        assert_eq!(scan_focus(3, 655, &[8, 8]), None);
+        assert_eq!(
+            scan_frame(1, 655, false, &[0x80001; 2]).cards[0],
+            Stamp::Portrait
+        );
+        for state in [2, 0x10002] {
+            let frame = scan_frame(3, 655, false, &[state; 2]);
+            assert_eq!(frame.cards[0], Stamp::Scanned(8));
+            assert_eq!(frame.current, None);
+        }
+        assert!(scan_frame(6, 0, false, &[0; 2]).done);
+    }
+    #[test]
+    fn all_three_sweeps_release_before_their_first_stamp() {
+        for (i, (start, end)) in SWEEPS.into_iter().enumerate() {
+            let at = |tick| scan_frame(3, tick, false, &[1; 3]);
+            assert_eq!(at(start - 6).current, None);
+            assert_eq!(at(start - 5).current, Some(i));
+            assert_eq!(at(end + 4).current, Some(i));
+            assert_eq!(at(end + 5).current, None);
+            assert_eq!(at(end + 5).cards[i], Stamp::Scanned(0));
+        }
+        assert_eq!(scan_frame(3, 337, false, &[1; 2]).current, None);
+    }
+    #[test]
+    fn accident_replaces_seals_separately_and_persists_through_dialogue() {
+        let before = scan_frame(3, 654, true, &[0x80001; 2]);
+        assert!(!before.error());
+        let first = scan_frame(3, 655, true, &[1, 2]);
+        assert_eq!(
+            first.cards,
+            [Stamp::Error(0), Stamp::Scanned(8), Stamp::Portrait]
+        );
+        let mut scan = Scan {
+            parents: vec![],
+            display: before,
+            queued: [before; 3],
+            keys: vec![],
+        };
+        for i in 0..4 {
+            let prev = scan.clone();
+            scan.display = first;
+            scan.present_after(&prev);
+            assert_eq!(scan.display.error(), i == 3);
+        }
+        assert_eq!(
+            scan_frame(3, 659, true, &[0x40001, 1]).cards,
+            [Stamp::Error(4), Stamp::Error(0), Stamp::Portrait]
+        );
+        for phase in [4, 6] {
+            let result = scan_frame(phase, 0, true, &[0x80001; 2]);
+            assert!(result.error() && !result.done);
+            assert_eq!(result.count(), 2);
+        }
     }
 }
 
@@ -365,6 +455,13 @@ fn recommended_lesson(m: &Memory, f: u32, c: u32, phase: u32) -> Option<Fusion> 
         staged: skills(f + 0x9010, staged)?,
         confirm: false,
     })
+}
+
+fn staged_matches(m: &Memory, h: u32, staged: &[Entry]) -> bool {
+    staged
+        .iter()
+        .enumerate()
+        .all(|(i, entry)| half(m, h + 0x482 + 2 * i as u32).map(u32::from) == entry.id)
 }
 
 fn keys_for_lobby(keys: &[Action]) -> bool {
@@ -914,7 +1011,19 @@ impl Page {
                 v.candidates = source.into_iter().map(entry).collect::<Option<_>>()?;
                 v.staged = staged.into_iter().map(entry).collect::<Option<_>>()?;
                 v.row = if confirm && !shortcut {
-                    w(0x91c0)? as usize
+                    // After End the status widget owns the read-only skill
+                    // cursor. F retains the slot from the preceding setup.
+                    // During entry an older widget can still be on screen.
+                    let cursor = ptr(m, 0x44e190).and_then(|h| {
+                        let n = m.plain_read32(h + 0x4f0)? as usize;
+                        let selected = m.plain_read32(h + 0x4f4)? as usize;
+                        (half(m, h + 0x47e)? == id
+                            && n == v.staged.len()
+                            && selected < n
+                            && staged_matches(m, h, &v.staged))
+                        .then_some(selected)
+                    });
+                    cursor.unwrap_or(w(0x91c0)? as usize)
                 } else {
                     row
                 };

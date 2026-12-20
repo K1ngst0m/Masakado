@@ -376,6 +376,13 @@ impl Controls {
             {
                 (v.start + v.row, to)
             }
+            // The final skills can still be browsed, but only the explicit
+            // Fusion key may authorize payment. Stop on the requested row.
+            (View::Mido(v), Intent::Move(to))
+                if v.tag == "fusion_confirm" && v.start + v.row == to =>
+            {
+                return
+            }
             (View::Mido(v), Intent::Move(to))
                 if !v.horizontal && (v.start..v.start + v.rows.len()).contains(&to) =>
             {
