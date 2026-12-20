@@ -32,6 +32,9 @@ pub const GEAR: [&str; 7] = [
     "Accessory",
 ];
 
+/// Logical top of the fitting list, just below the projected stat strips.
+pub(crate) const FITTING_TOP: i32 = 264;
+
 // Gun and bullet are absent from the early-game command rail. Inventory
 // records, however, keep their positions even when a command is missing.
 pub fn slots(count: usize) -> Option<&'static [usize]> {
@@ -602,22 +605,33 @@ mod tests {
 
         page.tag = "equipment";
         page.equipment = true;
+        page.title = "Gun";
+        for item in &mut page.items {
+            item.power = Some(116);
+            item.gun_range = Some(("All", "1".into()));
+        }
         page.equipped = page.items.first().cloned();
+        page.equipped.as_mut().unwrap().power = Some(80);
         ui.update(&View::Shop(page.clone()), 5, None);
         assert_eq!(at(&ui, 21., 318.), None);
-        assert_eq!(at(&ui, 21., 336.), Some(Intent::Move(1)));
-        assert_eq!(at(&ui, 11., 575.), None);
+        assert_eq!(at(&ui, 21., 336.), None);
+        assert_eq!(at(&ui, 21., 355.), Some(Intent::Move(1)));
+        assert_eq!(at(&ui, 11., 579.), None);
         assert_eq!(at(&ui, 11., 580.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 518., 580.), None);
+        assert_eq!(at(&ui, 668., 580.), None);
+        assert_eq!(at(&ui, 667., 580.), Some(Intent::Move(10)));
         assert_eq!(at(&ui, 516., 604.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 516., 605.), None);
         page.equipment = false;
         page.fitting = true;
         page.tag = "shop_quantity";
         page.quote = Quote::read(2, 1, 2, 800, 2001, false);
         ui.update(&View::Shop(page.clone()), 6, None);
         assert_eq!(at(&ui, 230., 311.), None);
-        assert_eq!(at(&ui, 230., 350.), Some(Intent::Key(Pad::DOWN)));
-        assert_eq!(at(&ui, 490., 350.), Some(Intent::Key(Pad::UP)));
+        assert_eq!(at(&ui, 230., 350.), None);
+        assert_eq!(at(&ui, 490., 350.), None);
+        assert_eq!(at(&ui, 335., 389.), Some(Intent::Key(Pad::DOWN)));
+        assert_eq!(at(&ui, 562., 389.), Some(Intent::Key(Pad::UP)));
         page.tag = "shop_buy";
         // The quote survives, but the old stepper is no longer interactive.
         page.menu = Some(Menu {
@@ -627,7 +641,9 @@ mod tests {
         });
         ui.update(&View::Shop(page), 7, None);
         assert_eq!(at(&ui, 230., 350.), None);
-        assert_eq!(at(&ui, 230., 400.), Some(Intent::Move(0)));
+        assert_eq!(at(&ui, 335., 389.), None);
+        assert_eq!(at(&ui, 562., 389.), None);
+        assert_eq!(at(&ui, 230., 415.), Some(Intent::Move(0)));
         assert_eq!(at(&ui, 230., 450.), Some(Intent::Move(1)));
     }
 

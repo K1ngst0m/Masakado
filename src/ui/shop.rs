@@ -1,18 +1,65 @@
 use super::*;
 
+// Derive every numeric cell from the stationary right edge. A selected row
+// extends to the left, without moving its numbers or the comparison above it.
+#[derive(Clone, Copy)]
+struct Columns {
+    width: i32,
+    stat: i32,
+    change: i32,
+    value: i32,
+}
+
+impl Columns {
+    fn for_shop(v: &crate::shop::Shop) -> Self {
+        let fitting = v.fitting || v.equipment;
+        let guns = v.items.iter().any(|i| i.gun_range.is_some());
+        // Swords in Equip already use the last value field for the change.
+        // Gun target/hits and shop prices need an independent column.
+        let compare = fitting
+            && v.equipped.as_ref().is_some_and(|e| e.power.is_some())
+            && (!v.equipment || guns);
+        Self {
+            width: if fitting { 648 } else { 498 },
+            stat: if fitting { 96 } else { 66 },
+            change: if compare { 90 } else { 0 },
+            value: if fitting { 146 } else { 120 },
+        }
+    }
+
+    fn stat_left(self, right: i32) -> i32 {
+        right - 69 - self.value - self.change - self.stat
+    }
+}
+
+fn change(value: u32, equipped: u32) -> String {
+    match i64::from(value) - i64::from(equipped) {
+        0 => "0".into(),
+        delta => format!("{delta:+}"),
+    }
+}
+
 impl Ui {
-    fn shop_quantity(&mut self, x: i32, y: i32, quote: crate::shop::Quote, editable: bool) {
-        self.rect([x, y, 520, 59], INK, 249);
+    fn shop_quantity(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        quote: crate::shop::Quote,
+        editable: bool,
+    ) {
+        self.rect([x, y, width, 59], INK, 249);
+        let offset = (width - 520) / 2;
         self.iv_text([x + 12, y + 15, 176, 30], PAPER, "Quantity", 0.);
         self.iv_number(
-            [x + 305, y + 11, 107, 36],
+            [x + offset + 305, y + 11, 107, 36],
             PAPER,
             &format!("{}/{}", quote.amount, quote.limit),
             0.5,
         );
         if editable {
             for (dx, icon, key) in [(202, "−", Pad::DOWN), (425, "+", Pad::UP)] {
-                let b = [x + dx, y + 4, 85, 51];
+                let b = [x + offset + dx, y + 4, 85, 51];
                 self.rect(b, 0xffa600, 255);
                 self.text(b, INK, 36., icon);
                 self.hits.push((b, Intent::Key(key)));
@@ -65,14 +112,17 @@ impl Ui {
         &mut self,
         b: Box2,
         item: &crate::shop::Item,
-        equipped: Option<&crate::shop::Item>,
+        cols: Columns,
         active: bool,
         page: &crate::shop::Shop,
         summary: bool,
     ) {
         let equipment = page.equipment;
+        let equipped = page.equipped.as_ref().filter(|_| !summary);
         let [x, y, w, h] = b;
         let r = x + w;
+        let stat_x = cols.stat_left(r);
+        let value_x = r - 69 - cols.value;
         let top = y + (h - 24) / 2;
         let foreground = if active { 0xffffff } else { 0x131313 };
         if active {
@@ -86,7 +136,7 @@ impl Ui {
                 self.rect([x, y + h - 2, w, 1], 0x363636, 90);
             }
             if item.power.is_some() {
-                self.rect([r - 255, y, 66, h], 0, 29);
+                self.rect([stat_x, y, cols.stat, h], 0, 29);
             }
             self.rect([r - 69, y, 69, h], 0, 29);
         }
@@ -122,7 +172,11 @@ impl Ui {
             1.,
         );
         let left = x + badge + 27;
-        let end = r - if item.power.is_some() { 259 } else { 190 };
+        let end = if item.power.is_some() {
+            stat_x - 4
+        } else {
+            value_x - 1
+        };
         self.iv_name([left, top + 1, end - left, 22], foreground, &item.name, 0.);
         let color = |v: u32, base: Option<u32>| match v.cmp(&base.unwrap_or(v)) {
             std::cmp::Ordering::Less => {
@@ -150,17 +204,43 @@ impl Ui {
             }
         };
         let current = equipped.and_then(stat);
+        let number_h = if page.fitting || equipment {
+            (h - 3).clamp(21, 29)
+        } else {
+            24
+        };
+        let number_top = y + (h - number_h) / 2;
         if let Some(n) = stat(item) {
             self.iv_number(
-                [r - 249, top, 54, 24],
+                [stat_x + 6, number_top, cols.stat - 12, number_h],
                 color(n, current),
                 &n.to_string(),
                 1.,
             );
+            if let Some(base) = current.filter(|_| cols.change != 0) {
+                // Compare the two weapon records. The top Gun readout is
+                // IV's live total and includes the equipped ammunition.
+                self.iv_number(
+                    [
+                        stat_x + cols.stat + 6,
+                        number_top,
+                        cols.change - 12,
+                        number_h,
+                    ],
+                    color(n, current),
+                    &change(n, base),
+                    1.,
+                );
+            }
         }
-        let amount = [r - 183, top, 106, 24];
+        let amount = [value_x + 6, top, cols.value - 14, 24];
         if let Some((scope, hits)) = item.gun_range.as_ref().filter(|_| equipment) {
-            self.iv_name([r - 187, top + 1, 72, 22], foreground, scope, 0.5);
+            self.iv_name(
+                [value_x + 2, top + 1, cols.value - 48, 22],
+                foreground,
+                scope,
+                0.5,
+            );
             self.iv_number([r - 113, top, 42, 24], foreground, hits, 0.5);
         } else if let Some([_, mp]) = item.armor.filter(|_| armor) {
             self.iv_number(
@@ -176,16 +256,16 @@ impl Ui {
             if equipment {
                 if let (Some(power), Some(base)) = (item.power, current) {
                     self.iv_number(
-                        amount,
+                        [value_x + 6, number_top, cols.value - 14, number_h],
                         color(power, current),
-                        &format!("{:+}", i64::from(power) - i64::from(base)),
+                        &change(power, base),
                         1.,
                     );
                 }
             } else {
                 let amount = if item.promotion && !page.sale {
                     // Keep the price right aligned even when NEW and SALE coexist.
-                    let bx = r - 187;
+                    let bx = value_x + 2;
                     let by = top + 3;
                     if self
                         .art
@@ -211,7 +291,7 @@ impl Ui {
                         self.rect([bx, by, 55, 18], 0xef1821, 255);
                         self.iv_name([bx, by, 55, 18], PAPER, "SALE", 0.5);
                     }
-                    [r - 130, top, 53, 24]
+                    [value_x + 59, top, cols.value - 67, 24]
                 } else {
                     amount
                 };
@@ -234,7 +314,11 @@ impl Ui {
     pub(super) fn shop(&mut self, v: &crate::shop::Shop) {
         let fitting = v.fitting || v.equipment;
         let x = if fitting { 20 } else { 730 };
-        let mut y = if fitting { 244 } else { 117 };
+        let mut y = if fitting {
+            crate::shop::FITTING_TOP
+        } else {
+            117
+        };
         if v.tag == "shop_home" {
             if let Some(m) = &v.menu {
                 let step = (216 / m.rows.len().max(1) as i32).min(48);
@@ -270,10 +354,12 @@ impl Ui {
         } else {
             "Price"
         };
-        let width = 498;
+        let cols = Columns::for_shop(v);
+        let width = cols.width;
+        let span = width + 22;
         let right = x + width;
         let summary = v.equipped.as_ref().filter(|_| !edit);
-        self.rect([x, y, 520, 28], 0, 255);
+        self.rect([x, y, span, 28], 0, 255);
         if let Some(q) = v.quote {
             if message {
                 self.iv_name([x + 6, y + 3, 118, 22], 0xffa400, "Quantity", 0.);
@@ -291,18 +377,18 @@ impl Ui {
             } else {
                 "After purchase"
             };
-            self.iv_name([x + 218, y + 3, 170, 22], 0xffa400, label, 1.);
+            self.iv_name([x + span - 302, y + 3, 170, 22], 0xffa400, label, 1.);
             self.iv_number(
-                [x + 394, y + 2, 118, 24],
+                [x + span - 126, y + 2, 118, 24],
                 PAPER,
                 &q.projected.to_string(),
                 1.,
             );
         } else {
-            self.iv_name([x + 3, y + 3, 490, 22], 0xffa400, v.title, 0.5);
+            self.iv_name([x + 3, y + 3, span - 30, 22], 0xffa400, v.title, 0.5);
             if v.count > v.items.len() {
                 self.iv_number(
-                    [x + 385, y + 2, 130, 24],
+                    [x + span - 135, y + 2, 130, 24],
                     0xffffff,
                     &format!("{}/{}", v.start + v.row + 1, v.count),
                     1.,
@@ -311,20 +397,29 @@ impl Ui {
         }
         y += 28;
         if let Some(item) = summary {
-            self.shop_line([x, y, width, 36], item, None, false, v, true);
+            self.shop_line([x, y, width, 36], item, cols, false, v, true);
             for dy in 0..36 {
                 self.rect([right, y + dy, 22, 1], 0, 255);
                 self.rect([right, y + dy, 21 - dy / 2, 1], 0xff9c00, 255);
             }
             y += 36;
         }
-        self.rect([x, y, 520, 27], 0, 255);
+        let stat_x = cols.stat_left(right);
+        let stat = match (stat, v.title) {
+            ("Power", "Gun" | "Bullet" | "Bullets") => "Base Power",
+            _ => stat,
+        };
+        self.rect([x, y, span, 27], 0, 255);
         for (l, w, label) in [
             (x + 6, 115, "Name"),
-            (right - 255, 66, stat),
-            (right - 189, 120, value),
+            (stat_x, cols.stat, stat),
+            (stat_x + cols.stat, cols.change, "Change"),
+            (right - 69 - cols.value, cols.value, value),
             (right - 69, 69, "Have"),
         ] {
+            if w == 0 {
+                continue;
+            }
             self.iv_name([l, y + 2, w, 22], 0xffaa00, label, 0.5);
         }
         y += 27;
@@ -337,7 +432,7 @@ impl Ui {
         };
         let base = y;
         let height = if edit { step } else { bottom - y };
-        self.silver_paper([x - 6, base - 1, 532, height + 3]);
+        self.silver_paper([x - 6, base - 1, span + 12, height + 3]);
         if !edit {
             self.scroll_track(
                 [right, base + 3, 22, height - 6],
@@ -353,7 +448,7 @@ impl Ui {
             let active = n == v.row && !sort && !message && !appraisal;
             let lift = if active { 10 } else { 0 };
             let b = [x - lift, y, width + lift, step];
-            self.shop_line(b, item, v.equipped.as_ref(), active, v, false);
+            self.shop_line(b, item, cols, active, v, false);
             if matches!(v.tag, "shop_list" | "equipment") {
                 self.hits.push((b, Intent::Move(n + v.start)));
             }
@@ -364,7 +459,7 @@ impl Ui {
         while y < base + height {
             let h = step.min(base + height - y);
             if !stat.is_empty() {
-                self.rect([right - 255, y, 66, h], 0, 29);
+                self.rect([stat_x, y, cols.stat, h], 0, 29);
             }
             self.rect([right - 69, y, 69, h], 0, 29);
             if h > 1 {
@@ -375,14 +470,20 @@ impl Ui {
         }
         y = base + height;
         if let Some(quote) = v.quote.filter(|_| !message) {
-            self.shop_quantity(x, y + 4, quote, v.tag == "shop_quantity");
+            self.shop_quantity(x, y + 4, span, quote, v.tag == "shop_quantity");
             y += 68;
         }
         if let Some(menu) = &v.menu {
             let top = if sort { base + 4 } else { y + 8 };
-            let step = if sort { 41 } else { 49 };
-            self.rect([x - 14, base, 536, y - base], INK, 104);
-            self.shop_menu(menu, x + 44, top, step);
+            let step = if sort {
+                41
+            } else if fitting {
+                42
+            } else {
+                49
+            };
+            self.rect([x - 14, base, span + 16, y - base], INK, 104);
+            self.shop_menu(menu, x + (width - 410) / 2, top, step);
             y = top + 36 + step * menu.rows.len() as i32;
         }
         if !message {
@@ -392,7 +493,7 @@ impl Ui {
                 y.min(430) + 2
             };
             if !sort {
-                self.shop_help(x - 6, help, 532, &v.help);
+                self.shop_help(x - 6, help, span + 12, &v.help);
             }
             let action_y = if fitting {
                 (help + 64).min(676)
@@ -404,12 +505,12 @@ impl Ui {
                 if let Some(action) = keys.iter_mut().find(|a| a.0 == Pad::A && a.1 == "OK") {
                     action.1 = if v.sale { "Sell" } else { "Buy" };
                 }
-                self.actions_at(&keys, x + 520, action_y);
+                self.actions_at(&keys, x + span, action_y);
             } else {
-                self.actions_at(&v.keys, x + 520, action_y);
+                self.actions_at(&v.keys, x + span, action_y);
             }
         } else {
-            self.actions_at(&v.keys, x + 520, 440);
+            self.actions_at(&v.keys, x + span, 440);
         }
     }
 }

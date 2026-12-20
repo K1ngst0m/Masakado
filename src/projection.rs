@@ -280,20 +280,49 @@ fn position_bars(aspect: f32, vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], c
     let (w, h) = (w as f32, h as f32);
     let top = (720. - h) * 0.5;
     let (line, weapon_y, end, vitals_w, stats_w, stats_x, stats_src) = if comparison {
-        (38., 217., 240., 294., 300., 300., 238.)
+        // The fitting list and the native preview end at x690. Leave the
+        // adjacent Current equipment overlay and the model in guest space.
+        (
+            38.,
+            229.,
+            crate::shop::FITTING_TOP as f32 - 4.,
+            336.,
+            348.,
+            342.,
+            238.,
+        )
     } else {
         (35., 192., 214., 266., 252., 268., 202.)
     };
     let start = top + h * line / 240.;
     let y = vertices[0][0][1];
+    // IV slides the five rows in from off screen at different speeds.
+    // Moving the rows beside the vitals also moves their left clip edge.
+    // Trim the sprite and its UV together, including the separate digits.
+    if (115. ..199.).contains(&y) && vertices[0][0][0] < -22. {
+        let x = vertices[0][0][0];
+        let right = vertices[3][0][0];
+        if right <= -22. {
+            for v in vertices {
+                v[0][0] = x;
+            }
+            return;
+        }
+        let u = vertices[0][2][0];
+        let clip_u = u + (vertices[3][2][0] - u) * (-22. - x) / (right - x);
+        for v in vertices.iter_mut().filter(|v| v[0][0] == x) {
+            v[0][0] = -22.;
+            v[2][0] = clip_u;
+        }
+    }
     // The gun and sword ratings sit under HP/MP. The backplates of
     // the five stat rows bleed 22 guest pixels beyond their origin.
     let (left, dy, sx, sy, origin) = if y >= 199. {
         (
             0.,
             weapon_y,
-            if comparison { 1.35 } else { 1.4 },
-            1.25,
+            if comparison { 1.56 } else { 1.4 },
+            if comparison { 1.70 } else { 1.25 },
             200.,
         )
     } else if y >= 115. {
@@ -433,12 +462,52 @@ mod profile_tests {
                 let [l, t, ..] = quad[0][0];
                 let [r, b, ..] = quad[3][0];
                 assert!(t >= 38. && b > t);
-                assert!((r - l) * w as f32 / 400. > 40.);
-                assert!(b * h as f32 / 240. + (720. - h as f32) * 0.5 < 244.);
+                assert!((r - l) * w as f32 / 400. > 50.);
+                assert!(
+                    b * h as f32 / 240. + (720. - h as f32) * 0.5 < crate::shop::FITTING_TOP as f32
+                );
             }
+            let mut weapons = [[[0.; 4]; 16]; 4];
+            weapons[0][0] = [0., 199., 40. / 256., 1.];
+            weapons[3][0] = [216., 218., 40. / 256., 1.];
+            outfit(aspect, &regs, &vs, &mut weapons);
+            let [r, b, ..] = weapons[3][0];
+            assert!(r * w as f32 / 400. - (w as f32 - 1280.) * 0.5 < 342.);
+            assert!(
+                b * h as f32 / 240. + (720. - h as f32) * 0.5 < crate::shop::FITTING_TOP as f32
+            );
         }
     }
 
+    #[test]
+    fn staggered_stat_rows_reveal_only_inside_the_comparison_column() {
+        for aspect in [TALL, WIDE, ULTRA] {
+            let (w, _) = crate::ui::extent(aspect);
+            for (x, right) in [(-342., -140.), (-87., 115.), (-22., 180.)] {
+                let mut quad = [[[0.; 4]; 16]; 4];
+                for (i, v) in quad.iter_mut().enumerate() {
+                    let left = i % 2 == 0;
+                    v[0] = [
+                        if left { x } else { right },
+                        115. + (i / 2 * 17) as f32,
+                        40. / 256.,
+                        1.,
+                    ];
+                    v[2][0] = if left { 8. / 256. } else { 210. / 256. };
+                }
+                position_bars(aspect, &mut quad, true);
+                if right <= -22. {
+                    assert_eq!(quad[0][0][0], quad[3][0][0]);
+                    continue;
+                }
+                let left = quad[0][0][0] * w as f32 / 400. - (w as f32 - 1280.) * 0.5;
+                assert!((left - 342.).abs() < 0.01);
+                assert_eq!(quad[0][2][0] * 256., 8. - 22. - x);
+                assert_eq!(quad[2][2][0], quad[0][2][0]);
+                assert_eq!(quad[3][2][0] * 256., 210.);
+            }
+        }
+    }
     #[test]
     fn stat_plate_clears_mp_and_contains_untextured_fill() {
         for aspect in [TALL, WIDE, ULTRA] {
