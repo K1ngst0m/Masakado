@@ -130,8 +130,7 @@ pub fn sheet_footer(
 
 fn footer_sprite(bounds: [f32; 4], z: f32, uv: [f32; 2]) -> bool {
     // The Skills tab adds five empty comparison cells behind the
-    // portrait. On the smith screen those cells hold actual stat deltas,
-    // so this predicate only runs with the profile sheet transform.
+    // portrait. The smith and registration comparisons keep these cells.
     if z == 40. / 256. && uv == [9., 21.] {
         if let [181., 118. | 134. | 150. | 166. | 182., 216., end] = bounds {
             return end == bounds[1] + 14.;
@@ -227,7 +226,7 @@ fn attribute_quad(x: f32, y: f32, right: f32, bottom: f32, z: f32, dim: u32) -> 
 // left wing starts at x124, under the name and the HP/MP and affinity
 // strips. No rectangle cut out of the finished frame can move those
 // strips independently.
-pub fn profile(
+pub fn profile<const BOOK: bool>(
     aspect: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
@@ -237,8 +236,12 @@ pub fn profile(
     if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
-    sheet_footer(1., regs, vs, vertices);
     let [x, y, z, _] = vertices[0][0];
+    // Registration draws the signed stat comparisons against a black
+    // plate on top of the portrait. Old entries omit it themselves.
+    if !BOOK || z != 40. / 256. {
+        sheet_footer(1., regs, vs, vertices);
+    }
     let [right, bottom, ..] = vertices[3][0];
     let dim = regs[REG_TEXTURE0_DIMENSIONS];
 
@@ -369,7 +372,7 @@ mod profile_tests {
         quad[0][0] = [l, t, z / 256., 1.];
         quad[0][2] = [uv[0] / 256., uv[1] / 256., 0., 1.];
         quad[3][0] = [r, b, z / 256., 1.];
-        profile(aspect, &regs, &vs, &mut quad);
+        profile::<false>(aspect, &regs, &vs, &mut quad);
         [quad[0][0][0], quad[0][0][1], quad[3][0][0], quad[3][0][1]]
     }
 
@@ -409,7 +412,7 @@ mod profile_tests {
                 a[2] = [(u + dx) / 256., (v + dy) / 256., 0., 1.];
             }
             let original = quad;
-            profile(WIDE, &regs, &vs, &mut quad);
+            profile::<false>(WIDE, &regs, &vs, &mut quad);
             for (mut before, after) in original.into_iter().zip(quad) {
                 before[0][0] = 400. + (before[0][0] - 400.) * BASE / WIDE;
                 if v == 206. && before[2][0] == 32. / 256. {
@@ -417,6 +420,30 @@ mod profile_tests {
                     before[2][0] = before[2][0].next_down();
                 }
                 assert_eq!(before, after);
+            }
+        }
+    }
+
+    #[test]
+    fn registration_keeps_the_native_backing_behind_stat_signs_and_digits() {
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        for aspect in [TALL, WIDE, ULTRA] {
+            for y in [118., 134., 150., 166., 182.] {
+                let mut plate = [[[0.; 4]; 16]; 4];
+                plate[0][0] = [181., y, 40. / 256., 1.];
+                plate[3][0] = [216., y + 14., 40. / 256., 1.];
+                plate[0][2] = [9. / 256., 21. / 256., 0., 1.];
+                let mut empty = plate;
+                profile::<false>(aspect, &regs, &vs, &mut empty);
+                assert_eq!(empty[0][0][0], empty[3][0][0]);
+                profile::<true>(aspect, &regs, &vs, &mut plate);
+                let digits = draw(aspect, [183., y + 1., 215., y + 13.], 35., [0., 0.], false);
+                assert!(plate[0][0][0] < digits[0] && digits[2] < plate[3][0][0]);
+                assert!(plate[0][0][1] < digits[1] && digits[3] < plate[3][0][1]);
             }
         }
     }

@@ -228,10 +228,11 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
                 game::View::Shop(v) if v.fitting || v.equipment => {
                     Some((o.aspect, projection::outfit))
                 }
+                game::View::Book(_) => Some((o.aspect, projection::profile::<true>)),
                 _ if ui::sheet(&view)
                     || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open") =>
                 {
-                    Some((o.aspect, projection::profile))
+                    Some((o.aspect, projection::profile::<false>))
                 }
                 _ => None,
             };
