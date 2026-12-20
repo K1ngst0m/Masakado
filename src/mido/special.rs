@@ -9,41 +9,78 @@ pub(crate) fn concealed(m: &Memory, species: u16) -> bool {
     if m.plain_read32(f + 0x420) != Some(1) || m.plain_read32(f + 0x408) != Some(27) {
         return false;
     }
-    ptr(m, 0x43e2ac)
-        .and_then(|s| flags(m, s, species))
-        .is_none_or(|bits| hidden(bits) && !revealed(m, f, species))
+    // Status can also be opened on a parent. Its source is local to
+    // this recipe, even when that parent has a recipe of its own.
+    match byte(m, f + 0x6ce0) {
+        Some(0) if half(m, f + 0x5210) == Some(species) => {
+            ptr(m, 0x43e2ac).is_none_or(|s| !revealed(m, f, s, species))
+        }
+        Some(i @ 1..=4) if half(m, f + 0x5210 + 2 * u32::from(i)) == Some(species) => {
+            !matches!(byte(m, f + 0x5229 + u32::from(i)), Some(1 | 3))
+        }
+        _ => true,
+    }
 }
 
-fn flags(m: &Memory, s: u32, id: u16) -> Option<u8> {
-    byte(m, s + 0xc20e + 52 * u32::from(id))
-}
-
-fn hidden(bits: u8) -> bool {
-    // Seen species can still be masked. NEW uses the separate book flags.
-    bits & 1 == 0
-}
-
-// The controller records complete special recipes by UniteTable index,
-// not by species, displayed row or NEW bit. Do not use that list to
-// reveal an unavailable ingredient of a different recipe.
-fn revealed(m: &Memory, f: u32, result: u16) -> bool {
-    let Some(n @ 1..=68) = byte(m, f + 0x942c) else {
-        return false;
-    };
-    let Some((table, count)) = table(m, 5, 4, 28) else {
-        return false;
-    };
-    (0..u32::from(n)).any(|i| {
-        let Some(index) = byte(m, f + 0x93dc + i).map(u32::from) else {
-            return false;
-        };
-        index < count && half(m, table + 28 * index + 26) == Some(result)
+// F+933c is in unlock order. The guest joins the displayed species
+// to the result at the end of the UniteTable record (0x215cc4).
+fn recipe(m: &Memory, f: u32, result: u16) -> Option<u32> {
+    let (table, count) = table(m, 5, 4, 28)?;
+    let recipes = u32::from(half(m, f + 0x9338)?);
+    if recipes > count.min(68) {
+        return None;
+    }
+    (0..recipes).find_map(|i| {
+        let index = u32::from(half(m, f + 0x933c + 2 * i)?);
+        if index >= count {
+            return None;
+        }
+        let at = table + index * 28;
+        (half(m, at + 26)? == result).then_some(at)
     })
+}
+
+fn eligible_slot(m: &Memory, s: u32, id: u16) -> Option<u32> {
+    for i in 0..24 {
+        let slot = u32::from(byte(m, s + 0x917c + i)?);
+        if slot >= 24 {
+            break;
+        }
+        let at = s + 0x604 * slot;
+        if half(m, at + 0x162)? == id && half(m, at + 0x160)? & 0x404 == 0 {
+            return Some(at);
+        }
+    }
+    None
+}
+
+// The list, cards and detail sheet all call 0x29ba58. Every parent
+// must be eligible in stock or registered in the book. F+93dc is the
+// transient unlock notification and is empty after a cold load.
+fn revealed(m: &Memory, f: u32, s: u32, result: u16) -> bool {
+    let Some(at) = recipe(m, f, result) else {
+        return false;
+    };
+    complete(
+        |i| half(m, at + 2 + 2 * i),
+        |id| !super::unregistered(m, s, id).unwrap_or(true) || eligible_slot(m, s, id).is_some(),
+    )
+}
+
+fn complete(parent: impl Fn(u32) -> Option<u16>, available: impl Fn(u16) -> bool) -> bool {
+    for i in 0..=4 {
+        match parent(i) {
+            Some(0) => return i >= 2,
+            Some(id) if i < 4 && available(id) => (),
+            _ => return false,
+        }
+    }
+    false
 }
 
 pub(super) fn entry(m: &Memory, f: u32, s: u32, id: u16) -> Option<Demon> {
     let mut d = Demon::read(m, id)?;
-    if hidden(flags(m, s, id)?) && !revealed(m, f, id) {
+    if !revealed(m, f, s, id) {
         d.name = "???".into();
     }
     Some(d)
@@ -72,23 +109,9 @@ pub(super) fn read(m: &Memory, f: u32, phase: u32) -> Option<Fusion> {
 }
 
 pub(super) fn components(m: &Memory, f: u32, s: u32, result: u16) -> Option<Vec<Demon>> {
-    let (table, count) = table(m, 5, 4, 28)?;
-    let recipes = u32::from(half(m, f + 0x9338)?);
+    let base = recipe(m, f, result)?;
     let n = u32::from(half(m, f + 0x933a)?);
-    if !(2..=4).contains(&n) || recipes > count.min(68) {
-        return None;
-    }
-    // F+933c is in unlock order, not current sort order. Join on the
-    // result ID at the end of each UniteTable record.
-    let base = (0..recipes).find_map(|i| {
-        let index = u32::from(half(m, f + 0x933c + 2 * i)?);
-        if index >= count {
-            return None;
-        }
-        let at = table + index * 28;
-        (half(m, at + 26)? == result).then_some(at)
-    })?;
-    if half(m, base + 2 + 2 * n)? != 0 {
+    if !(2..=4).contains(&n) || half(m, base + 2 + 2 * n)? != 0 {
         return None;
     }
     (0..n)
@@ -102,8 +125,7 @@ pub(super) fn components(m: &Memory, f: u32, s: u32, result: u16) -> Option<Vec<
             }
             match byte(m, f + 0x522a + i)? {
                 1 => {
-                    let slot = (0..24).find(|&j| half(m, s + 0x604 * j + 0x162) == Some(id))?;
-                    d.level = byte(m, s + 0x604 * slot + 0x164)?;
+                    d.level = byte(m, eligible_slot(m, s, id)? + 0x164)?;
                     d.stock = true;
                 }
                 3 => d.level = byte(m, s + 0xc1f8 + 52 * u32::from(id))?,
@@ -118,10 +140,18 @@ pub(super) fn components(m: &Memory, f: u32, s: u32, result: u16) -> Option<Vec<
 mod tests {
     use super::*;
     #[test]
-    fn special_separates_the_name_from_new() {
-        assert!(hidden(0));
-        assert!(hidden(2));
-        assert!(!hidden(3));
+    fn all_sources_are_required_even_after_an_unlock_notice() {
+        let ids = [15, 27, 39, 0];
+        let parent = |i: u32| ids.get(i as usize).copied();
+        let book = [15, 27];
+        assert!(!complete(parent, |id| book.contains(&id)));
+        assert!(complete(parent, |id| book.contains(&id) || id == 39));
+        assert!(!complete(
+            |i| [15, 27, 39, 50, 0].get(i as usize).copied(),
+            |id| id != 50
+        ));
+        assert!(!complete(|_| None, |_| true));
+        assert!(!complete(|_| Some(0), |_| true));
     }
     #[test]
     fn special_cursor_validates_the_live_grid() {
