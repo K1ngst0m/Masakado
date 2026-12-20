@@ -521,6 +521,13 @@ impl View {
                     return;
                 }
                 Self::Status(sheet) if matches!(&next, Self::Status(_)) => {
+                    // Keep the last usable cursor but pass through the summon
+                    // phase so the first caption clears the returning party.
+                    if matches!(&next, Self::Status(v) if v.summoning()) {
+                        if let crate::status::Content::Roster { grid, .. } = &mut sheet.content {
+                            grid.phase = 14;
+                        }
+                    }
                     sheet.tag = "status_transition";
                     sheet.keys.clear();
                     return;

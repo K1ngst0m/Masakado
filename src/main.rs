@@ -215,6 +215,11 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
         if !o.console {
             s.gpu.immediate_transform = match &view {
                 game::View::Battle(_) => Some((ui.action_label_y(), ui::observe_battle)),
+                // The first battle caption arrives while the outgoing placement
+                // grid is still on screen. Move it before the party returns.
+                game::View::Status(v) if v.summoning() => {
+                    Some((ui.action_label_y(), ui::observe_battle))
+                }
                 game::View::RosterExit { .. } => Some((o.aspect, projection::sheet_footer)),
                 game::View::Field(..) => Some((o.aspect, ui::observe_field)),
                 game::View::Hidden | game::View::Actions(_) | game::View::Choice { .. } => {

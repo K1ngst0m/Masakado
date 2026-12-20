@@ -116,6 +116,14 @@ pub(crate) fn normal_attack_help(m: &Memory) -> [String; 2] {
 }
 
 impl Status {
+    pub(crate) fn summoning(&self) -> bool {
+        self.tag == "status_transition"
+            && matches!(
+                &self.content,
+                Content::Roster { grid, .. } if grid.phase == 14 && grid.materials.count_ones() == 2
+            )
+    }
+
     // The old Sort and Profile keys can persist until after the question.
     // Keep the selected demon and the prompt together while input ownership
     // moves from Next to the actual guest answers, then back to the roster.
