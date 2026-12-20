@@ -266,7 +266,7 @@ impl Ui {
         self.rect([1022, 54, 208, 36], 0xffa000, 255);
         self.iv_text([1022, 58, 208, 27], 0, "Mapper", 0.5);
         self.silver_paper([1022, 94, 208, 572]);
-        let city = c.atlas == 101;
+        let city = c.city();
         if city {
             self.city_locator(c);
         }

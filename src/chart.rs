@@ -128,8 +128,10 @@ fn viewed_area(
     });
     floor_names(rooms, cells, rows, |sub| area_section(m, atlas as u16, sub))
 }
-// Tokyo's overworld has no dungeon rooms. Each discovery bit reveals
-// one 64px square on big_map001, including the partial right and bottom tiles.
+// USA 0x231b74. Each Tokyo has its own eight-byte discovery record.
+// All three mapnavi sheets use the same 316x399 crop and 5x7 grid.
+const CITY_ATLASES: std::ops::RangeInclusive<u32> = 101..=103;
+
 fn city_tiles(visible: u64, [ox, oy]: [i32; 2]) -> Vec<Tile> {
     (0..35)
         .filter(|i| visible & (1u64 << i) != 0)
@@ -200,17 +202,28 @@ fn overview_pixels(tex: &Pixmap, out: &mut Pixmap, tiles: &[Tile], [x, y]: [i32;
 
 // USA 0x399f5c. Keep subpixel precision until after the pan.
 // A projected marker may disappear while the explored road remains.
-fn tokyo_origin(x: f32, z: f32, pan: [f32; 2]) -> Option<[i32; 2]> {
-    let left = pan[0] - ((x + 25500.) * 317. / 29500. - 160.);
-    let top = pan[1] - ((z + 18500.) * 400. / 38000. - 120.);
+fn tokyo_origin(atlas: u32, x: f32, z: f32, pan: [f32; 2]) -> Option<[i32; 2]> {
+    // The game multiplies by pre-rounded f32 scale factors before truncation.
+    let (west, north, width, height) = match atlas {
+        101 => (-25500., -18500., 29500., 38000.),
+        102 => (-17000., -18000., 31000., 37000.),
+        103 => (-17000., -19000., 30000., 37000.),
+        _ => return None,
+    };
+    let left = pan[0] - ((x - west) * (317. / width) - 160.);
+    let top = pan[1] - ((z - north) * (400. / height) - 120.);
     (left.abs() < 65536. && top.abs() < 65536.).then_some([left as i32, top as i32])
 }
 
 impl Chart {
-    fn tokyo(m: &Memory, p: u32) -> Option<Self> {
+    pub fn city(&self) -> bool {
+        CITY_ATLASES.contains(&self.atlas)
+    }
+
+    fn tokyo(m: &Memory, p: u32, atlas: u32) -> Option<Self> {
         let s = ptr(m, 0x43e2ac)?;
-        let visible =
-            u64::from(m.plain_read32(s + 0xb63c)?) | (u64::from(byte(m, s + 0xb640)?) << 32);
+        let mask = s + 0xb63c + 8 * (atlas - 101);
+        let visible = u64::from(m.plain_read32(mask)?) | (u64::from(byte(m, mask + 4)?) << 32);
         let title = string(m, p + 0x122a8, 96)?;
         let count = m.plain_read32(p + 0x5ac8)?;
         if count > 256 || title.is_empty() {
@@ -222,7 +235,7 @@ impl Chart {
             .filter(|v| (0x42b000..=0x4dafe0).contains(v) && v & 3 == 0)?;
         let float = |a| m.plain_read32(a).map(f32::from_bits);
         let pan = [float(p + 0x38)?, float(p + 0x3c)?];
-        let offset = tokyo_origin(float(l + 0x1c)?, float(l + 0x24)?, pan)?;
+        let offset = tokyo_origin(atlas, float(l + 0x1c)?, float(l + 0x24)?, pan)?;
         for i in 0..count {
             let t = p + 0xec8 + 76 * i;
             if half(m, t + 52)? == 0 || m.plain_read32(t)? != 19 {
@@ -241,8 +254,8 @@ impl Chart {
             screen(m, p + 0xbc4)? + number(m, p + 0x3c)?,
         ];
         Some(Self {
-            atlas: 101,
-            category: 101,
+            atlas,
+            category: atlas as u8,
             title,
             viewed: None,
             floor: 0,
@@ -261,8 +274,8 @@ impl Chart {
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, 0x44cdf0)?;
         let atlas = m.plain_read32(p + 40)?;
-        if atlas == 101 {
-            return Self::tokyo(m, p);
+        if CITY_ATLASES.contains(&atlas) {
+            return Self::tokyo(m, p, atlas);
         }
         let category = byte(m, p + 0x12200)?;
         let floor = byte(m, p + 0xa0)? as i8;
@@ -374,15 +387,17 @@ impl Terrain {
         let Some(id) = ptr(m, 0x44cdf0).and_then(|p| m.plain_read32(p + 40)) else {
             return;
         };
-        if id == self.id || !matches!(id, 1..=99 | 101) {
+        if id == self.id {
             return;
         }
-        self.id = id;
-        let path = if id == 101 {
-            "tex/stex/mapnavi/big_map001.stex".to_owned()
-        } else {
+        let path = if CITY_ATLASES.contains(&id) {
+            format!("tex/stex/mapnavi/big_map{:03}.stex", id - 100)
+        } else if (1..=99).contains(&id) {
             format!("tex/stex/automap/am{id:03}.cmp")
+        } else {
+            return;
         };
+        self.id = id;
         self.texture = crate::iv_art::read(t, &path).and_then(|data| crate::iv_art::stex(&data));
     }
     pub fn ready(&self, c: &Chart) -> bool {
@@ -391,7 +406,7 @@ impl Terrain {
     // The overview stays fixed while the guest pans. Use the exact revealed
     // tiles of the large pane, including partial tiles along the two edges.
     pub fn city_overview(&self, c: &Chart, out: &mut Pixmap, xy: [i32; 2]) -> Option<Overview> {
-        if c.atlas != 101 || !self.ready(c) {
+        if !c.city() || !self.ready(c) {
             return None;
         }
         let tex = self.texture.as_ref()?;
@@ -546,17 +561,37 @@ mod tests {
     use super::*;
     #[test]
     fn tokyo_discovery_moves_with_the_player_and_pan() {
-        assert_eq!(tokyo_origin(-565., -4709., [0., 0.]), Some([-107, -25]));
         assert_eq!(
-            tokyo_origin(-2378.6243, -4589.2515, [73., 43.]),
+            tokyo_origin(101, -565., -4709., [0., 0.]),
+            Some([-107, -25])
+        );
+        assert_eq!(
+            tokyo_origin(101, -2378.6243, -4589.2515, [73., 43.]),
             Some([-15, 16])
         );
-        assert_eq!(tokyo_origin(f32::NAN, 0., [0., 0.]), None);
+        assert_eq!(tokyo_origin(101, f32::NAN, 0., [0., 0.]), None);
         let tiles = city_tiles(0x6000, [-88, -26]);
         assert_eq!(tiles.len(), 2);
         assert_eq!(tiles[0].display, [104, 102]);
         assert_eq!(tiles[1].uv, [256, 128, 60, 64]);
         assert_eq!(city_tiles(1 << 34, [0, 0])[0].uv, [256, 384, 60, 15]);
+    }
+    #[test]
+    fn tokyo_sheets_project_their_own_world_bounds() {
+        for (atlas, west, north, east, south) in [
+            (101, -25500., -18500., 4000., 19500.),
+            (102, -17000., -18000., 14000., 19000.),
+            (103, -17000., -19000., 13000., 18000.),
+        ] {
+            assert_eq!(tokyo_origin(atlas, west, north, [0.; 2]), Some([160, 120]));
+            assert_eq!(
+                tokyo_origin(atlas, east, south, [73., 43.]),
+                Some([-84, -237])
+            );
+        }
+        assert_eq!(tokyo_origin(102, 0., 0., [0.; 2]), Some([-13, -74]));
+        assert_eq!(tokyo_origin(103, 0., 0., [0.; 2]), Some([-19, -85]));
+        assert_eq!(tokyo_origin(104, 0., 0., [0.; 2]), None);
     }
     #[test]
     fn city_overview_shows_only_discovered_tiles_and_preserves_position_when_panned() {
