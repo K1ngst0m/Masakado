@@ -2,7 +2,7 @@
 
 Native PC port of *Shin Megami Tensei IV* (真・女神転生IV) for Linux, Steam Deck and Windows.
 
-[Download the preview](https://github.com/K1ngst0m/Masakado/releases/tag/v0.1.0-preview.2) · [Controls and save backups](docs/controls.md) · [Report a problem](https://github.com/K1ngst0m/Masakado/issues)
+[Download the preview](https://github.com/K1ngst0m/Masakado/releases) · [Controls and save backups](docs/controls.md) · [Report a problem](https://github.com/K1ngst0m/Masakado/issues)
 
 Masakado brings exploration, battles, negotiation and demon fusion onto one widescreen display. It shares the Rust and Vulkan engine used by [Dagda](https://github.com/K1ngst0m/Dagda), with a separate interface and game profile for *Shin Megami Tensei IV*.
 
@@ -32,7 +32,7 @@ Single-screen captures from the recorded playthrough during development.
 2. Run `masakado` or `masakado.exe`. Pick your decrypted USA game file. Masakado remembers its location after verification. Keep that file in place.
 3. Start a new game. Press **L3** or **F6** to open settings, remap controls or quit. Save in the game before quitting.
 
-On **Steam Deck**, extract the Linux x64 archive in Desktop Mode. Run `masakado` once to pick your game, then add that same executable to Steam as a non-Steam game. Start with **2× at 16:10**. Leave Proton disabled for the Linux version. To set the shortcut icon, open its Properties in the desktop Steam client and select `masakado.png` from the extracted folder.
+On **Steam Deck**, extract the Linux x64 archive in Desktop Mode. Run `masakado` once to pick your game, then add that same executable to Steam as a non-Steam game. Start with **2× at 16:10**. Leave Proton disabled for the Linux version. To set the shortcut icon, download [masakado.png](https://raw.githubusercontent.com/K1ngst0m/Masakado/main/scripts/masakado.png) and select it in the shortcut’s Properties in Steam.
 
 For the **AppImage**, allow execution in the file properties or run `chmod +x Masakado-x86_64.AppImage`. If your distribution cannot mount AppImages, use the Linux archive.
 
