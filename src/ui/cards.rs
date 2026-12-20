@@ -6,9 +6,10 @@ use crate::{battle::Battle, pages::Hero};
 const W: i32 = 110;
 const H: i32 = 183;
 const STEP: i32 = W + 3;
+const LEFT: i32 = 24;
 
 // Anchor the frame, vitals, hit regions and slide to one formation.
-// The partner row only takes space when the guest has a partner.
+// The partner gauge sits above the row without displacing the cards.
 #[derive(Clone, Copy)]
 pub(super) struct Formation {
     pub(super) partner_y: Option<i32>,
@@ -17,10 +18,11 @@ pub(super) struct Formation {
 
 impl Formation {
     pub(super) fn new(bottom: i32, partner: bool) -> Self {
-        let partner_y = partner.then_some(bottom - 30);
+        // The short partner gauge fits above the first two portraits. Keep
+        // the full row low, with room for the active card's lift and glow.
         Self {
-            partner_y,
-            base: partner_y.map_or(bottom, |y| y - 9),
+            partner_y: partner.then_some(bottom - H - 48),
+            base: bottom,
         }
     }
 
@@ -40,7 +42,7 @@ impl Formation {
     }
 
     pub(super) fn bounds(self, slot: usize, lift: i32) -> Box2 {
-        [38 + STEP * slot as i32, self.base - H - lift, W, H]
+        [LEFT + STEP * slot as i32, self.base - H - lift, W, H]
     }
 }
 
@@ -484,17 +486,32 @@ mod tests {
     }
 
     #[test]
+    fn a_low_left_aim_line_clears_even_the_raised_last_slot() {
+        // Project a low target and the bend in its leader on the top screen.
+        for aspect in [1.6, 5. / 3., 16. / 9., 21. / 9.] {
+            let (width, height) = extent(aspect);
+            let [x, y, w, _] = Formation::new(708, true).bounds(3, 8);
+            let right = (width as i32 - 1280) / 2 + x + w + 9;
+            let top = height as i32 - 720 + y - 9;
+            // The top projection preserves the vertical scale of both axes.
+            let marker = width as i32 / 2 - (200 - 126) * height as i32 / 240;
+            let line_y = height as i32 * 147 / 240 + (right - marker).max(0) * 56 / 54;
+            assert!(top > line_y);
+        }
+    }
+
+    #[test]
     fn handoff_and_selection_keep_distinct_slots() {
         for partner in [false, true] {
             let formation = Formation::new(708, partner);
             for i in 0..4 {
                 let [x, y, w, h] = formation.bounds(i, 0);
                 assert!(x + w < formation.bounds(i + 1, 8)[0]);
-                assert_eq!(y + h, if partner { 669 } else { 708 });
+                assert_eq!(y + h, 708);
                 assert_eq!(formation.bounds(i, 8)[1], y - 8);
                 assert!(y >= 486);
             }
-            assert_eq!(formation.partner_y, partner.then_some(678));
+            assert_eq!(formation.partner_y, partner.then_some(477));
         }
     }
 }
