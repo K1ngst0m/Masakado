@@ -116,6 +116,46 @@ impl Ui {
         }
         out
     }
+    pub(super) fn transfer(&mut self, saving: bool, step: u8) {
+        self.rect([616, 304, 260, 60], 0, 255);
+        if !self.art.sprite(
+            &mut self.canvas,
+            "saveload",
+            0,
+            if saving { 93 } else { 94 },
+            [648, 318, 128, 32],
+            1.,
+        ) {
+            self.iv_text(
+                [648, 318, 128, 32],
+                0xffa700,
+                if saving { "Saving" } else { "Loading" },
+                0.5,
+            );
+        }
+        // Eight positions around the open centre, advanced by the file task.
+        for (i, (x, y)) in [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (2, 1),
+            (2, 2),
+            (1, 2),
+            (0, 2),
+            (0, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let age = (step as usize + 8 - i) % 8;
+            self.rect(
+                [786 + x * 12, 317 + y * 12, 9, 9],
+                0xffa700,
+                255 - age as u8 * 30,
+            );
+        }
+    }
+
     pub(super) fn file_prompt(&mut self, v: &crate::pages::FilePrompt) {
         // The blank column between the stat bars and Flynn stays clear
         // above the message at the bottom. The two slot hits retire here.
@@ -144,9 +184,13 @@ impl Ui {
                 &format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
                 1.,
             );
-            self.rect([x - 4, top + 40, w + 8, 38], 0x683b00, 255);
-            self.iv_name([x + 3, top + 48, w - 6, 22], 0xffb522, &record.place, 0.5);
-            y += 38;
+            // A fresh clear record has no map. Put the badge directly
+            // beneath the slot, including when the next action is overwrite.
+            if !record.place.is_empty() {
+                self.rect([x - 4, top + 40, w + 8, 38], 0x683b00, 255);
+                self.iv_name([x + 3, top + 48, w - 6, 22], 0xffb522, &record.place, 0.5);
+                y += 38;
+            }
             if record.progress != Default::default() {
                 self.rect([x - 4, y - 6, w + 8, 38], 0, 255);
                 self.file_progress(record.progress, x, y - 3);
@@ -327,6 +371,31 @@ impl Ui {
 mod tests {
     use super::*;
     #[test]
+    fn transfer_retires_visible_picker_hints_and_all_clicks() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut view = View::Files {
+            slots: vec![None, None],
+            row: 1,
+            saving: false,
+            empty: String::new(),
+        };
+        for frame in 1..=3 {
+            ui.inspect(frame, &view, true, Pad::empty());
+            ui.update(&view, frame, None);
+            if frame == 1 {
+                assert_eq!(ui.hit((0.8, 0.9), true), Some(Intent::Files(1)));
+                assert!(!ui.hint_hits.is_empty());
+            } else {
+                assert!(ui.hits.is_empty() && ui.hint_hits.is_empty());
+            }
+            view = View::FileTransfer {
+                saving: frame == 2,
+                step: frame as u8,
+            };
+        }
+    }
+
+    #[test]
     fn save_message_retires_slot_hits_and_waits_for_actual_answers() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut prompt = crate::pages::FilePrompt {
@@ -368,5 +437,15 @@ mod tests {
             assert_eq!(hit(436.), Some(Intent::Choice(1)));
             assert_eq!(ui.hit((0.8, 0.9), false), None);
         }
+        prompt.record.as_mut().unwrap().place.clear();
+        ui.update(&View::FilePrompt(prompt), 6, None);
+        assert_eq!(
+            ui.hit((730. / 1280., 333. / 720.), false),
+            Some(Intent::Choice(0))
+        );
+        assert_eq!(
+            ui.hit((730. / 1280., 398. / 720.), false),
+            Some(Intent::Choice(1))
+        );
     }
 }

@@ -630,6 +630,7 @@ impl Ui {
         self.hint_hits.clear();
         match view {
             View::FilePrompt(v) => self.file_prompt(v),
+            View::FileTransfer { saving, step } => self.transfer(*saving, *step),
             View::Files {
                 slots,
                 row,

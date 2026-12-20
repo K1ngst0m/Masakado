@@ -579,7 +579,7 @@ impl Atlas {
                                 54 => pic = tint(pic, [39, 194, 212]),
                                 55 => pic = tint(pic, [244, 152, 0]),
                                 110 => pic = tint(pic, [114, 224, 39]),
-                                33 => pic = tint(pic, [255, 167, 0]),
+                                33 | 93 | 94 => pic = tint(pic, [255, 167, 0]),
                                 40 => pic = tint(pic, [174, 173, 174]),
                                 _ => (),
                             }

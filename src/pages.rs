@@ -111,11 +111,39 @@ pub struct FilePrompt {
     pub keys: Vec<crate::game::Action>,
 }
 
+fn file_message_keys(strip: Option<View>) -> Vec<crate::game::Action> {
+    use crate::game::Action;
+    use zakuro_core::services::hid::PadState as Pad;
+    let Some(View::Actions(mut keys)) = strip else {
+        return Vec::new();
+    };
+    // Before the overwrite cursor goes live the old slot strip survives,
+    // but only A advances the notice. Cancel belongs to the answers alone.
+    if keys == [Action(Pad::B, "Back"), Action(Pad::A, "OK")] {
+        keys.remove(0);
+    } else if keys.contains(&Action(Pad::B, "Cancel")) {
+        keys.clear();
+    }
+    keys
+}
+
+#[test]
+fn storage_notice_does_not_inherit_picker_or_confirmation_shortcuts() {
+    use crate::game::Action;
+    use zakuro_core::services::hid::PadState as Pad;
+    let ok = Action(Pad::A, "OK");
+    let keys = |v| file_message_keys(Some(View::Actions(v)));
+    assert_eq!(keys(vec![Action(Pad::B, "Back"), ok.clone()]), [ok.clone()]);
+    assert!(keys(vec![Action(Pad::B, "Cancel"), ok]).is_empty());
+    let done = vec![Action(Pad::L, "Auto"), Action(Pad::A, "Next")];
+    assert_eq!(keys(done.clone()), done);
+}
+
 pub fn files(m: &Memory) -> Option<View> {
     let f = ptr(m, 0x44de2c)?;
     let table = ptr(m, 0x493c00)?;
     let phase = m.plain_read32(f + 8)?;
-    if !matches!(phase, 2 | 8) || m.plain_read32(table)? != u32::from_le_bytes(*b"TBCR") {
+    if !matches!(phase, 2 | 5 | 8) || m.plain_read32(table)? != u32::from_le_bytes(*b"TBCR") {
         return None;
     }
     let saving = match m.plain_read32(f + 0x34)? {
@@ -123,6 +151,17 @@ pub fn files(m: &Memory) -> Option<View> {
         1 => false,
         _ => return None,
     };
+    // The save and load tasks share the spinner. +55 remains set through
+    // the completion dialogue. +72 is raised when the transfer ends.
+    if matches!(phase, 5 | 8) && byte(m, f + 0x55)? == 1 && byte(m, f + 0x72)? == 0 {
+        return Some(View::FileTransfer {
+            saving,
+            step: byte(m, f + 0x58)? & 7,
+        });
+    }
+    if phase == 5 {
+        return None;
+    }
     let row = m.plain_read32(f + 0x18)? as usize;
     if row >= 2 {
         return None;
@@ -167,13 +206,7 @@ pub fn files(m: &Memory) -> Option<View> {
             Some(View::Choice {
                 rows, row, keys, ..
             }) => (Some((rows, row)), keys),
-            _ => (
-                None,
-                match crate::game::actions(m) {
-                    Some(View::Actions(keys)) => keys,
-                    _ => Vec::new(),
-                },
-            ),
+            _ => (None, file_message_keys(crate::game::actions(m))),
         };
         return Some(View::FilePrompt(FilePrompt {
             slot: row,

@@ -15,6 +15,10 @@ pub enum View {
     #[default]
     Hidden,
     FilePrompt(pages::FilePrompt),
+    FileTransfer {
+        saving: bool,
+        step: u8,
+    },
     Files {
         slots: Vec<Option<Slot>>,
         row: usize,
@@ -287,7 +291,12 @@ impl View {
                     }
                 }
             }
-        } else if file_menu.is_some() && !matches!(next, Self::Files { .. } | Self::FilePrompt(_)) {
+        } else if file_menu.is_some()
+            && !matches!(
+                next,
+                Self::Files { .. } | Self::FilePrompt(_) | Self::FileTransfer { .. }
+            )
+        {
             if let Some(menu) = file_menu.take() {
                 if matches!(next, Self::Actions(_) | Self::Hidden) && file_transition(m) {
                     *self = Self::Camp(menu);
@@ -591,6 +600,9 @@ impl View {
     }
     pub fn tag(&self) -> (&'static str, usize) {
         match self {
+            Self::FileTransfer { saving, step } => {
+                (if *saving { "saving" } else { "loading" }, *step as usize)
+            }
             Self::FilePrompt(v) => match &v.answers {
                 Some((_, row)) => ("file_confirm", *row),
                 None => ("file_message", v.slot),
