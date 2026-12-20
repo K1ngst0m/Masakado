@@ -682,15 +682,21 @@ impl Ui {
                 keys,
                 help,
             } => {
-                if help.iter().any(|s| !s.is_empty()) {
-                    self.travel_help([32, 90, 490, 82], help);
+                if let crate::game::ChoiceHelp::Facility(lines) = help {
+                    if lines.iter().any(|s| !s.is_empty()) {
+                        self.travel_help([32, 90, 490, 82], lines);
+                    }
                 }
                 if keys.iter().any(|a| a.1 == "Quest") {
                     self.actions_at(keys, 522, 182);
                 } else {
                     self.actions(keys);
                 }
-                if let Some(floor) = elevator {
+                if let crate::game::ChoiceHelp::Restart(lines) = help {
+                    let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
+                    self.answer_rows(&labels, *row, [320, 130, 640, 56], false);
+                    self.travel_help([316, 304, 648, 86], lines);
+                } else if let Some(floor) = elevator {
                     self.elevator(floor, rows, *row);
                 } else {
                     self.choice(rows, *row, held.as_ref(), *battle);

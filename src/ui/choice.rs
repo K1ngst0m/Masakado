@@ -399,6 +399,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restart_explanation_is_not_a_fourth_answer() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let hit = |ui: &Ui, x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+        for row in [0, 1, 2, 0] {
+            let page = View::Choice {
+                battle: false,
+                elevator: None,
+                held: None,
+                keys: vec![],
+                rows: vec!["A".into(), "B".into(), "C".into()],
+                help: crate::game::ChoiceHelp::Restart(["Line one".into(), "Line two".into()]),
+                row,
+            };
+            ui.update(&page, 1, None);
+            for i in 0..3 {
+                assert_eq!(
+                    hit(&ui, 520., 158. + 56. * i as f32),
+                    Some(Intent::Choice(i))
+                );
+            }
+            assert_eq!(hit(&ui, 520., 332.), None);
+            assert_eq!(hit(&ui, 1150., 150.), None);
+        }
+        ui.update(&View::Hidden, 2, None);
+        assert_eq!(hit(&ui, 520., 158.), None);
+    }
+
+    #[test]
     fn elevator_moves_the_click_regions_with_the_list_and_clears_them_on_exit() {
         for aspect in [1.6, 16. / 9.] {
             let mut ui = Ui::new(None, aspect).unwrap();

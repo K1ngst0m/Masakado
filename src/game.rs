@@ -3,6 +3,14 @@ use crate::battle::Battle;
 use crate::pages::{self, Level, Slot};
 use zakuro_core::memory::Memory;
 #[derive(Clone, Debug, PartialEq, Default)]
+pub enum ChoiceHelp {
+    #[default]
+    None,
+    Facility([String; 2]),
+    Restart([String; 2]),
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum View {
     #[default]
     Hidden,
@@ -42,7 +50,7 @@ pub enum View {
         battle: bool,
         elevator: Option<String>,
         held: Option<Balance>,
-        help: [String; 2],
+        help: ChoiceHelp,
         keys: Vec<Action>,
         rows: Vec<String>,
         row: usize,
@@ -901,6 +909,25 @@ impl Balance {
     }
 }
 
+// clearSaveProc uses the ordinary answer cursor. The inheritance
+// description follows its row in clearSave.tbb, independently of R.
+fn restart_help(m: &Memory, row: u32) -> Option<ChoiceHelp> {
+    let controller = ptr(m, 0x43de80)?;
+    if m.plain_read32(controller + 0xc)? != 8 {
+        return None;
+    }
+    let (table, n) = pages::table(m, 60, 0, 82)?;
+    if row >= n {
+        return None;
+    }
+    let text = string(m, table + row * 82, 82)?;
+    let mut lines = text.lines();
+    Some(ChoiceHelp::Restart([
+        lines.next()?.into(),
+        lines.next().unwrap_or_default().into(),
+    ]))
+}
+
 pub(crate) fn choices(m: &Memory) -> Option<View> {
     let window = ptr(m, 0x43e190)?;
     if m.plain_read32(window + 8)? & 0xffff != 0x0b01 {
@@ -934,8 +961,12 @@ pub(crate) fn choices(m: &Memory) -> Option<View> {
             held = Some(Balance::OnScene);
         }
         if let Some(p) = ptr(m, 0x43da2c) {
-            help = [0x4d0, 0x510].map(|o| string(m, p + o, 64).unwrap_or_default());
+            help = ChoiceHelp::Facility(
+                [0x4d0, 0x510].map(|o| string(m, p + o, 64).unwrap_or_default()),
+            );
         }
+    } else if count == 3 {
+        help = restart_help(m, row as u32).unwrap_or_default();
     }
     let battle = ptr(m, 0x439ca8).is_some();
     let elevator = if !battle && held.is_none() && elevator_choices(&rows) {
