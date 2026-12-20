@@ -208,78 +208,6 @@ fn scan_frame(phase: u32, tick: u32, accident: bool, states: &[u32]) -> ScanFram
     frame
 }
 
-#[cfg(test)]
-mod scan_tests {
-    use super::*;
-    #[test]
-    fn skip_restarts_the_sprite_timer_without_revealing_either_parent_again() {
-        assert_eq!(
-            scan_frame(1, 655, false, &[0x80001; 2]).cards[0],
-            Stamp::Portrait
-        );
-        for state in [2, 0x10002] {
-            let frame = scan_frame(3, 655, false, &[state; 2]);
-            assert_eq!(frame.cards[0], Stamp::Scanned(8));
-            assert_eq!(frame.current, None);
-        }
-        assert!(scan_frame(6, 0, false, &[0; 2]).done);
-    }
-    #[test]
-    fn scan_enters_from_black_once_the_loading_phase_finishes() {
-        let mask = |phase, tick| scan_frame(phase, tick, false, &[1; 2]).fade;
-        assert_eq!(mask(1, 4), 255);
-        assert_eq!(mask(2, 1), 255);
-        for step in 1..=10 {
-            assert_eq!(mask(2, step + 1), 255 - fade_amount(step));
-        }
-        assert_eq!(mask(2, 14), 0);
-        assert_eq!(mask(3, 0), 0);
-    }
-    #[test]
-    fn all_three_sweeps_release_before_their_first_stamp() {
-        for (i, (start, end)) in SWEEPS.into_iter().enumerate() {
-            let at = |tick| scan_frame(3, tick, false, &[1; 3]);
-            assert_eq!(at(start - 6).current, None);
-            assert_eq!(at(start - 5).current, Some(i));
-            assert_eq!(at(end + 4).current, Some(i));
-            assert_eq!(at(end + 5).current, None);
-            assert_eq!(at(end + 5).cards[i], Stamp::Scanned(0));
-        }
-        assert_eq!(scan_frame(3, 337, false, &[1; 2]).current, None);
-    }
-    #[test]
-    fn accident_replaces_seals_separately_and_persists_through_dialogue() {
-        let before = scan_frame(3, 654, true, &[0x80001; 2]);
-        assert!(!before.error());
-        let first = scan_frame(3, 655, true, &[1, 2]);
-        assert_eq!(
-            first.cards,
-            [Stamp::Error(0), Stamp::Scanned(8), Stamp::Portrait]
-        );
-        let mut scan = Scan {
-            parents: vec![],
-            display: before,
-            queued: [before; 3],
-            keys: vec![],
-        };
-        for i in 0..4 {
-            let prev = scan.clone();
-            scan.display = first;
-            scan.present_after(&prev);
-            assert_eq!(scan.display.error(), i == 3);
-        }
-        assert_eq!(
-            scan_frame(3, 659, true, &[0x40001, 1]).cards,
-            [Stamp::Error(4), Stamp::Error(0), Stamp::Portrait]
-        );
-        for phase in [4, 6] {
-            let result = scan_frame(phase, 0, true, &[0x80001; 2]);
-            assert!(result.error() && !result.done);
-            assert_eq!(result.count(), 2);
-        }
-    }
-}
-
 const FIELDS: [&str; 14] = [
     "Demon to Include",
     "Demon to Exclude",
@@ -1103,5 +1031,77 @@ impl Page {
             .map(|d| d.id)
             .collect();
         Some(v)
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    #[test]
+    fn skip_restarts_the_sprite_timer_without_revealing_either_parent_again() {
+        assert_eq!(
+            scan_frame(1, 655, false, &[0x80001; 2]).cards[0],
+            Stamp::Portrait
+        );
+        for state in [2, 0x10002] {
+            let frame = scan_frame(3, 655, false, &[state; 2]);
+            assert_eq!(frame.cards[0], Stamp::Scanned(8));
+            assert_eq!(frame.current, None);
+        }
+        assert!(scan_frame(6, 0, false, &[0; 2]).done);
+    }
+    #[test]
+    fn scan_enters_from_black_once_the_loading_phase_finishes() {
+        let mask = |phase, tick| scan_frame(phase, tick, false, &[1; 2]).fade;
+        assert_eq!(mask(1, 4), 255);
+        assert_eq!(mask(2, 1), 255);
+        for step in 1..=10 {
+            assert_eq!(mask(2, step + 1), 255 - fade_amount(step));
+        }
+        assert_eq!(mask(2, 14), 0);
+        assert_eq!(mask(3, 0), 0);
+    }
+    #[test]
+    fn all_three_sweeps_release_before_their_first_stamp() {
+        for (i, (start, end)) in SWEEPS.into_iter().enumerate() {
+            let at = |tick| scan_frame(3, tick, false, &[1; 3]);
+            assert_eq!(at(start - 6).current, None);
+            assert_eq!(at(start - 5).current, Some(i));
+            assert_eq!(at(end + 4).current, Some(i));
+            assert_eq!(at(end + 5).current, None);
+            assert_eq!(at(end + 5).cards[i], Stamp::Scanned(0));
+        }
+        assert_eq!(scan_frame(3, 337, false, &[1; 2]).current, None);
+    }
+    #[test]
+    fn accident_replaces_seals_separately_and_persists_through_dialogue() {
+        let before = scan_frame(3, 654, true, &[0x80001; 2]);
+        assert!(!before.error());
+        let first = scan_frame(3, 655, true, &[1, 2]);
+        assert_eq!(
+            first.cards,
+            [Stamp::Error(0), Stamp::Scanned(8), Stamp::Portrait]
+        );
+        let mut scan = Scan {
+            parents: vec![],
+            display: before,
+            queued: [before; 3],
+            keys: vec![],
+        };
+        for i in 0..4 {
+            let prev = scan.clone();
+            scan.display = first;
+            scan.present_after(&prev);
+            assert_eq!(scan.display.error(), i == 3);
+        }
+        assert_eq!(
+            scan_frame(3, 659, true, &[0x40001, 1]).cards,
+            [Stamp::Error(4), Stamp::Error(0), Stamp::Portrait]
+        );
+        for phase in [4, 6] {
+            let result = scan_frame(phase, 0, true, &[0x80001; 2]);
+            assert!(result.error() && !result.done);
+            assert_eq!(result.count(), 2);
+        }
     }
 }

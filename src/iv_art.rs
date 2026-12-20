@@ -441,7 +441,8 @@ fn guest_face(data: &[u8], section: usize) -> Option<u16> {
     let pos =
         (word(data, 4) as usize).checked_add(word(data.get(..offset + 4)?, offset) as usize)?;
     let row = data.get(pos..)?.get(..108)?;
-    if &row[..4] != b"TBL1" || word(row, 8) != 84 || word(row, 4) < 92 || word(row, 4) % 92 != 0 {
+    let bytes = word(row, 4);
+    if &row[..4] != b"TBL1" || word(row, 8) != 84 || bytes < 92 || !bytes.is_multiple_of(92) {
         return None;
     }
     half(row, 16 + 90).checked_add(1)
