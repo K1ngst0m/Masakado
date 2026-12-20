@@ -897,6 +897,49 @@ mod tests {
         }
     }
     #[test]
+    fn browsing_confirmed_skills_cannot_press_fusion() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut controls = Controls::default();
+        let entry = crate::battle::Entry {
+            rank: 0,
+            name: "Dia".into(),
+            icon: None,
+            detail: "5 MP".into(),
+            id: Some(7),
+        };
+        let mut page = Page {
+            tag: "fusion_confirm",
+            phase: 19,
+            special: true,
+            capacity: 4,
+            rows: vec!["Dia".into(), "Patra".into()],
+            results: vec![sample()],
+            staged: vec![entry.clone(), entry],
+            keys: vec![Action(Pad::A, "Fusion")],
+            ..Page::default()
+        };
+        let view = View::Mido(page.clone());
+        ui.update(&view, 1, None);
+        let click = |ui: &Ui, x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+        assert_eq!(click(&ui, 1200., 34.), None);
+        let mut i = InputState::default();
+        controls.apply(&view, &mut i, click(&ui, 230., 300.));
+        assert_eq!(i.buttons, Pad::DOWN);
+        page.row = 1;
+        let view = View::Mido(page);
+        for t in 2..16 {
+            ui.update(&view, t, None);
+            let mut i = InputState::default();
+            controls.apply(&view, &mut i, None);
+            assert!(!i.buttons.contains(Pad::A));
+        }
+        let mut i = InputState::default();
+        controls.apply(&view, &mut i, click(&ui, 230., 300.));
+        assert!(i.buttons.is_empty());
+        controls.apply(&view, &mut i, click(&ui, 490., 694.));
+        assert_eq!(i.buttons, Pad::A);
+    }
+    #[test]
     fn empty_recommendations_never_create_preview_hits() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut page = Page {

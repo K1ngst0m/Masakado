@@ -457,6 +457,13 @@ fn recommended_lesson(m: &Memory, f: u32, c: u32, phase: u32) -> Option<Fusion> 
     })
 }
 
+fn staged_matches(m: &Memory, h: u32, staged: &[Entry]) -> bool {
+    staged
+        .iter()
+        .enumerate()
+        .all(|(i, entry)| half(m, h + 0x482 + 2 * i as u32).map(u32::from) == entry.id)
+}
+
 fn keys_for_lobby(keys: &[Action]) -> bool {
     keys.iter().any(|k| k.1 == "Back")
         && !keys
@@ -1004,7 +1011,19 @@ impl Page {
                 v.candidates = source.into_iter().map(entry).collect::<Option<_>>()?;
                 v.staged = staged.into_iter().map(entry).collect::<Option<_>>()?;
                 v.row = if confirm && !shortcut {
-                    w(0x91c0)? as usize
+                    // After End the status widget owns the read-only skill
+                    // cursor. F retains the slot from the preceding setup.
+                    // During entry an older widget can still be on screen.
+                    let cursor = ptr(m, 0x44e190).and_then(|h| {
+                        let n = m.plain_read32(h + 0x4f0)? as usize;
+                        let selected = m.plain_read32(h + 0x4f4)? as usize;
+                        (half(m, h + 0x47e)? == id
+                            && n == v.staged.len()
+                            && selected < n
+                            && staged_matches(m, h, &v.staged))
+                        .then_some(selected)
+                    });
+                    cursor.unwrap_or(w(0x91c0)? as usize)
                 } else {
                     row
                 };

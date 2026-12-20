@@ -121,3 +121,48 @@ impl Ui {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn full_register_scrolls_and_releases_both_rows_and_keys_on_exit() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let entry = crate::book::Row {
+            demon: crate::mido::Demon {
+                stock: false,
+                name: "Angel".into(),
+                race: "Divine".into(),
+                id: 78,
+                level: 3,
+            },
+            price: Some(958),
+            old: 958,
+        };
+        let page = Book {
+            tag: "register",
+            title: "Register",
+            money: 12320,
+            rows: vec![entry; 10],
+            start: 14,
+            count: 24,
+            row: 9,
+            menu: vec![],
+            focus: 9,
+            caption: "",
+            help: Default::default(),
+            keys: vec![Action(Pad::X, "Reg. All")],
+        };
+        let click = |ui: &Ui, x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+        ui.update(&View::Book(page), 1, None);
+        assert_eq!(click(&ui, 80., 294.), Some(Intent::Move(16)));
+        assert_eq!(click(&ui, 80., 563.), Some(Intent::Move(23)));
+        assert_eq!(click(&ui, 80., 610.), None);
+        assert_eq!(click(&ui, 478., 695.), Some(Intent::Key(Pad::X)));
+        ui.update(&View::Hidden, 2, None);
+        for (x, y) in [(80., 563.), (478., 695.), (1200., 34.)] {
+            assert_eq!(click(&ui, x, y), None);
+        }
+        assert!(ui.hits.is_empty());
+    }
+}
