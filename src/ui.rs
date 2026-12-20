@@ -76,6 +76,7 @@ pub struct Ui {
     map_panel: Option<(String, bool, Pixmap)>,
     hints: hints::Hints,
     hints_changed: bool,
+    name_prompt: [bool; 4],
     secondary: Vec<Action>,
     hint_hits: Vec<(Box2, Intent)>,
     hits: Vec<(Box2, Intent)>,
@@ -123,6 +124,7 @@ impl Ui {
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
             hints: Default::default(),
             hints_changed: false,
+            name_prompt: [false; 4],
             secondary: Vec::new(),
             hint_hits: Vec::new(),
             hits: Vec::new(),
@@ -238,6 +240,9 @@ impl Ui {
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
         self.sample_dialogue_band(crate::game::dialogue_band_clear(m, view));
+        self.sample_name_prompt(
+            matches!(view, View::Name { phase: 2, .. }).then(|| crate::game::entry_prompt(m)),
+        );
         self.hints_changed |= self.speakers.sample(view, &m.phys.fcram);
         self.sign.sample(matches!(view, View::Field(..)));
         self.hints_changed |= self.clearance.sample(view, self.viewport[1]);

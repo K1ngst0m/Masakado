@@ -12,13 +12,28 @@ fn key_rect(i: usize) -> Box2 {
 }
 
 impl Ui {
+    // The line above the keyboard follows the guest window by three display
+    // ticks on both edges of Hide text. The keyboard itself stays interactive.
+    pub(super) fn sample_name_prompt(&mut self, visible: Option<bool>) {
+        let before = self.name_prompt[0];
+        if let Some(visible) = visible {
+            self.name_prompt.rotate_left(1);
+            self.name_prompt[3] = visible;
+        } else {
+            self.name_prompt.fill(false);
+        }
+        self.hints_changed |= before != self.name_prompt[0];
+    }
+
     pub(super) fn name_entry(&mut self, keys: &[String], row: usize) {
         // Preserve the guest's animated edit cursor and full-width name above.
         self.rect([0, 346, 1280, 374], 0, 255);
         self.rect([0, 346, 1280, 3], 0x969696, 255);
         self.art
             .sprite(&mut self.canvas, "entry", 0, 23, [153, 363, 240, 20], 1.);
-        self.iv_text([362, 357, 556, 30], 0xffffff, "Enter a name.", 0.5);
+        if self.name_prompt[0] {
+            self.iv_text([362, 357, 556, 30], 0xffffff, "Enter a name.", 0.5);
+        }
         self.actions_at(
             &[
                 Action(Pad::R, "Hide text"),
@@ -128,6 +143,28 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hide_text_repaints_only_on_presented_edges_and_keeps_the_grid_live() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let page = View::Name {
+            keys: vec!["A".into(); 93],
+            row: 0,
+            phase: 2,
+        };
+        let [x, y, w, h] = key_rect(7);
+        let point = ((x + w / 2) as f32 / 1280., (y + h / 2) as f32 / 720.);
+        for tick in 0..18 {
+            let before = ui.revision;
+            ui.sample_name_prompt(Some(!(6..11).contains(&tick)));
+            ui.update(&page, tick, None);
+            assert_eq!(ui.revision != before, matches!(tick, 0 | 3 | 9 | 14));
+            assert_eq!(ui.name_prompt[0], matches!(tick, 3..=8 | 14..));
+            assert_eq!(ui.hit(point, false), Some(Intent::Name(7)));
+        }
+        ui.sample_name_prompt(None);
+        assert_eq!(ui.name_prompt, [false; 4]);
+    }
+
     #[test]
     fn typing_across_groups_preserves_all_six_letters_and_releases_each() {
         let mut ui = Ui::new(None, 1.6).unwrap();
