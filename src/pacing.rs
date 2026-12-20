@@ -239,6 +239,22 @@ impl Cadence {
         }
     }
 
+    fn sampling(&mut self, requested: Option<&std::ffi::OsStr>, deck_default: bool) {
+        // Only live Deck play on a supported display gets a different default.
+        // Preserve the old fallback for explicit, unrecognised overrides.
+        let mode = match requested {
+            Some(s) => s.to_str().unwrap_or_default(),
+            None if deck_default && self.period.is_some() => "ramp",
+            None => "phased",
+        };
+        (self.budget.forced, self.budget.ramp) = match mode {
+            "ramp" => (Some(true), true),
+            "midpoint" => (Some(true), false),
+            "adaptive" => (None, false),
+            _ => (Some(false), false),
+        };
+    }
+
     fn sample_phase(&mut self) -> Option<f32> {
         let period = self.period?;
         let normal = self.phase.as_secs_f32() / period.as_secs_f32();
@@ -383,18 +399,10 @@ impl Desktop {
                 );
             }
         }
-        self.cadence.budget.forced = match crate::developer_env("SAMPLING")
-            .as_deref()
-            .and_then(|s| s.to_str())
-        {
-            Some("ramp") => {
-                self.cadence.budget.ramp = true;
-                Some(true)
-            }
-            Some("midpoint") => Some(true),
-            Some("adaptive") => None,
-            _ => Some(false),
-        };
+        self.cadence.sampling(
+            crate::developer_env("SAMPLING").as_deref(),
+            self.deck_play && self.prefs.interpolation,
+        );
         log::debug!("display {hz} Hz period {:?}", self.cadence.period);
     }
 
@@ -658,6 +666,26 @@ mod clock_tests {
         assert!(extras > 10);
         assert_eq!(cadence.budget.phase(None, 0), None);
         assert!(!cadence.budget.midpoint);
+    }
+
+    #[test]
+    fn deck_default_needs_a_period_and_yields_to_every_override() {
+        let mut c = Cadence::default();
+        c.sampling(None, true);
+        assert!(!c.budget.ramp && c.sample_phase().is_none());
+        let mut c = Cadence::new(60.);
+        for (mode, deck, forced, ramp) in [
+            (None, true, Some(true), true),
+            (Some("phased"), true, Some(false), false),
+            (Some("adaptive"), true, None, false),
+            (Some("midpoint"), true, Some(true), false),
+            (Some("other"), true, Some(false), false),
+            (None, false, Some(false), false),
+            (Some("ramp"), false, Some(true), true),
+        ] {
+            c.sampling(mode.map(std::ffi::OsStr::new), deck);
+            assert_eq!((c.budget.forced, c.budget.ramp), (forced, ramp));
+        }
     }
 
     #[test]

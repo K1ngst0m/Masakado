@@ -46,7 +46,7 @@ impl Default for Settings {
         }
     }
 }
-fn steam_deck() -> bool {
+pub(crate) fn steam_deck() -> bool {
     if std::env::var("SteamDeck").as_deref() == Ok("1") {
         return true;
     }
