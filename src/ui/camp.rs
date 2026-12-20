@@ -115,7 +115,7 @@ impl Ui {
             }
             return;
         }
-        self.heading(c.parent, c.macca, c.candle.as_ref());
+        self.heading(c.parent, c.macca, c.escort.as_ref());
         self.band(69, "Party", None);
         let mut cursor = None;
         let mut card =
@@ -249,7 +249,7 @@ impl Ui {
         self.camp_help(&c.help, &c.keys)
     }
     pub(super) fn inventory(&mut self, v: &crate::camp::Inventory) {
-        self.heading("Item", v.macca, v.candle.as_ref());
+        self.heading("Item", v.macca, v.escort.as_ref());
         let count = v.list.len();
         let step = if count > 10 { 43 } else { 47 };
         let height = step * count as i32;
@@ -341,10 +341,10 @@ impl Ui {
             }
         }
     }
-    fn heading(&mut self, parent: &str, macca: u32, candle: Option<&crate::battle::Partner>) {
+    fn heading(&mut self, parent: &str, macca: u32, escort: Option<&crate::battle::Partner>) {
         self.balance(parent, "Macca", macca);
-        if let Some(p) = candle {
-            self.candle_strip(p, 548, 13);
+        if let Some(p) = escort {
+            self.escort_strip(p, 548, 13);
         }
     }
     pub(super) fn balance(&mut self, parent: &str, label: &str, value: u32) {
@@ -390,7 +390,7 @@ mod tests {
     fn menu_fixture() -> Camp {
         Camp {
             members: vec![],
-            candle: None,
+            escort: None,
             reserves: vec![],
             loadout: vec![],
             labels: ["Save", "Load", "App", "StreetPass", "Play Log"]
@@ -520,7 +520,7 @@ mod tests {
 
     fn inventory_fixture() -> Inventory {
         Inventory {
-            candle: None,
+            escort: None,
             title: "Key Items",
             list: vec![crate::battle::Entry {
                 id: None,

@@ -102,6 +102,27 @@ fn command_labels(mask: u16, count: u32) -> Option<Vec<&'static str>> {
     )
 }
 
+// USA 0x22a0c4. SubQuestData describes eight-byte rows, but the
+// lookup advances by a pair and tests flags in the first half only.
+fn escort_flags(m: &Memory, s: u32) -> Option<u16> {
+    if half(m, s + 0x97a0)? & 1 == 0 {
+        return None;
+    }
+    let id = half(m, s + 0x91de)?;
+    let (base, halves) = table(m, 28, 2, 8)?;
+    escort_record(id, halves, |offset| half(m, base + offset))
+}
+
+fn escort_record(id: u16, halves: u32, read: impl Fn(u32) -> Option<u16>) -> Option<u16> {
+    if id == 0 || halves > 512 {
+        return None;
+    }
+    let offset = (0..halves / 2)
+        .map(|i| i * 16)
+        .find(|&p| read(p) == Some(id))?;
+    read(offset + 4)
+}
+
 // USA 0x297f40 tests BattleComTable IDs in ascending order. Different
 // unlocks can have the same count. Recheck against the live rail.
 fn commands(m: &Memory, q: u32, actor: u32, count: u32) -> Option<Vec<&'static str>> {
@@ -146,17 +167,7 @@ fn commands(m: &Memory, q: u32, actor: u32, count: u32) -> Option<Vec<&'static s
         mask |= 1 << id;
     }
     // USA 0x23de14 can leave only Flee and Next for Flynn.
-    if actor == 0 && count == 2 && half(m, s + 0x97a0)? & 1 != 0 {
-        let guest = half(m, s + 0x91de)?;
-        let (base, rows) = table(m, 28, 2, 16)?;
-        if guest == 0
-            || !(0..rows.min(256)).any(|i| {
-                let row = base + i * 16;
-                half(m, row) == Some(guest) && half(m, row + 4).is_some_and(|bits| bits & 1 != 0)
-            })
-        {
-            return None;
-        }
+    if actor == 0 && count == 2 && escort_flags(m, s)? & 1 != 0 {
         mask &= (1 << 6) | (1 << 8);
     }
     command_labels(mask, count)
@@ -386,6 +397,7 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
 #[derive(Debug, Clone, PartialEq)]
 pub struct Partner {
     pub id: u16,
+    pub escort: bool,
     pub name: String,
     pub hp: u16,
     pub max_hp: u16,
@@ -407,37 +419,31 @@ fn partner_x(mode: u32, actor: u32, tick: u32) -> Option<u16> {
 }
 
 impl Partner {
-    // The trial uses the guest slot with a demon record instead of a
-    // Samurai NPC. Its unmodified 1720 base HP is not the gauge maximum.
-    const CANDLE: u16 = 671;
-    fn candle_hp(read: impl Fn(u32) -> Option<u16>) -> Option<(u16, u16)> {
-        // Leaving Tsukiji clears the species, but leaves the HP behind.
-        if read(0x46)? != Self::CANDLE {
-            return None;
-        }
+    // Escort maximum HP is at +0xe, unlike combat NPCs (+0x1c).
+    // Current HP can survive the end of a quest. Require a live record.
+    fn escort_hp(read: impl Fn(u32) -> Option<u16>) -> Option<(u16, u16)> {
         let hp = read(0x2a)?;
-        let max_hp = read(0xe)?;
-        (max_hp != 0 && hp <= max_hp).then_some((hp, max_hp))
+        let max = read(0xe)?;
+        (max != 0 && hp <= max).then_some((hp, max))
     }
-    pub(crate) fn candle(m: &Memory, s: u32) -> Option<Self> {
-        let (hp, max_hp) = Self::candle_hp(|offset| half(m, s + 0x9198 + offset))?;
+    pub(crate) fn escort(m: &Memory, s: u32) -> Option<Self> {
+        escort_flags(m, s)?;
+        let id = half(m, s + 0x91de)?;
+        let (hp, max_hp) = Self::escort_hp(|offset| half(m, s + 0x9198 + offset))?;
         let (names, count) = table(m, 1, 1, 32)?;
-        if u32::from(Self::CANDLE) >= count {
+        if u32::from(id) >= count {
             return None;
         }
         Some(Self {
-            id: Self::CANDLE,
-            name: string(m, names + u32::from(Self::CANDLE) * 32, 32)?,
+            id,
+            escort: true,
+            name: string(m, names + u32::from(id) * 32, 32)?,
             hp,
             max_hp,
         })
     }
-    pub(crate) fn is_candle(&self) -> bool {
-        self.id == Self::CANDLE
-    }
     pub fn portrait(&self) -> u16 {
         match self.id {
-            Self::CANDLE => 352,
             3 => 457,
             4 => 456,
             5 => 458,
@@ -450,11 +456,11 @@ impl Partner {
         let guest = s + 0x9198;
         // 1201 is shared by the Samurai. The NPC ID follows their entire record.
         let species = half(m, guest + 0x46)?;
-        if species == Self::CANDLE {
-            return Self::candle(m, s);
+        if species != 1201 {
+            return Self::escort(m, s);
         }
         let id = half(m, s + 0x979c)?;
-        if species != 1201 || !(3..=5).contains(&id) {
+        if !(3..=5).contains(&id) {
             return None;
         }
         let index = u32::from(id - 2);
@@ -471,6 +477,7 @@ impl Partner {
         let name = string(m, record, 32)?;
         (!name.is_empty()).then_some(Self {
             id,
+            escort: false,
             name,
             hp,
             max_hp,
@@ -973,21 +980,33 @@ mod tests {
     use super::*;
     #[test]
     fn tsukiji_uses_trial_maximum_and_ignores_residual_hp_after_leaving() {
-        let read = |id, hp| {
-            Partner::candle_hp(|off| match off {
+        let flags = |id| {
+            escort_record(id, 4, |off| match off {
+                0 => Some(675),
+                4 => Some(3),
+                8 => Some(7),
+                16 => Some(671),
+                20 => Some(2),
+                _ => None,
+            })
+        };
+        assert_eq!(flags(675), Some(3));
+        assert_eq!(flags(671), Some(2));
+        assert_eq!(flags(7), None);
+        assert_eq!(flags(0), None);
+        let read = |hp| {
+            Partner::escort_hp(|off| match off {
                 0 => Some(1720),
                 0xe => Some(2000),
                 0x1c => Some(0),
                 0x2a => Some(hp),
-                0x46 => Some(id),
                 _ => None,
             })
         };
-        assert_eq!(read(671, 2000), Some((2000, 2000)));
-        assert_eq!(read(671, 1827), Some((1827, 2000)));
-        assert_eq!(read(671, 2001), None);
-        assert_eq!(read(0, 2000), None);
-        assert_eq!(read(1201, 228), None);
+        assert_eq!(read(2000), Some((2000, 2000)));
+        assert_eq!(read(1827), Some((1827, 2000)));
+        assert_eq!(read(2001), None);
+        assert_eq!(command_labels(0x140, 2).unwrap(), ["Flee", "Next"]);
     }
     #[test]
     fn supporting_samurai_flash_tracks_only_a_live_hp_loss() {

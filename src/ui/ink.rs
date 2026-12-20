@@ -308,3 +308,9 @@ impl Ui {
         }
     }
 }
+
+impl Fonts {
+    pub(super) fn text_width(&self, s: &str, height: i32) -> Option<i32> {
+        (self.text.span(s)? * height).checked_div(self.text.h)
+    }
+}

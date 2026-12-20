@@ -253,7 +253,11 @@ impl Ui {
             if let Some(h) = member {
                 self.unit_eye(h, eye);
             } else if let Some(p) = &battle.partner {
-                self.art.eye_key(&mut self.canvas, p.portrait(), eye, 1.);
+                if p.escort {
+                    self.art.eye(&mut self.canvas, p.id, eye, 1.);
+                } else {
+                    self.art.eye_key(&mut self.canvas, p.portrait(), eye, 1.);
+                }
             }
             self.iv_name(
                 [x + 72, y + 2, 165, 21],
@@ -293,10 +297,10 @@ impl Ui {
         }
     }
 
-    pub(super) fn candle_strip(&mut self, p: &crate::battle::Partner, x: i32, y: i32) {
+    pub(super) fn escort_strip(&mut self, p: &crate::battle::Partner, x: i32, y: i32) {
         self.rect([x, y, 314, 30], 0x060608, 246);
         self.art
-            .eye_key(&mut self.canvas, p.portrait(), [x + 2, y + 1, 56, 28], 1.);
+            .eye(&mut self.canvas, p.id, [x + 2, y + 1, 56, 28], 1.);
         self.art.sprite(
             &mut self.canvas,
             "common",
@@ -352,11 +356,8 @@ impl Ui {
         }
         let formation = cards::Formation::new(self.clearance.bottom(), b.partner.is_some());
         self.battle_cards(b, formation);
-        if let (Some(p), Some(y)) = (
-            b.partner.as_ref().filter(|p| p.is_candle()),
-            formation.partner_y,
-        ) {
-            self.candle_strip(p, 38, y);
+        if let (Some(p), Some(y)) = (b.partner.as_ref().filter(|p| p.escort), formation.partner_y) {
+            self.escort_strip(p, 38, y);
         } else if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
             let acting = b.actor == 4 && (b.mode == 31 || b.auto && b.mode == 32);
             let eye = p.portrait();
@@ -465,7 +466,11 @@ impl Ui {
                 self.battle_grid(b);
             }
             self.actions_at(&b.keys, EDGE, (if root { 469 } else { 302 }) - lift);
-            let width = if root { 528 } else { 312 };
+            let width = if root {
+                528.max(88 * b.commands.len() as i32)
+            } else {
+                312
+            };
             let x = EDGE - width;
             if !b.help.trim().is_empty() {
                 self.art.sprite(
@@ -477,6 +482,20 @@ impl Ui {
                     1.,
                 );
                 for (i, line) in b.help.lines().take(2).enumerate() {
+                    if root && b.commands.get(b.row).is_some_and(|c| c == "Flee") {
+                        if let Some((prefix, rate)) = line
+                            .trim_end()
+                            .rsplit_once(' ')
+                            .filter(|(_, r)| r.ends_with('%'))
+                        {
+                            let y = 647 - lift + 30 * i as i32;
+                            let w = (width - 96)
+                                .min(self.iv_font.text_width(prefix, 28).unwrap_or(300));
+                            self.iv_text([x + 6, y, w, 28], 0, prefix, 0.);
+                            self.iv_text([x + 14 + w, y, 80, 28], 0xe41818, rate, 0.);
+                            continue;
+                        }
+                    }
                     self.iv_text(
                         [x + 6, 647 - lift + 30 * i as i32, width - 12, 28],
                         0,
@@ -534,6 +553,55 @@ impl Ui {
 mod tests {
     use super::*;
     #[test]
+    fn escort_rail_replaces_four_commands_and_accepts_both_clicks() {
+        use crate::controls::Controls;
+        use zakuro_core::services::hid::InputState;
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut battle = Battle {
+            mode: 1,
+            actor: 1,
+            commands: ["Skill", "Swap", "Flee", "Next"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        ui.update(&View::Battle(battle.clone()), 1, None);
+        assert_eq!(
+            ui.hit((917. / 1280., 590. / 720.), false),
+            Some(Intent::Battle(0))
+        );
+        battle.actor = 0;
+        battle.commands.drain(0..2);
+        for row in [1, 0] {
+            battle.row = row;
+            let v = View::Battle(battle.clone());
+            ui.update(&v, 3 - row as u64, None);
+            let click = |x: f32| ui.hit((x / 1280., 590. / 720.), false);
+            assert_eq!(click(917.), None);
+            assert_eq!(click(1010.), None);
+            for (i, x) in [1098., 1186.].into_iter().enumerate() {
+                assert_eq!(click(x), Some(Intent::Battle(i)));
+                let mut state = InputState::default();
+                Controls::default().apply(&v, &mut state, click(x));
+                assert_eq!(
+                    state.buttons,
+                    if row == i {
+                        Pad::A
+                    } else if i == 0 {
+                        Pad::LEFT
+                    } else {
+                        Pad::RIGHT
+                    }
+                );
+            }
+            let mut state = InputState {
+                buttons: Pad::RIGHT,
+                ..Default::default()
+            };
+            Controls::default().apply(&v, &mut state, None);
+            assert_eq!(state.buttons, Pad::RIGHT);
+        }
+    }
+
+    #[test]
     fn effect_vitals_leave_guest_columns_and_input_alone() {
         let view = View::Battle(Battle {
             mode: 2,
@@ -541,6 +609,7 @@ mod tests {
             keys: vec![Action(Pad::R, "Auto"), Action(Pad::B, "Back")],
             partner: Some(crate::battle::Partner {
                 id: 4,
+                escort: false,
                 name: "Walter".into(),
                 hp: 0,
                 max_hp: 228,
