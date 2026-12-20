@@ -1,6 +1,13 @@
 use super::*;
 use crate::{camp::Camp, stock::Cell};
 
+// The expanded three-row grid, animated command and help each own a
+// disjoint band. The sparse command repaint uses these same boundaries.
+const TRAY: i32 = 242;
+const TRAY_HEIGHT: i32 = 252;
+pub(super) const COMMAND_TOP: i32 = TRAY + TRAY_HEIGHT + 2;
+pub(super) const COMMAND_END: i32 = 600;
+
 pub(super) struct Panel {
     pub(super) backdrop: Pixmap,
     full: Option<Pixmap>,
@@ -116,7 +123,7 @@ impl Ui {
             return;
         }
         self.heading(c.parent, c.macca, c.escort.as_ref());
-        self.band(69, "Party", None);
+        self.band(60, "Party", None);
         let mut cursor = None;
         let mut card =
             |ui: &mut Self, cell: Cell, area: Box2, unit: Option<&crate::pages::Hero>| {
@@ -132,12 +139,7 @@ impl Ui {
             card(
                 self,
                 Cell::Party(i),
-                [
-                    52 + i as i32 * 300,
-                    if c.stock.compact { 126 } else { 108 },
-                    276,
-                    if c.stock.compact { 62 } else { 98 },
-                ],
+                [52 + i as i32 * 300, 98, 276, 102],
                 c.members.iter().find(|v| v.0 == i).map(|v| &v.1),
             );
         }
@@ -192,26 +194,22 @@ impl Ui {
             }
         } else {
             self.band(
-                216,
+                204,
                 "Stock",
                 Some((c.stock.order.iter().flatten().count(), c.stock.capacity)),
             );
-            self.rect([42, 254, 1196, 202], 0xffffff, 72);
+            self.rect([42, TRAY, 1196, TRAY_HEIGHT], 0xffffff, 72);
             for i in 1..4 {
-                self.rect([39 + 300 * i, 254, 3, 202], 0x141414, 115);
-                self.rect([42 + 300 * i, 254, 2, 202], 0xffffff, 89);
+                self.rect([39 + 300 * i, TRAY, 3, TRAY_HEIGHT], 0x141414, 115);
+                self.rect([42 + 300 * i, TRAY, 2, TRAY_HEIGHT], 0xffffff, 89);
             }
-            let bands = super::roster::stock_bands(
-                &c.stock.order,
-                202,
-                if c.stock.compact { 67 } else { 101 },
-            );
+            let bands = super::roster::stock_bands(&c.stock.order, TRAY_HEIGHT, TRAY_HEIGHT / 2);
             for (i, entry) in c.reserves.iter().enumerate() {
                 let (y, step) = bands[i / 4];
                 card(
                     self,
                     Cell::Stock(i),
-                    [52 + (i % 4) as i32 * 300, 255 + y, 276, step - 4],
+                    [52 + (i % 4) as i32 * 300, TRAY + 2 + y, 276, step - 4],
                     entry.as_ref(),
                 );
             }
@@ -220,7 +218,7 @@ impl Ui {
             self.roster_cursor(area);
         }
         if !c.labels.is_empty() {
-            self.rect([42, 68, 1196, 389], 0x222222, 72);
+            self.rect([42, 60, 1196, TRAY + TRAY_HEIGHT - 60], 0x222222, 34);
             self.commands(
                 &c.labels,
                 c.row,
@@ -406,13 +404,25 @@ impl Ui {
         self.iv_number([997, 10, 225, 36], 0, &value.to_string(), 1.);
     }
     pub(super) fn camp_help(&mut self, help: &str, keys: &[Action]) {
-        self.art
-            .sprite(&mut self.canvas, "common", 0, 0, [42, 593, 1196, 79], 1.);
+        let top = if matches!(self.previous, View::Camp(_)) {
+            COMMAND_END
+        } else {
+            593 // Apps has its own list, with no command row.
+        };
+        let height = 672 - top;
+        self.art.sprite(
+            &mut self.canvas,
+            "common",
+            0,
+            0,
+            [42, top, 1196, height],
+            1.,
+        );
         for (i, line) in help.lines().take(2).enumerate() {
             let y = if help.contains('\n') {
-                599 + i as i32 * 36
+                top + 6 + i as i32 * ((height - 6) / 2)
             } else {
-                615
+                top + (height - 35) / 2
             };
             self.iv_text([57, y, 1166, 30], 0, line, 0.);
         }
@@ -424,6 +434,21 @@ impl Ui {
 mod tests {
     use super::*;
     use crate::camp::Inventory;
+
+    fn sample_ally() -> crate::pages::Hero {
+        crate::pages::Hero {
+            species: 1,
+            smirk: false,
+            ailments: 0,
+            unit: 1,
+            name: "Test".into(),
+            hp: 40,
+            max_hp: 100,
+            mp: 12,
+            max_mp: 24,
+            level: 12,
+        }
+    }
 
     fn menu_fixture() -> Camp {
         Camp {
@@ -452,6 +477,48 @@ mod tests {
                 dimmed: 0,
                 phase: 1,
             },
+        }
+    }
+
+    #[test]
+    fn command_animation_leaves_the_last_stock_row_and_help_intact() {
+        for aspect in [1.6, 16. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let offset = (ui.panel.full.as_ref().map_or(720, |p| p.height()) - 720) / 2;
+            let mut menu = menu_fixture();
+            menu.help = "First line\nSecond line".into();
+            for (n, compact) in [(8, false), (10, false), (10, true)] {
+                menu.stock.capacity = n;
+                menu.stock.order = (0..n).map(|i| (n == 10).then_some(i as u8)).collect();
+                menu.stock.compact = compact;
+                menu.reserves = vec![(n == 10).then(sample_ally); n];
+                menu.row = 1;
+                let view = View::Camp(menu.clone());
+                ui.motion.advance(6, 0, 1);
+                ui.update(&view, 1, None);
+                for frame in 2..=8 {
+                    ui.motion.advance(6, 1, frame);
+                    ui.animation[0] = true;
+                    ui.update(&view, frame, None);
+                    assert_eq!(
+                        ui.damage,
+                        Some([[
+                            0,
+                            COMMAND_TOP as u32 + offset,
+                            1280,
+                            COMMAND_END as u32 + offset
+                        ]])
+                    );
+                    let hit = |y: f32| ui.hit((318. / 1280., y / 720.), false);
+                    assert_eq!(hit(490.), None);
+                    assert_eq!(hit(520.), Some(Intent::Camp(0)));
+                    assert_eq!(hit(610.), None);
+                    let partial = ui.layer().clone();
+                    ui.hints_changed = true;
+                    ui.update(&view, frame, None);
+                    assert!(ui.layer().data() == partial.data());
+                }
+            }
         }
     }
 
@@ -503,18 +570,7 @@ mod tests {
         menu.parent = "Use skill";
         menu.labels.clear();
         menu.keys = vec![Action(Pad::A, "OK")];
-        let unit = crate::pages::Hero {
-            species: 1,
-            smirk: false,
-            ailments: 0,
-            unit: 1,
-            name: "Test".into(),
-            hp: 40,
-            max_hp: 100,
-            mp: 12,
-            max_mp: 24,
-            level: 12,
-        };
+        let unit = sample_ally();
         menu.members = vec![(0, unit.clone()), (2, unit.clone())];
         menu.reserves = vec![None; 8];
         menu.reserves[1] = Some(unit);

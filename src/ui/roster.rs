@@ -307,11 +307,33 @@ impl Ui {
             self.rect(well, color, 151);
         }
         self.art.sprite(&mut self.canvas, "partypanel", 0, 2, b, 1.);
-        self.iv_name([x + 3, y + 2, w - 6, head - 3], 0xffffff, &u.name, 0.5);
-        let eye = ((h - head) * 4 / 7).min(left / 2 - 1);
-        self.unit_eye(u, [x + 3, y + h - eye - 3, 2 * eye, eye]);
-        let level_h = (h - head - eye - 4).min(if wide { 26 } else { 18 });
-        let level_y = body + (h - head - eye - 4 - level_h) / 2;
+        let (level_y, level_h) = if wide {
+            // On the full camp screen use the left end of the nameplate
+            // for Lv. This releases the whole area below it for the eye.
+            self.iv_text(
+                [x + left, y, w - left - 4, head.max(20)],
+                0xffffff,
+                &u.name,
+                0.5,
+            );
+            let eye = (h - head - 4).min((left - 6) / 2);
+            self.unit_eye(
+                u,
+                [
+                    x + (left - 2 * eye) / 2,
+                    body + (h - head - eye) / 2,
+                    2 * eye,
+                    eye,
+                ],
+            );
+            (y + (head - 26).max(0) / 2 + 1, (head - 2).min(24))
+        } else {
+            self.iv_name([x + 3, y + 2, w - 6, head - 3], 0xffffff, &u.name, 0.5);
+            let eye = ((h - head) * 4 / 7).min(left / 2 - 1);
+            self.unit_eye(u, [x + 3, y + h - eye - 3, 2 * eye, eye]);
+            let level_h = (h - head - eye - 4).min(18);
+            (body + (h - head - eye - 4 - level_h) / 2, level_h)
+        };
         let mid = x + left / 2;
         if let Some(icon) = u.badge(self.conditions.visible) {
             self.art.sprite(
@@ -343,6 +365,10 @@ impl Ui {
             self.roster_party_label(well);
             return;
         }
+        if wide {
+            self.camp_vitals(well, u);
+            return;
+        }
         // Sprite 4 contains both empty gauges. Their 34×2 fill runs
         // start at (9,5) and (9,15) on the 45×19 sheet.
         let bar = [x + left, body + 2, well[2], well[3] - 4];
@@ -372,15 +398,69 @@ impl Ui {
                     1.,
                 );
             }
-            let digits = if wide {
-                format!("{value}/{max}")
-            } else {
-                value.to_string()
-            };
+            let digits = value.to_string();
             let width = (digits.len() as i32 * height * 7 / 12 + 3).min(bar[2] * 2 / 3);
             let area = [right - width, y - 2, width, height + 1];
             self.rect(area, 0, 255);
             self.iv_number(area, if low { 0xff3931 } else { 0xffffff }, &digits, 1.);
+        }
+    }
+
+    // The two labels and bars use IV's own sprites. Give the live
+    // value priority over the maximum, especially a red single digit.
+    fn camp_vitals(&mut self, [x, y, w, h]: Box2, u: &Hero) {
+        let line = h / 2;
+        let gauge = (line / 5).clamp(4, 7);
+        let size = (line - gauge - 1).min(27);
+        let label = size.min(21);
+        for (i, (current, max)) in [(u.hp, u.max_hp), (u.mp, u.max_mp)].into_iter().enumerate() {
+            let top = y + i as i32 * line + (line - gauge - size) / 2;
+            let low = i == 0 && crate::pages::low_hp(current, max);
+            self.art.sprite(
+                &mut self.canvas,
+                "battlelow",
+                0,
+                6 + i as u16,
+                [x + 2, top + (size - label) / 2, label * 12 / 7, label],
+                1.,
+            );
+            let max_size = (size - 4).max(14);
+            let max_w = (max.to_string().len() as i32 + 1) * max_size * 7 / 12 + 5;
+            let split = x + w - max_w;
+            let ink = if low { 0xff3931 } else { 0xffffff };
+            self.rect([x + 42, top, w - 42, size], 0, 255);
+            self.iv_number(
+                [x + 42, top, split - x - 42, size],
+                ink,
+                &current.to_string(),
+                1.,
+            );
+            self.iv_number(
+                [split, top + size - max_size, max_w - 2, max_size],
+                0xffffff,
+                &format!("/{max}"),
+                1.,
+            );
+            let bar = [x + 3, top + size, w - 6, gauge];
+            self.art
+                .sprite(&mut self.canvas, "battlelow", 0, 8, bar, 1.);
+            let width = bar[2] * i32::from(current.min(max)) / i32::from(max.max(1));
+            if width > 0 {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "partypanel",
+                    0,
+                    if low {
+                        7
+                    } else if i == 0 {
+                        5
+                    } else {
+                        9
+                    },
+                    [bar[0], bar[1], width, gauge],
+                    1.,
+                );
+            }
         }
     }
 
@@ -393,6 +473,10 @@ impl Ui {
     ) {
         if let Some(color) = glow {
             self.rect([x, y, w, h], color, 142);
+        }
+        if w > 160 && h >= 60 {
+            self.camp_compact([x, y, w, h], u, deployed);
+            return;
         }
         let eye = (h - 4).min(if w > 160 { 38 } else { 30 });
         self.unit_eye(u, [x + 2, y + (h - eye) / 2, eye * 2, eye]);
@@ -456,6 +540,67 @@ impl Ui {
                     1.,
                 );
             }
+        }
+    }
+    fn camp_compact(&mut self, [x, y, w, h]: Box2, u: &Hero, deployed: bool) {
+        let eye = (h - 8).min(55);
+        self.unit_eye(u, [x + 4, y + (h - eye) / 2, eye * 2, eye]);
+        let left = x + 2 * eye + 9;
+        let right = x + w - 6;
+        let height = h.min(80);
+        let top = y + (h - height) / 2;
+        let head = (height / 3).min(28);
+        self.iv_text([left, top + 1, right - left, head], 0, &u.name, 0.5);
+        let bottom = top + head + 2;
+        if deployed {
+            self.roster_party_label([left, bottom, right - left, height - head - 4]);
+            return;
+        }
+        let line = (height - head - 4) / 2;
+        let d = line.min(22);
+        let mid = bottom + line - d / 2;
+        if let Some(icon) = u.badge(self.conditions.visible) {
+            self.art
+                .sprite(&mut self.canvas, "icon", 0, icon, [left, mid, d, d], 1.);
+        } else {
+            self.art.sprite(
+                &mut self.canvas,
+                "partypanel",
+                0,
+                63,
+                [left, mid, 59, d],
+                1.,
+            );
+        }
+        self.iv_number([left + d, mid, 59 - d, d], 0, &u.level.to_string(), 1.);
+        for (i, (current, max)) in [(u.hp, u.max_hp), (u.mp, u.max_mp)].into_iter().enumerate() {
+            let low = i == 0 && crate::pages::low_hp(current, max);
+            let y = bottom + i as i32 * line;
+            let gauge = [left + 65, y + line / 2 - 4, right - left - 105, 8];
+            self.rect(gauge, 0, 255);
+            let fill = (gauge[2] - 2) * i32::from(current.min(max)) / i32::from(max.max(1));
+            if fill > 0 {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "partypanel",
+                    0,
+                    if low {
+                        7
+                    } else if i == 0 {
+                        5
+                    } else {
+                        9
+                    },
+                    [gauge[0] + 1, gauge[1] + 1, fill, 6],
+                    1.,
+                );
+            }
+            self.iv_number(
+                [right - 39, y, 39, d],
+                if low { 0xb00000 } else { 0 },
+                &current.to_string(),
+                1.,
+            );
         }
     }
 }

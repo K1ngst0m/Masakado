@@ -421,7 +421,7 @@ impl Ui {
         let y = if battle {
             527 - self.clearance.info_lift()
         } else {
-            470
+            camp::COMMAND_END - 116
         };
         for (i, label) in labels.iter().enumerate() {
             let active = i == selected;
@@ -458,7 +458,11 @@ impl Ui {
             }
             if enabled {
                 self.hits.push((
-                    [x, y - 4, step, 116],
+                    if battle {
+                        [x, y - 4, step, 116]
+                    } else {
+                        [x, camp::COMMAND_TOP, step, floor - camp::COMMAND_TOP]
+                    },
                     if battle {
                         Intent::Battle(i)
                     } else {
@@ -593,9 +597,10 @@ impl Ui {
                     return;
                 }
                 View::Camp(c) if buttons && !c.labels.is_empty() && c.stock.sort.is_none() => {
-                    self.damage = Some([[0, 461, 1280, 588]]);
+                    let (top, end) = (camp::COMMAND_TOP as u32, camp::COMMAND_END as u32);
+                    self.damage = Some([[0, top, 1280, end]]);
                     self.revision += 1;
-                    let range = 461 * 1280 * 4..588 * 1280 * 4;
+                    let range = top as usize * 1280 * 4..end as usize * 1280 * 4;
                     self.canvas.data_mut()[range.clone()]
                         .copy_from_slice(&self.panel.backdrop.data()[range]);
                     self.hits.retain(|(_, h)| !matches!(h, Intent::Camp(_)));
