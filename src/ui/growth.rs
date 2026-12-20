@@ -334,7 +334,16 @@ impl Ui {
         let width = self.skill_column_width(100);
         let teacher_width = self.skill_column_width(116);
         self.rect([18, 7, width, 35], 0, 249);
-        self.result_label(208, [26, 12, 220, 24], "Select skill", GOLD);
+        if let Some(slot) = v.staged.get(v.dest).filter(|_| v.phase == 3 && !modal) {
+            let label = if slot.id.is_some() {
+                format!("Replace {}", slot.name)
+            } else {
+                "Empty slot".to_owned()
+            };
+            self.iv_text([28, 11, width - 20, 27], GOLD, &label, 0.);
+        } else {
+            self.result_label(208, [26, 12, 220, 24], "Select skill", GOLD);
+        }
         for (right, x, width, name, entries, cap, pick) in [
             (
                 false,
@@ -357,7 +366,16 @@ impl Ui {
         ] {
             let active = !modal && v.phase == if right { 2 } else { 3 };
             self.rect([x, 42, width, 35], 0xffa000, 255);
-            self.iv_text([x + 10, 44, width - 20, 30], 0, name, 0.);
+            let mut name_width = width - 20;
+            if !right && !entries.is_empty() {
+                // Count the staged slots, including a pending new skill.
+                // The cursor can leave a free slot and replace an existing one.
+                let used = entries.iter().filter(|e| e.id.is_some()).count();
+                let count = format!("{used}/{cap}");
+                self.iv_number([x + width - 60, 47, 50, 24], 0, &count, 1.);
+                name_width -= 58;
+            }
+            self.iv_text([x + 10, 44, name_width, 30], 0, name, 0.);
             self.silver_paper([x, 77, width, 314]);
             for i in (0..8).filter(|i| *i != pick).chain([pick]) {
                 let y = 82 + 38 * i as i32;
@@ -569,6 +587,46 @@ mod tests {
             boosted: 8,
             blocked: 2,
         }
+    }
+
+    #[test]
+    fn whisper_distinguishes_overwriting_media_from_filling_the_eighth_slot() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut v = sample();
+        v.phase = 3;
+        v.dest = 7;
+        v.staged.resize(8, v.offered[0].clone());
+        v.staged[6].name = "Media".into();
+        v.staged[6].id = Some(84);
+        v.staged[7].id = None;
+        v.staged[7].name = "---".into();
+        v.staged[7].detail.clear();
+        let label = |ui: &Ui, from: usize, to: usize| {
+            ui.canvas
+                .data()
+                .chunks_exact(1280 * 4)
+                .take(to)
+                .skip(from)
+                .flat_map(|row| row[18 * 4..306 * 4].iter().copied())
+                .collect::<Vec<_>>()
+        };
+        ui.update(&View::Lesson(v.clone()), 1, None);
+        let empty = label(&ui, 7, 42);
+        let seven = label(&ui, 42, 77);
+        let hit = |ui: &Ui, y: f32| ui.hit((100. / 1280., y / 720.), false);
+        assert_eq!(hit(&ui, 367.), Some(Intent::Move(7)));
+        assert_eq!(hit(&ui, 329.), Some(Intent::Move(6)));
+        v.dest = 6;
+        ui.update(&View::Lesson(v.clone()), 2, None);
+        assert_ne!(label(&ui, 7, 42), empty);
+        assert_eq!(label(&ui, 42, 77), seven);
+        v.dest = 7;
+        v.phase = 4;
+        v.staged[7].id = Some(37);
+        v.staged[7].name = "Megido".into();
+        ui.update(&View::Lesson(v), 3, None);
+        assert_ne!(label(&ui, 42, 77), seven);
+        assert_eq!(hit(&ui, 367.), None);
     }
 
     #[test]
