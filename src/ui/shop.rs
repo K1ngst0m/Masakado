@@ -67,9 +67,10 @@ impl Ui {
         item: &crate::shop::Item,
         equipped: Option<&crate::shop::Item>,
         active: bool,
-        equipment: bool,
+        page: &crate::shop::Shop,
         summary: bool,
     ) {
+        let equipment = page.equipment;
         let [x, y, w, h] = b;
         let r = x + w;
         let top = y + (h - 24) / 2;
@@ -182,6 +183,38 @@ impl Ui {
                     );
                 }
             } else {
+                let amount = if item.promotion && !page.sale {
+                    // Keep the price right aligned even when NEW and SALE coexist.
+                    let bx = r - 187;
+                    let by = top + 3;
+                    if self
+                        .art
+                        .sprite(&mut self.canvas, "shop", 0, 148, [bx, by, 55, 18], 1.)
+                    {
+                        self.art.sprite(
+                            &mut self.canvas,
+                            "shop",
+                            0,
+                            150,
+                            [bx + 1, by + 1, 53, 16],
+                            1.,
+                        );
+                        self.art.sprite(
+                            &mut self.canvas,
+                            "shop",
+                            0,
+                            147,
+                            [bx + 10, by + 3, 40, 12],
+                            1.,
+                        );
+                    } else {
+                        self.rect([bx, by, 55, 18], 0xef1821, 255);
+                        self.iv_name([bx, by, 55, 18], PAPER, "SALE", 0.5);
+                    }
+                    [r - 130, top, 53, 24]
+                } else {
+                    amount
+                };
                 self.iv_number(
                     amount,
                     if active { 0xffffff } else { 0x444444 },
@@ -278,7 +311,7 @@ impl Ui {
         }
         y += 28;
         if let Some(item) = summary {
-            self.shop_line([x, y, width, 36], item, None, false, v.equipment, true);
+            self.shop_line([x, y, width, 36], item, None, false, v, true);
             for dy in 0..36 {
                 self.rect([right, y + dy, 22, 1], 0, 255);
                 self.rect([right, y + dy, 21 - dy / 2, 1], 0xff9c00, 255);
@@ -320,7 +353,7 @@ impl Ui {
             let active = n == v.row && !sort && !message && !appraisal;
             let lift = if active { 10 } else { 0 };
             let b = [x - lift, y, width + lift, step];
-            self.shop_line(b, item, v.equipped.as_ref(), active, v.equipment, false);
+            self.shop_line(b, item, v.equipped.as_ref(), active, v, false);
             if matches!(v.tag, "shop_list" | "equipment") {
                 self.hits.push((b, Intent::Move(n + v.start)));
             }

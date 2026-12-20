@@ -479,6 +479,7 @@ impl Atlas {
             ("NUMBERFONT", &[2]),
             ("saveload", &[0]),
             ("quest", &[0]),
+            ("shop", &[0]),
             ("fusion", &[0]),
         ] {
             let Some(raw) = read(t, &format!("tex/{bank}.ttd")) else {
@@ -493,6 +494,7 @@ impl Atlas {
                 for (index, r) in meta.entries.chunks_exact(20).enumerate() {
                     if (bank == "entry" && !matches!(index, 23 | 41..=43))
                         || (bank == "event" && !matches!(index, 5..=8 | 17..=20 | 30 | 48))
+                        || (bank == "shop" && !matches!(index, 147 | 148 | 150))
                     {
                         continue;
                     }
@@ -516,7 +518,9 @@ impl Atlas {
                         continue;
                     }
                     if let Some(mut pic) = tile(&img, r) {
-                        if bank == "entry" {
+                        if bank == "shop" && index == 148 {
+                            pic = tint(pic, [239, 24, 33]);
+                        } else if bank == "entry" {
                             pic = tint(pic, if index == 23 { [255, 171, 0] } else { [0; 3] });
                         } else if bank == "event" {
                             let tone = match index {

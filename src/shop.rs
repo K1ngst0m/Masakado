@@ -16,6 +16,7 @@ pub struct Item {
     pub armor: Option<[u16; 2]>,
     pub price: u32,
     pub new: bool,
+    pub promotion: bool,
     pub icon: u16,
     pub worn: bool,
     record: u32,
@@ -47,10 +48,10 @@ impl Item {
     }
     pub fn equipped(m: &Memory, s: u32, k: usize) -> Option<Self> {
         let id = half(m, s + 0x90 + 2 * k as u32)?;
-        Item::read(m, s, id, false, false)
+        Item::read(m, s, id, false)
     }
 
-    fn read(m: &Memory, s: u32, id: u16, new: bool, sale: bool) -> Option<Self> {
+    fn read(m: &Memory, s: u32, id: u16, sale: bool) -> Option<Self> {
         let (section, stride, first, price_at) = match id {
             1..=60 => (1, 128, 1, 120),
             61..=830 => (2, 168, 61, 156),
@@ -111,7 +112,8 @@ impl Item {
             price: m.plain_read32(record + price_at + if sale { 4 } else { 0 })?,
             worn,
             icon,
-            new,
+            new: false,
+            promotion: false,
             record,
             power,
             gun_range: if kind == 3 && !sale {
@@ -153,6 +155,18 @@ pub struct Shop {
     pub keys: Vec<Action>,
     pub help: [String; 2],
     pub tag: &'static str,
+}
+
+// USA 23095c (selling) and 231010 (buying). The list carries the
+// percentage paid, not the discount. Round per unit before applying
+// the difficulty multiplier and multiplying by the requested quantity.
+fn unit_price(base: u32, flags: u16, triple: bool) -> Option<u32> {
+    let price = if flags & 2 != 0 {
+        base.checked_mul(u32::from((flags >> 2) & 0xff))? / 100
+    } else {
+        base
+    };
+    price.checked_mul(if triple { 3 } else { 1 })
 }
 
 /// The live limit includes both free inventory space and affordability.
@@ -241,7 +255,7 @@ impl Shop {
         let mut items = Vec::with_capacity(visible as usize);
         for i in start..start + visible {
             let id = half(m, c + 0x1e7c + 2 * (offsets[k] + i))?;
-            items.push(Item::read(m, s, id, false, false)?);
+            items.push(Item::read(m, s, id, false)?);
         }
         let keys = match read_actions(m, true) {
             Some(View::Actions(a)) => a,
@@ -328,7 +342,7 @@ impl Shop {
                 page.count = n as usize;
                 for i in 0..n.min(10) {
                     let at = q + 0x9d1c + 8 * i;
-                    let mut item = Item::read(m, s, half(m, at + 2)?, false, false)?;
+                    let mut item = Item::read(m, s, half(m, at + 2)?, false)?;
                     item.have = u32::from(half(m, at + 4)?);
                     page.items.push(item);
                 }
@@ -366,7 +380,7 @@ impl Shop {
                 page.fitting = k < 7;
                 if k < 7 {
                     let id = half(m, s + 0x90 + 2 * k)?;
-                    page.equipped = Item::read(m, s, id, false, false);
+                    page.equipped = Item::read(m, s, id, false);
                 }
                 let grid = q + 0x890 + 0x74 * k;
                 let visible = m.plain_read32(grid + 0x10)?;
@@ -387,15 +401,15 @@ impl Shop {
                 page.start = start as usize;
                 page.row = row as usize;
                 page.count = count as usize;
+                let triple = !page.sale && byte(m, s + 0x24bb0)? == 2;
                 for i in start..start + visible {
                     let at = q + 0xc94 + 0x1002 * k + 4 * i;
-                    page.items.push(Item::read(
-                        m,
-                        s,
-                        half(m, at)?,
-                        half(m, at + 2)? == 1,
-                        page.sale,
-                    )?);
+                    let mut item = Item::read(m, s, half(m, at)?, page.sale)?;
+                    let flags = half(m, at + 2)?;
+                    item.new = flags & 1 != 0;
+                    item.promotion = flags & 2 != 0;
+                    item.price = unit_price(item.price, flags, triple)?;
+                    page.items.push(item);
                 }
                 if mode == 8 {
                     let z = ptr(m, 0x43dd24)?;
@@ -487,6 +501,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn promotions_follow_the_item_not_the_tab_and_round_before_quantity() {
+        let rifle = unit_price(12760, 0x011a, false).unwrap();
+        assert_eq!(rifle, 8932);
+        assert_eq!(unit_price(10170, 0x011b, false), Some(7119));
+        assert_eq!(unit_price(7330, 1, false), Some(7330));
+        assert_eq!(unit_price(15, 0x011a, true), Some(30));
+        assert_eq!(unit_price(15, 0x011a, false), Some(10));
+        assert_eq!(unit_price(15, (150 << 2) | 2, false), Some(22));
+        assert_eq!(
+            Quote::read(2, 1, 1, rifle, 14787, false).unwrap().projected,
+            5855
+        );
+        assert_eq!(
+            Quote::read(6, 1, 1, rifle, 9000, false).unwrap().projected,
+            68
+        );
+        assert_eq!(
+            Quote::read(2, 3, 8, unit_price(15, 0x011a, false).unwrap(), 250, false)
+                .unwrap()
+                .projected,
+            220
+        );
+    }
+
+    #[test]
     fn quote_expires_before_debit_or_equip_can_apply_the_price_twice() {
         for phase in 0..=10 {
             let q = Quote::read(phase, 2, 8, 300, 2601, false);
@@ -530,6 +569,7 @@ mod tests {
                     armor: None,
                     price: 15,
                     new: false,
+                    promotion: false,
                     icon: 1,
                     worn: false
                 };
