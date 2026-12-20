@@ -8,6 +8,73 @@ thread_local! {
     static SIGN_OVER_MAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+// A close elevator can project above and to the left of the display.
+// The icon and the extending Enter ribbon are independent draws, even
+// while the floor question replaces the field controls. Both share the
+// same centre of the marker, 35 units across and 18 down the ribbon.
+pub(super) fn fit_near_sign(
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT, REG_TEXTURE_CONFIG};
+    if vertices.len() != 4
+        || regs[REG_TEXTURE_CONFIG] & 1 == 0
+        || regs[REG_TEXTURE0_FORMAT] & 15 != 13
+    {
+        return;
+    }
+    let [x, y, z, _] = vertices[0][0];
+    let [r, b, t, _] = vertices[3][0];
+    let [u, v, ..] = vertices[3][2];
+    let (width, height, cx, cy) = match regs[REG_TEXTURE0_DIMENSIONS] {
+        0x0100_0040 if (0.16..=1.).contains(&u) => (192. * u, 48., 35., 18.),
+        0x0040_0040 if u == 1. && (y - b - 50.).abs() < 0.01 => (50., 50., 25., 25.),
+        0x0040_0040 if u == 1. => (48., 48., 24., 24.),
+        _ => return,
+    };
+    if (y - b - height).abs() > 0.01
+        || v != 1.
+        || vertices[0][2][..2] != [0., 0.]
+        || vertices[1][0][0] != x
+        || vertices[1][0][2] != z
+    {
+        return;
+    }
+    let (dx, dz) = (r - x, t - z);
+    let length = dx.hypot(dz);
+    if (length - width).abs() > 0.02 {
+        return;
+    }
+    let (dx, dz) = (dx / length, dz / length);
+    let [mx, my, mz] = [x + cx * dx, y - cy, z + cx * dz];
+    let dot = |[a, b, c, d]: [f32; 4]| a * mx + b * my + c * mz + d;
+    let m = &vs.float_uniforms;
+    let depth = dot(m[3]);
+    if depth <= 0. {
+        return;
+    }
+    // Limit a close icon to 22% of the display height. Base the scale on
+    // projected size, so the idle bob doesn't pulse against the top edge.
+    let height = 50. * m[0][1] / depth;
+    if height <= 0.44 {
+        return;
+    }
+    // Ease in only towards the upper left. The ordinary right-hand
+    // ladder prompt uses its own fit around the stationary marker.
+    let approach = (dot(m[0]).min(dot(m[1])) / depth).clamp(0., 1.);
+    let scale = (0.44 / height).max(1. - approach).max(0.55);
+    if scale >= 1. || !scale.is_finite() {
+        return;
+    }
+    let anchor = [mx + 40. * dx, my - 25., mz + 40. * dz];
+    for vertex in vertices {
+        for (p, a) in vertex[0].iter_mut().zip(anchor) {
+            *p = a + (*p - a) * scale;
+        }
+    }
+}
+
 pub(crate) fn observe_field(
     aspect: f32,
     regs: &[u32],
@@ -19,16 +86,18 @@ pub(crate) fn observe_field(
         return;
     }
     let dimensions = regs[REG_TEXTURE0_DIMENSIONS];
+    let [x, y, z, _] = vertices[0][0];
+    let [u, v, w, _] = vertices[1][0];
     let height = match dimensions {
+        0x0040_0040 if (y - v - 50.).abs() < 0.1 => 50.,
         0x0100_0080 => 120.,
         0x0100_0040 | 0x0040_0040 => 48.,
         _ => return,
     };
-    let [x, y, z, _] = vertices[0][0];
-    let [u, v, w, _] = vertices[1][0];
     if (y - v - height).abs() > 0.1 || x != u || z != w {
         return;
     }
+    fit_near_sign(regs, vs, vertices);
     if dimensions == 0x0100_0040 {
         fit_ladder_strip(vs, vertices);
     }
@@ -499,6 +568,53 @@ mod tests {
                 observe_field(aspect, &regs, &vs, &mut quad);
                 assert_eq!(quad, original);
                 assert_eq!(SIGN_OVER_MAP.replace(false), covered);
+            }
+        }
+    }
+
+    #[test]
+    fn elevator_stays_attached_as_the_ribbon_expands_and_the_floor_picker_opens() {
+        use zakuro_gpu::registers::REG_TEXTURE0_FORMAT;
+        // 173-hare, f4119. The unscaled marker runs off both edges.
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[0] = [0., 2.5993195, -0.1732694, -687.89014];
+        vs.float_uniforms[3] = [0., -0.06651192, -0.9977856, -803.94135];
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_FORMAT] = 13;
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            vs.float_uniforms[1] = [-1.62818, 0., 0., 65.12628].map(|a| a * 1.6 / aspect);
+            let make = |x: f32, y: f32, w: f32, h: f32, end: f32| {
+                [(0., 0.), (0., 1.), (1., 0.), (1., 1.)].map(|(s, t)| {
+                    let mut a = [[0.; 4]; 16];
+                    a[0] = [x + s * w, y - t * h, -1000., 1.];
+                    a[2] = [s * end, t, 0., 1.];
+                    a
+                })
+            };
+            for i in 1..=6 {
+                let w = i as f32 * 32.;
+                let mut marker = make(-85., 282.51172, 50., 50., 1.);
+                let mut ribbon = make(-95., 275.51172, w, 48., w / 192.);
+                for (dims, quad) in [(0x0040_0040, &mut marker), (0x0100_0040, &mut ribbon)] {
+                    regs[REG_TEXTURE0_DIMENSIONS] = dims;
+                    let mut in_dialogue = *quad;
+                    observe_dialogue(aspect, &regs, &vs, &mut in_dialogue);
+                    observe_field(aspect, &regs, &vs, quad);
+                    assert_eq!(in_dialogue, *quad);
+                    for v in quad {
+                        let [x, y, z, _] = v[0];
+                        let dot = |[a, b, c, d]: [f32; 4]| a * x + b * y + c * z + d;
+                        for k in 0..2 {
+                            assert!(dot(vs.float_uniforms[k]).abs() < dot(vs.float_uniforms[3]));
+                        }
+                    }
+                }
+                let scale = (marker[3][0][0] - marker[0][0][0]) / 50.;
+                assert!((0.55..1.).contains(&scale));
+                assert!((ribbon[3][0][0] - ribbon[0][0][0] - scale * w).abs() < 0.001);
+                assert!((marker[0][0][0] - ribbon[0][0][0] - scale * 10.).abs() < 0.001);
+                assert!((marker[0][0][1] - ribbon[0][0][1] - scale * 7.).abs() < 0.001);
             }
         }
     }

@@ -53,7 +53,11 @@ pub(crate) fn observe_dialogue(
     use zakuro_gpu::registers::{
         REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
     };
-    if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
+    if vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
+        super::navigator::fit_near_sign(regs, vs, vertices);
+        return;
+    }
+    if vertices.len() != 4 {
         return;
     }
     let [x, y, z, _] = vertices[0][0];
