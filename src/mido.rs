@@ -38,6 +38,7 @@ pub struct Page {
     pub upcoming: Vec<u16>,
     pub candidates: Vec<Entry>,
     pub staged: Vec<Entry>,
+    pub inherited: [bool; 8],
     pub help: [String; 2],
     pub keys: Vec<Action>,
 }
@@ -753,6 +754,7 @@ impl Page {
             results: vec![],
             candidates: vec![],
             staged: vec![],
+            inherited: [false; 8],
             help: [0x4d0, 0x510].map(|off| string(m, root + off, 64).unwrap_or_default()),
             keys,
         };
@@ -1052,23 +1054,30 @@ impl Page {
                 };
                 v.candidates = source.into_iter().map(entry).collect::<Option<_>>()?;
                 v.staged = staged.into_iter().map(entry).collect::<Option<_>>()?;
-                v.row = if confirm && !shortcut {
-                    // After End the status widget owns the read-only skill
-                    // cursor. F retains the slot from the preceding setup.
-                    // During entry an older widget can still be on screen.
-                    let cursor = ptr(m, 0x44e190).and_then(|h| {
-                        let n = m.plain_read32(h + 0x4f0)? as usize;
-                        let selected = m.plain_read32(h + 0x4f4)? as usize;
-                        (half(m, h + 0x47e)? == id
-                            && n == v.staged.len()
-                            && selected < n
-                            && staged_matches(m, h, &v.staged))
-                        .then_some(selected)
+                v.row = row;
+                if confirm {
+                    // On both automatic and manual confirmation the status
+                    // widget owns the cursor and per-slot inheritance marks.
+                    // Its previous list can survive X Change and re-entry.
+                    let status = ptr(m, 0x44e190).filter(|&h| {
+                        half(m, h + 0x47e) == Some(id)
+                            && m.plain_read32(h + 0x4f0) == Some(v.staged.len() as u32)
+                            && staged_matches(m, h, &v.staged)
                     });
-                    cursor.unwrap_or(w(0x91c0)? as usize)
-                } else {
-                    row
-                };
+                    if let Some(h) = status {
+                        for (i, inherited) in
+                            v.inherited.iter_mut().take(v.staged.len()).enumerate()
+                        {
+                            *inherited = byte(m, h + 0x4c2 + i as u32)? != 0;
+                        }
+                    }
+                    if !shortcut {
+                        v.row = status
+                            .and_then(|h| m.plain_read32(h + 0x4f4))
+                            .filter(|&r| (r as usize) < v.staged.len())
+                            .unwrap_or(w(0x91c0)?) as usize;
+                    }
+                }
                 let source = if confirm { &v.staged } else { &v.candidates };
                 v.rows = source.iter().map(|e| e.name.clone()).collect();
                 if let Some(e) = source.get(v.row) {
