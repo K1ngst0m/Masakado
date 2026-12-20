@@ -67,7 +67,7 @@ impl Stock {
     ) -> Option<Self> {
         let owner = match (mode, read(g.checked_add(0x66c)?)?) {
             (26, 2 | 3) => Owner::Swap,
-            (21, 8) => Owner::Revive,
+            (20, 5) | (21, 8) => Owner::Revive,
             _ => return None,
         };
         Self::read_grid(g, s, sort, owner, read)
@@ -357,6 +357,35 @@ mod tests {
             assert_eq!(g.recipients, Some(1 << 4));
             assert_eq!(g.source, None);
             assert!(Stock::battle(26, 0x100, 0x1000, None, read).is_none());
+        }
+    }
+
+    #[test]
+    fn samarecarm_uses_the_fourth_reserve_and_rejects_the_old_item_grid() {
+        // Sarasvati moves the cursor to Zouchouten, leaving the vacant
+        // party slot and all surviving stock members unavailable.
+        let read = |p| {
+            Some(match p {
+                0xa194 => 0x0a0508ff,
+                _ => match p - 0x100 {
+                    0x1c => 8,
+                    0x66c => 5,
+                    0x28 => 9,
+                    0xa28 | 0x754 => 1,
+                    0xa50 => 3,
+                    k @ 0x738..=0x780 if (k - 0x738) % 8 == 0 => {
+                        [8, 1, 5, 6, 7, 4, 2, 3, 0, u32::MAX][((k - 0x738) / 8) as usize]
+                    }
+                    _ => 0,
+                },
+            })
+        };
+        let g = Stock::battle(20, 0x100, 0x1000, None, read).unwrap();
+        assert_eq!(g.selected, Some(Cell::Stock(3)));
+        assert_eq!(g.order[3], Some(6));
+        assert_eq!(g.recipients, Some(1 << 7));
+        for mode in [21, 26] {
+            assert!(Stock::battle(mode, 0x100, 0x1000, None, read).is_none());
         }
     }
 

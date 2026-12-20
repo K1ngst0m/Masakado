@@ -198,7 +198,7 @@ impl Status {
             match m.plain_read32(q + 8)? {
                 6 => return Self::enemies(m, q),
                 7 => 20, // Analyze → Demon uses the camp Status grid.
-                mode @ (21 | 26) => return Self::battle_roster(m, q, mode),
+                mode @ (20 | 21 | 26) => return Self::battle_roster(m, q, mode),
                 _ => return None,
             }
         };
@@ -365,13 +365,13 @@ impl Status {
         })
     }
 
-    // Battle Swap and Revival Leaf use the stock and status controllers without
+    // Battle Swap and revival skills/items use the stock and status controllers without
     // allocating Camp. Its action strip persists after the roster closes.
     fn battle_roster(m: &Memory, q: u32, mode: u32) -> Option<Self> {
         let g = ptr(m, 0x43dcf0)?;
         let s = ptr(m, 0x43e2ac)?;
         let grid = Stock::battle(mode, g, s, ptr(m, 0x43dd24), |a| m.plain_read32(a))?;
-        let action = if mode == 21 {
+        let action = if matches!(mode, 20 | 21) {
             Exchange::Revive(q)
         } else {
             Exchange::Battle

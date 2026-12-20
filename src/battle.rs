@@ -300,6 +300,24 @@ fn skill_window(count: usize, start: usize, row: usize) -> Option<std::ops::Rang
     Some(start..(start + 6).min(count))
 }
 
+// The stock picker retains the caster’s skill row. Its index includes
+// Attack and, for a gun-equipped Flynn, Shoot.
+fn skill_ids(m: &Memory, q: u32, actor: u32, count: usize) -> Option<(Vec<u32>, usize)> {
+    if actor >= 4 {
+        return None;
+    }
+    let mut ids = Vec::new();
+    for i in 0..8 {
+        let id = half(m, q + 0x3dc + 16 * actor + 2 * i)? as u32;
+        if id == 0 || id == 65535 {
+            break;
+        }
+        ids.push(id);
+    }
+    let basic = count.checked_sub(ids.len())?;
+    (basic == 1 || (actor == 0 && basic == 2)).then_some((ids, basic))
+}
+
 fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<Entry>, usize)> {
     let actor = battle.actor as u32;
     let state = ptr(m, 0x43e2ac)?;
@@ -318,19 +336,10 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
     let count = m.plain_read32(q + 0x1f4)? as usize;
     let row = m.plain_read32(q + 0x1f8)? as usize;
     let window = skill_window(count, m.plain_read32(q + 0x1fc)? as usize, row)?;
-    let mut ids = Vec::new();
-    for i in 0..8 {
-        let id = half(m, q + 0x3dc + 16 * actor + 2 * i)? as u32;
-        if id == 0 || id == 65535 {
-            break;
-        }
-        ids.push(id);
-    }
+    let (ids, basic) = skill_ids(m, q, actor, count)?;
     let mut labels = vec![Entry::basic("Attack", 7)];
-    match count.checked_sub(ids.len())? {
-        1 => {}
-        2 if actor == 0 => labels.push(Entry::basic("Shoot", 8)),
-        _ => return None,
+    if basic == 2 {
+        labels.push(Entry::basic("Shoot", 8));
     }
     let mut patients = None;
     for id in ids {
@@ -562,9 +571,28 @@ fn battle_item(m: &Memory, q: u32, index: u32, (base, n): (u32, u32)) -> Option<
     (u32::from(half(m, record + 96)?) == id).then_some((id, record))
 }
 
-// Mode 21 owns a separate grid. Q+2f4 keeps the absolute item index
-// while the cursor moves through the party, stock or a detail tab.
+// Keep the selected command independent of the current roster focus.
 pub(crate) fn revival_help(m: &Memory, s: u32, q: u32) -> Option<[String; 2]> {
+    if m.plain_read32(q + 8)? == 20 {
+        let actor = m.plain_read32(q + 0x1c)?;
+        let count = m.plain_read32(q + 0x1f4)? as usize;
+        let row = m.plain_read32(q + 0x1f8)? as usize;
+        let window = skill_window(count, m.plain_read32(q + 0x1fc)? as usize, row)?;
+        let (ids, basic) = skill_ids(m, q, actor, count)?;
+        let id = *ids.get((window.start + row).checked_sub(basic)?)?;
+        let (name, base) = skill(m, id)?;
+        let delta = m.plain_read32(q + 0x430 + 4 * actor)? as i32;
+        let cost = if (-9999..0).contains(&delta) {
+            delta.unsigned_abs()
+        } else if actor == 0 {
+            ranked_mp(m, id, base, hero_rank(m, s, id))?
+        } else {
+            DemonCost::read(m, s)?.apply(base)
+        };
+        let help = skill_help(m, id).unwrap_or_default();
+        return Some([format!("{name}    {cost} MP"), help.replace('\n', "    ")]);
+    }
+    // Mode 21 keeps the absolute item index even when stock is reordered.
     let index = m.plain_read32(q + 0x2f4)?;
     if index >= m.plain_read32(q + 0x2bc)?.min(124) {
         return None;
