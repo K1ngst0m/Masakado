@@ -40,18 +40,23 @@ fn recipe(m: &Memory, f: u32, result: u16) -> Option<u32> {
     })
 }
 
-fn eligible_slot(m: &Memory, s: u32, id: u16) -> Option<u32> {
+fn stock_slot(m: &Memory, s: u32, id: u16) -> Option<u32> {
     for i in 0..24 {
         let slot = u32::from(byte(m, s + 0x917c + i)?);
         if slot >= 24 {
-            break;
+            continue;
         }
         let at = s + 0x604 * slot;
-        if half(m, at + 0x162)? == id && half(m, at + 0x160)? & 0x404 == 0 {
+        if half(m, at + 0x162)? == id {
             return Some(at);
         }
     }
     None
+}
+
+fn eligible_slot(m: &Memory, s: u32, id: u16) -> Option<u32> {
+    let at = stock_slot(m, s, id)?;
+    (half(m, at + 0x160)? & 0x404 == 0).then_some(at)
 }
 
 // The list, cards and detail sheet all call 0x29ba58. Every parent
@@ -82,6 +87,10 @@ pub(super) fn entry(m: &Memory, f: u32, s: u32, id: u16) -> Option<Demon> {
     let mut d = Demon::read(m, id)?;
     if !revealed(m, f, s, id) {
         d.name = "???".into();
+    } else {
+        // A result can still be inspected while already owned. Keep its
+        // recipe level and mark ownership independently of parent eligibility.
+        d.stock = stock_slot(m, s, id).is_some();
     }
     Some(d)
 }

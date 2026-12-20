@@ -172,6 +172,9 @@ impl Ui {
     fn special_components(&mut self, v: &Page) {
         let notice = v.tag == "fusion_special_notice";
         self.fusion_band("Special", v);
+        if v.results.first().is_some_and(|d| d.stock) {
+            self.iv_name([105, 220, 96, 22], LIME, "In stock", 0.);
+        }
         // The native heading already contains the result's level and name.
         self.iv_name(
             [204, 220, 306, 22],
@@ -743,7 +746,13 @@ impl Ui {
             self.rect([x + 3, y + 3, 193, 305], 0x070709, 255);
             self.text(
                 [x + 3, y + 2, 193, 35],
-                if on { LIME } else { PAPER },
+                if d.stock {
+                    0xb0b0b0
+                } else if on {
+                    LIME
+                } else {
+                    PAPER
+                },
                 30.,
                 &d.name,
             );
@@ -828,7 +837,12 @@ impl Ui {
                         &d.level.to_string(),
                     );
                     self.iv_name([x + 122, yy + 9, 98, 22], fg, &d.race, 0.);
-                    self.iv_text([x + 223, yy + 7, 141, 26], fg, &d.name, 0.);
+                    let name_ink = match (d.stock, on) {
+                        (true, true) => 0xb0b0b0,
+                        (true, false) => 0x606060,
+                        _ => fg,
+                    };
+                    self.iv_text([x + 223, yy + 7, 141, 26], name_ink, &d.name, 0.);
                     if v.unregistered[i] {
                         self.fusion_new(x + 365, yy + 10, 60);
                     }
@@ -999,6 +1013,39 @@ mod tests {
                 assert_eq!(pixel.alpha(), 255);
                 assert!(pixel.red() <= 255 - fade);
             }
+        }
+    }
+    #[test]
+    fn owned_special_result_can_still_be_inspected_in_both_layouts() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let result = Demon {
+            name: "Black Frost".into(),
+            stock: true,
+            ..sample()
+        };
+        let mut page = Page {
+            tag: "fusion_result",
+            phase: 26,
+            special: true,
+            total: 1,
+            rows: vec![result.name.clone()],
+            results: vec![result],
+            unregistered: vec![false],
+            ..Default::default()
+        };
+        for (tick, horizontal, intent) in [(1, false, Intent::Move(0)), (2, true, Intent::Camp(0))]
+        {
+            page.horizontal = horizontal;
+            let view = View::Mido(page.clone());
+            ui.update(&view, tick, None);
+            let hit = ui.hit(
+                (170. / 1280., if horizontal { 160. } else { 75. } / 720.),
+                false,
+            );
+            assert_eq!(hit, Some(intent));
+            let mut input = InputState::default();
+            Controls::default().apply(&view, &mut input, hit);
+            assert_eq!(input.buttons, Pad::A);
         }
     }
     #[test]
