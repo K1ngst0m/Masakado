@@ -310,7 +310,12 @@ impl Ui {
                 // read-only lists above it and retire all entry hit boxes.
                 for (i, e) in entries.iter().enumerate().skip(first).take(5) {
                     let y = top + (i - first) as i32 * step;
-                    self.inherit_skill(e, [right, y, width, step - 1], i == v.row, false);
+                    self.inherit_skill(
+                        e,
+                        [right, y, width, step - 1],
+                        i == v.row,
+                        v.staged.iter().any(|s| s.id == e.id),
+                    );
                 }
                 return;
             }
@@ -365,7 +370,11 @@ impl Ui {
                     e,
                     b,
                     focus,
-                    !confirm && v.staged.iter().any(|s| s.id == e.id),
+                    if confirm {
+                        v.inherited[i]
+                    } else {
+                        v.staged.iter().any(|s| s.id == e.id)
+                    },
                 );
                 self.hits.push((b, Intent::Move(i)));
             }
@@ -528,7 +537,7 @@ impl Ui {
         let h = (216 / count).min(38);
         for (i, e) in v.staged.iter().take(8).enumerate() {
             let y = 246 + i as i32 * h;
-            self.inherit_skill(e, [0, y, 520, h - 1], false, false);
+            self.inherit_skill(e, [0, y, 520, h - 1], i == v.row, v.inherited[i]);
             self.rect([0, y + h - 1, 520, 1], 0x666666, 255);
         }
         // Use the space below a short pledge for its affinity and range.
