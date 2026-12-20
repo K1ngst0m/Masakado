@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Masakado</title>
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#23252b"/><stop offset="1" stop-color="#090a0d"/>
+    </linearGradient>
+    <linearGradient id="silver" x2="0.3" y2="1">
+      <stop stop-color="#fffce7"/><stop offset=".57" stop-color="#ddd9c7"/><stop offset="1" stop-color="#999a95"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="492" height="492" rx="107" fill="url(#ink)"/>
+  <rect x="23" y="23" width="466" height="466" rx="96" fill="none" stroke="#a9a28b" stroke-width="5"/>
+  <circle cx="256" cy="247" r="152" fill="#a9231a"/>
+  <path fill="#eb4b25" d="M106 222A152 152 0 0 1 408 247L266 274Z"/>
+  <path fill="#15151a" d="M80 72 256 209 432 72 383 275 330 227 256 294 182 227 129 275Z"/>
+  <path fill="url(#silver)" d="M67 63 256 186 445 63 391 193 352 206 372 141 256 239 140 141 160 206 121 193Z"/>
+  <path fill="url(#silver)" d="M79 227 167 181 256 263 345 181 433 227 402 233 448 370 367 335 335 256 256 341 177 256 145 335 64 370 110 233Z"/>
+  <path fill="#101116" d="m108 372 81-65 67 60 67-60 81 65-148 83Z"/>
+  <path fill="url(#silver)" d="m113 387 68-50 75 57 75-57 68 50-73-18-70 66-70-66Z"/>
+  <path fill="#ff672d" d="m256 284-23-25 23-23 23 23Z"/>
+</svg>

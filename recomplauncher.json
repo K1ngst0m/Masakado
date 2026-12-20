@@ -1,0 +1,273 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Masakado",
+  "repo": "K1ngst0m/Masakado",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your decrypted USA copy of Shin Megami Tensei IV (.3ds or .cci)",
+      "help": "Choose the original USA cartridge dump (CTR-P-AMXE). Masakado checks the game and its revision before opening your saves.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "3ds",
+            "cci"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "00040000000E5C00"
+        ]
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "masakado.exe",
+      "masakado",
+      "Masakado-x86_64.AppImage"
+    ],
+    "args": [
+      "--game",
+      "{input:game}"
+    ]
+  },
+  "saves": [
+    "{data}/user"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{data}/user"
+      }
+    ],
+    "backups": [
+      {
+        "path": "{data}/backups"
+      }
+    ],
+    "settings": [
+      {
+        "path": "{data}"
+      }
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [
+        {
+          "path": "{data}/settings.toml"
+        }
+      ],
+      "new": {
+        "fullscreen": "false",
+        "follow_launcher": "true",
+        "resolution": "2",
+        "aspect": "\"16:10\"",
+        "interpolation": "true",
+        "volume": "100",
+        "mute": "false"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "screen",
+      "label": "Window mode",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "fullscreen": "false",
+            "follow_launcher": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "fullscreen": "true",
+            "follow_launcher": "false"
+          }
+        },
+        {
+          "label": "Follow Launcher",
+          "set": {
+            "fullscreen": "false",
+            "follow_launcher": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "false",
+        "follow_launcher": "true"
+      },
+      "help": "Use L3 or F6 during play to change display settings or quit.",
+      "group": "Display"
+    },
+    {
+      "id": "resolution",
+      "label": "Internal resolution",
+      "choices": [
+        {
+          "label": "1x",
+          "set": {
+            "resolution": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "resolution": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "resolution": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "resolution": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "resolution": "2"
+      },
+      "group": "Display"
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect ratio",
+      "choices": [
+        {
+          "label": "5:3",
+          "set": {
+            "aspect": "\"5:3\""
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "aspect": "\"16:9\""
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "aspect": "\"21:9\""
+          }
+        },
+        {
+          "label": "16:10",
+          "set": {
+            "aspect": "\"16:10\""
+          }
+        }
+      ],
+      "defaults": {
+        "aspect": "\"16:10\""
+      },
+      "group": "Display"
+    },
+    {
+      "id": "interpolation",
+      "label": "Frame interpolation",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "interpolation": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "interpolation": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "interpolation": "true"
+      },
+      "help": "Smooths presentation without speeding up game logic.",
+      "group": "Display"
+    },
+    {
+      "id": "volume",
+      "label": "Master volume",
+      "slider": {
+        "key": "volume",
+        "min": 0,
+        "max": 100,
+        "step": 5
+      },
+      "defaults": {
+        "volume": "100"
+      },
+      "group": "Sound"
+    },
+    {
+      "id": "mute",
+      "label": "Mute",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mute": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mute": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mute": "false"
+      },
+      "group": "Sound"
+    }
+  ],
+  "prepare": {
+    "program": [
+      "masakado.exe",
+      "masakado",
+      "Masakado-x86_64.AppImage"
+    ],
+    "args": [
+      "--prepare",
+      "--game",
+      "{input:game}"
+    ],
+    "label": "Checking your copy of Shin Megami Tensei IV",
+    "done": [
+      "{data}/setup.json"
+    ]
+  },
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Open Saves Folder",
+      "open": "saves"
+    },
+    {
+      "id": "settings",
+      "label": "Open Configuration Folder",
+      "open": "settings"
+    },
+    {
+      "id": "backups",
+      "label": "Open Backups Folder",
+      "open": "backups"
+    }
+  ]
+}
