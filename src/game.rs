@@ -301,6 +301,9 @@ impl View {
         let returning =
             matches!(self, Self::Mido(v) if matches!(v.tag, "fusion_recommended" | "mido"));
         let mut next = Self::read_after(m, returning);
+        if let (Self::Scan(old), Self::Scan(new)) = (&*self, &mut next) {
+            new.present_after(old);
+        }
         // Slot previews temporarily replace the live party. Keep the original
         // Burroughs page until the slots open, then put it aside for Cancel.
         // A title-screen Load never has a Camp page to return to.
@@ -665,8 +668,14 @@ impl View {
             ),
             Self::Mido(v) => (v.tag, v.row),
             Self::Scan(v) => (
-                if v.done { "fusion_complete" } else { "fusing" },
-                v.stamps.iter().filter(|&&n| n > 0).count(),
+                if v.display.error() {
+                    "fusion_error"
+                } else if v.display.done {
+                    "fusion_complete"
+                } else {
+                    "fusing"
+                },
+                v.display.count(),
             ),
             Self::Camp(c) => c.tag(),
             Self::PlayLog(v) => ("play_log", v.first),

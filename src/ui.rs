@@ -289,7 +289,7 @@ impl Ui {
                 for d in &v.parents {
                     self.art.prepare(title, d.id);
                 }
-                (760, v.current.unwrap_or(v.parents.len()))
+                (760, v.display.current.unwrap_or(v.parents.len()))
             }
             View::Mido(v) => {
                 for &id in &v.species {

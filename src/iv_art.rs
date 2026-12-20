@@ -509,7 +509,7 @@ impl Atlas {
                         continue;
                     }
                     if bank == "fusion"
-                        && !matches!(index, 90 | 91 | 518 | 521 | 524 | 528..=530 | 541 | 542)
+                        && !matches!(index, 90 | 91 | 494 | 495 | 497 | 498 | 518 | 521 | 522 | 524 | 528..=530 | 533..=535 | 537 | 541..=543)
                     {
                         continue;
                     }
@@ -643,7 +643,11 @@ impl Atlas {
                         if bank == "fusion" {
                             pic = match index {
                                 518 | 524 | 541 | 542 => tint(pic, [255, 171, 0]),
+                                494 | 495 => tint(pic, [128; 3]),
+                                497 | 498 | 543 => tint(pic, [237, 14, 20]),
+                                522 => tint(pic, [0; 3]),
                                 528..=530 => tint(pic, [35, 35, 35]),
+                                537 => tint(pic, [151, 232, 0]),
                                 _ => pic,
                             };
                         }
