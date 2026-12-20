@@ -6,16 +6,22 @@ use crate::{
 };
 impl Ui {
     pub(super) fn roster_exit(&mut self, sheet: &Status, age: u8) {
-        // The first five display ticks hold the full grid. Each pair
-        // thereafter advances by one column, independently of host FPS.
-        let columns = (age.saturating_sub(3) / 2).min(4);
-        if columns == 4 {
+        let offset = if sheet.summoning() {
+            // Fusion Lite's top sheet translates 120 of 240 guest pixels
+            // per tick. Do not leave a floating list over the enemy.
+            usize::from(age / 2) * self.viewport[1] as usize / 2
+        } else {
+            // Swap and revive hold for five display ticks, then one column
+            // slides away per pair of ticks.
+            usize::from(age.saturating_sub(3) / 2) * 130
+        };
+        if offset >= 520 {
             return;
         }
         self.status(sheet);
         self.hits.clear();
-        if columns != 0 {
-            let shift = usize::from(columns) * 130 * 4;
+        if offset != 0 {
+            let shift = offset * 4;
             // Include the cursor glow past the outermost card.
             for row in self.canvas.data_mut().chunks_exact_mut(1280 * 4).skip(216) {
                 let panel = &mut row[..530 * 4];
@@ -421,6 +427,43 @@ mod tests {
             s.keys.clear();
             ui.update(&View::Status(s), 2, None);
             assert!(ui.hits.is_empty() && ui.hint_hits.is_empty());
+        }
+    }
+
+    #[test]
+    fn committed_placement_tracks_the_sheet_and_drops_all_hits() {
+        for (aspect, dx) in [(1.6, 400), (16. / 9., 360)] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let View::Status(mut sheet) = swap(14, Cell::Party(1), false) else {
+                unreachable!()
+            };
+            sheet.tag = "status_transition";
+            sheet.keys.clear();
+            let Content::Roster { grid, .. } = &mut sheet.content else {
+                unreachable!()
+            };
+            grid.materials = 6;
+            let exit = |age| View::RosterExit {
+                sheet: sheet.clone(),
+                age,
+            };
+            ui.update(&exit(0), 1, None);
+            let original = ui.canvas.data().to_vec();
+            assert!(original.iter().any(|&v| v != 0));
+            ui.update(&exit(2), 2, None);
+            assert!(ui.hits.is_empty() && ui.hint_hits.is_empty());
+            for (before, after) in original
+                .chunks_exact(1280 * 4)
+                .zip(ui.canvas.data().chunks_exact(1280 * 4))
+            {
+                assert_eq!(&before[dx * 4..], &after[..(1280 - dx) * 4]);
+                assert!(after[(1280 - dx) * 4..].iter().all(|&v| v == 0));
+            }
+            for age in [4, 6, 8, 10] {
+                ui.update(&exit(age), u64::from(age) + 1, None);
+                assert!(ui.canvas.data().iter().all(|&v| v == 0));
+                assert!(ui.hits.is_empty() && ui.hint_hits.is_empty());
+            }
         }
     }
 
