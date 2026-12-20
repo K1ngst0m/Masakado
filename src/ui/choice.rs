@@ -311,6 +311,49 @@ impl Ui {
         }
         y + 60
     }
+    pub(super) fn facility(
+        &mut self,
+        rows: &[String],
+        row: usize,
+        balance: Option<&Balance>,
+        help: &crate::game::ChoiceHelp,
+        keys: &[Action],
+    ) {
+        const WIDTH: i32 = 448;
+        const RIGHT: i32 = 1258;
+        let x = RIGHT - WIDTH;
+        let y = self.choice_balance(balance);
+        let n = rows.len() as i32;
+        // The facility can hide the price and change the length of the
+        // explanation without moving any of the four answers or the key.
+        let step = 54.min((490 - y - 128) / n);
+        let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
+        self.answer_rows(&labels, row, [x, y, WIDTH, step], false);
+        let bottom = y + step * n + 6;
+        if let crate::game::ChoiceHelp::Facility(lines) = help {
+            if lines.iter().any(|line| !line.is_empty()) {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "common",
+                    0,
+                    0,
+                    [x - 4, bottom, WIDTH + 8, 76],
+                    1.,
+                );
+                let top = if lines[1].is_empty() { 22 } else { 5 };
+                for (i, line) in lines.iter().enumerate() {
+                    self.iv_text(
+                        [x + 10, bottom + top + i as i32 * 32, WIDTH - 20, 30],
+                        INK,
+                        line,
+                        0.,
+                    );
+                }
+            }
+        }
+        self.actions_at(keys, RIGHT + 4, bottom + 80);
+    }
+
     pub(super) fn choice(
         &mut self,
         rows: &[String],
@@ -319,10 +362,15 @@ impl Ui {
         battle: bool,
     ) {
         let reply_left = self.speakers.reply_left == Some(true);
-        let y = self.choice_balance(held);
+        // A three-line question in a 3D scene can sit just below
+        // the temporary hints, above the heads on the right. Paired
+        // portraits, negotiation and price quotes use their own lanes.
+        let high =
+            !battle && !reply_left && !self.speakers.paired && held.is_none() && rows.len() == 3;
+        let y = if high { 56 } else { self.choice_balance(held) };
         // The left edge of a long response shares the speaker name band.
         let available = (if reply_left { 450 } else { 491 }) - y;
-        let mut step = (available / rows.len() as i32).min(56);
+        let mut step = (available / rows.len() as i32).min(if high { 50 } else { 56 });
         let font = self.font.as_scaled(34.);
         let width = rows
             .iter()
@@ -448,6 +496,55 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_three_way_replies_and_hits_stay_above_the_guard() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        ui.choice(
+            &["Yuriko".into(), "Ring".into(), "Walk away".into()],
+            1,
+            None,
+            false,
+        );
+        let hit = |y: f32| ui.hit((1190. / 1280., y / 720.), false);
+        assert_eq!(hit(53.), None);
+        for i in 0..3 {
+            assert_eq!(hit(65. + 50. * i as f32), Some(Intent::Choice(i)));
+        }
+        assert_eq!(hit(225.), None);
+    }
+
+    #[test]
+    fn facility_keeps_the_quest_key_below_the_help_and_clear_of_the_price() {
+        for aspect in [1.6, 16. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            for row in [0, 1, 2, 3, 0] {
+                let v = View::Choice {
+                    battle: false,
+                    elevator: None,
+                    held: Some(Balance::OnScene),
+                    keys: vec![Action(Pad::Y, "Quest")],
+                    help: crate::game::ChoiceHelp::Facility([
+                        "Pay Macca to heal the party".into(),
+                        "and demons in stock.".into(),
+                    ]),
+                    rows: ["Heal", "Examine bulletin board", "Talk", "Deliver"]
+                        .map(String::from)
+                        .to_vec(),
+                    row,
+                };
+                ui.update(&v, row as u64 + 1, None);
+                let hit = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+                assert_eq!(hit(1190., 117.), None);
+                for i in 0..4 {
+                    assert_eq!(hit(950., 155. + 54. * i as f32), Some(Intent::Choice(i)));
+                }
+                assert_eq!(hit(1190., 396.), None);
+                assert_eq!(hit(1190., 461.), Some(Intent::Key(Pad::Y)));
+                assert_eq!(hit(507., 200.), None);
+            }
+        }
+    }
 
     #[test]
     fn restart_explanation_is_not_a_fourth_answer() {

@@ -205,12 +205,7 @@ impl Ui {
         }
         self.scroll_track([1227, 132, 24, 481], v.start, 10, v.total);
         for raised in [false, true] {
-            for (i, r) in v
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| (*i == v.row && v.sort.is_none()) == raised)
-            {
+            for i in (0..v.rows.len()).filter(|i| (*i == v.row && v.sort.is_none()) == raised) {
                 let y = 128 + i as i32 * step;
                 let lift = if v.sort.is_some() {
                     0
@@ -226,81 +221,89 @@ impl Ui {
                 if !v.switching && v.sort.is_none() {
                     self.hits.push((area, Intent::Move(v.start + i)));
                 }
-                if let Some(icon) = r.icon {
-                    let bounds = [x + 6, y + if r.new { 18 } else { 11 }, 26, 26];
-                    self.rect(bounds, 0, 248);
-                    self.art
-                        .sprite(&mut self.canvas, "icon", 1, icon, bounds, 1.);
-                }
-                // On the native sheet the selected callout lifts above the
-                // white type icon. Keep both visible on a compact two-line row.
-                if r.new {
-                    let yy = if raised { y - 5 } else { y };
-                    self.art
-                        .sprite(&mut self.canvas, "quest", 0, 151, [x - 5, yy, 53, 17], 1.);
-                    self.art.sprite(
-                        &mut self.canvas,
-                        "quest",
-                        0,
-                        150,
-                        [x - 3, yy + 1, 43, 15],
-                        1.,
-                    );
-                }
-                let left = x + if r.new { 49 } else { 37 };
-                let width = 1124 - left;
-                let color = if !raised {
-                    0
-                } else if r.status == "Taken" {
-                    0x91ff16
+            }
+        }
+        // The selected paper grows five pixels both ways. Paint all row
+        // backgrounds first and keep neighbouring ink in the inner 39 px.
+        // Each icon and flag belongs to the same record as its title.
+        for (i, r) in v.rows.iter().enumerate() {
+            let raised = i == v.row && v.sort.is_none();
+            let y = 128 + i as i32 * step;
+            if let Some(icon) = r.icon {
+                let bounds = if r.new {
+                    [841, y + 22, 22, 22]
                 } else {
-                    0xffffff
+                    [839, y + 11, 26, 26]
                 };
-                if r.name.len() > 20 && r.name.contains(' ') {
-                    let at = r
-                        .name
-                        .match_indices(' ')
-                        .min_by_key(|(k, _)| k.abs_diff(r.name.len() / 2))
-                        .unwrap()
-                        .0;
-                    let (a, b) = r.name.split_at(at);
-                    for (j, text) in [a, b.trim()].into_iter().enumerate() {
-                        self.iv_name([left, y + 1 + j as i32 * 22, width, 22], color, text, 0.);
-                    }
-                } else {
+                self.rect(bounds, 0, 248);
+                self.art
+                    .sprite(&mut self.canvas, "icon", 1, icon, bounds, 1.);
+            }
+            if r.new {
+                self.art
+                    .sprite(&mut self.canvas, "quest", 0, 151, [828, y + 6, 50, 15], 1.);
+                self.art
+                    .sprite(&mut self.canvas, "quest", 0, 150, [830, y + 7, 40, 13], 1.);
+            }
+            let left = 884;
+            let width = 1124 - left;
+            let color = if !raised {
+                0
+            } else if r.status == "Taken" {
+                0x91ff16
+            } else {
+                0xffffff
+            };
+            if r.name.len() > 20 && r.name.contains(' ') {
+                let at = r
+                    .name
+                    .match_indices(' ')
+                    .min_by_key(|(k, _)| k.abs_diff(r.name.len() / 2))
+                    .unwrap()
+                    .0;
+                let (a, b) = r.name.split_at(at);
+                let (top, height) = if raised { (2, 22) } else { (5, 19) };
+                for (j, text) in [a, b.trim()].into_iter().enumerate() {
                     self.iv_name(
-                        [left, y + 12, width, if raised { 25 } else { 22 }],
+                        [left, y + top + j as i32 * height, width, height],
                         color,
-                        &r.name,
+                        text,
                         0.,
                     );
                 }
-                let (plate, stamp) = match r.status {
-                    "Delivery" => (0x78208a, 144),
-                    "On Hold" => (0xb11d08, 146),
-                    "Taken" => (0x67f551, 143),
-                    "Active" => (0x67f551, 142),
-                    "Done" => (0x363536, 147),
-                    _ => continue,
-                };
-                self.rect([1130, y + 11, 93, 27], plate, 250);
-                self.art.sprite(
-                    &mut self.canvas,
-                    "partypanel",
-                    2,
-                    1,
-                    [1130, y + 11, 93, 27],
-                    0.18,
-                );
-                self.art.sprite(
-                    &mut self.canvas,
-                    "quest",
-                    0,
-                    stamp,
-                    [1130, y + 13, 93, 23],
-                    1.,
+            } else {
+                self.iv_name(
+                    [left, y + 12, width, if raised { 25 } else { 22 }],
+                    color,
+                    &r.name,
+                    0.,
                 );
             }
+            let (plate, stamp) = match r.status {
+                "Delivery" => (0x78208a, 144),
+                "On Hold" => (0xb11d08, 146),
+                "Taken" => (0x67f551, 143),
+                "Active" => (0x67f551, 142),
+                "Done" => (0x363536, 147),
+                _ => continue,
+            };
+            self.rect([1130, y + 11, 93, 27], plate, 250);
+            self.art.sprite(
+                &mut self.canvas,
+                "partypanel",
+                2,
+                1,
+                [1130, y + 11, 93, 27],
+                0.18,
+            );
+            self.art.sprite(
+                &mut self.canvas,
+                "quest",
+                0,
+                stamp,
+                [1130, y + 13, 93, 23],
+                1.,
+            );
         }
         if let Some(row) = v.sort {
             self.rect([815, 29, 447, 596], INK, 163);
