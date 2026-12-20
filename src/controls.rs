@@ -143,7 +143,8 @@ impl Controls {
         }
         // Menu transitions can still contain the old list. Retire
         // queued pointer presses without swallowing physical input.
-        if matches!(view, View::Mido(v) if v.transitioning() || v.tag == "fusion_open"
+        if matches!(view, View::RosterExit { .. })
+            || matches!(view, View::Mido(v) if v.transitioning() || v.tag == "fusion_open"
             || (matches!(v.tag,"fusion_special_notice" | "fusion_notice")
                 && !matches!(click, Some(Intent::Key(_)))))
         {

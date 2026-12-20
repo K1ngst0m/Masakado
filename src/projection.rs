@@ -140,15 +140,38 @@ fn footer_sprite(bounds: [f32; 4], z: f32, uv: [f32; 2]) -> bool {
     if z != 127. / 256. {
         return false;
     }
-    match (bounds, uv) {
-        ([-22., 219., 422., 235.], [0., 24.])
-        | ([16., 222., 32., 230.], [26., 0.])
-        | ([368., 222., 384., 230.], [44., 0.])
-        | ([36., 222., 60., 231.], [8., 11.])
-        | ([340., 222., 364., 231.], [34., 11.]) => true,
-        ([x, 222., r, 231.], [8., 0.]) => r - x == 9.,
-        ([x, 224., r, 229.], [19., 0.]) => r - x == 5.,
-        _ => false,
+    // During battle roster dismissal the pager translates by 120
+    // guest pixels per draw. Test its local bounds, including the first
+    // moving frame still submitted under the profile transform.
+    let [x, y, right, bottom] = bounds;
+    [0., 120., 240., 360., 480.].into_iter().any(|shift| {
+        match ([x + shift, y, right + shift, bottom], uv) {
+            ([-22., 219., 422., 235.], [0., 24.])
+            | ([16., 222., 32., 230.], [26., 0.])
+            | ([368., 222., 384., 230.], [44., 0.])
+            | ([36., 222., 60., 231.], [8., 11.])
+            | ([340., 222., 364., 231.], [34., 11.]) => true,
+            ([x, 222., r, 231.], [8., 0.]) => r - x == 9.,
+            ([x, 224., r, 229.], [19., 0.]) => r - x == 5.,
+            _ => false,
+        }
+    })
+}
+
+#[test]
+fn translated_pager_only_matches_the_status_strip() {
+    let z = 127. / 256.;
+    for offset in [120., 240., 360., 480.] {
+        for (x, y, w, h, uv) in [
+            (-22., 219., 444., 16., [0., 24.]),
+            (340., 222., 24., 9., [34., 11.]),
+            (368., 222., 16., 8., [44., 0.]),
+        ] {
+            let rect = [x - offset, y, x + w - offset, y + h];
+            assert!(footer_sprite(rect, z, uv));
+            assert!(!footer_sprite(rect, 125. / 256., uv));
+            assert!(!footer_sprite(rect, z, [0., 0.]));
+        }
     }
 }
 

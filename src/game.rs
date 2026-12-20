@@ -19,6 +19,10 @@ pub enum View {
     Challenges(crate::quest::Challenges),
     Shop(crate::shop::Shop),
     Status(crate::status::Status),
+    RosterExit {
+        sheet: crate::status::Status,
+        age: u8,
+    },
     Book(crate::book::Book),
     Mido(crate::mido::Page),
     Scan(crate::mido::Scan),
@@ -236,6 +240,22 @@ fn file_transition(m: &Memory) -> bool {
 }
 
 impl View {
+    // Phase 21 invalidates the cursor before the lower display starts
+    // moving. Keep the outgoing selection, help and vitals together.
+    pub(crate) fn close_roster(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::RosterExit { sheet, age } => Self::RosterExit {
+                sheet,
+                age: age.saturating_add(1),
+            },
+            Self::Status(mut sheet) if matches!(sheet.tag, "battle_revive" | "battle_swap") => {
+                sheet.keys.clear();
+                Self::RosterExit { sheet, age: 0 }
+            }
+            _ => Self::Hidden,
+        };
+    }
+
     pub fn refresh(&mut self, m: &Memory, file_menu: &mut Option<crate::camp::Camp>) {
         let returning =
             matches!(self, Self::Mido(v) if matches!(v.tag, "fusion_recommended" | "mido"));
@@ -267,6 +287,14 @@ impl View {
                 }
             }
         }
+        // G is released one display tick before its last quarter clears.
+        // Never postpone a live command or a cancel back into a list.
+        if let (Self::RosterExit { age, .. }, Self::Battle(b)) = (&mut *self, &next) {
+            if *age == 9 && b.commands.is_empty() && b.keys.is_empty() && !b.auto {
+                *age += 1;
+                return;
+            }
+        }
         // Swap slides the whole top screen in and out. Repartitioning it
         // mid-slide would split the arena and leave disconnected stat rows.
         // Returning from a detail tab reuses phase 0, but the portrait
@@ -274,7 +302,7 @@ impl View {
         if let Self::Status(page) = &mut next {
             match page.tag {
                 "swap_close" => {
-                    *self = Self::Hidden;
+                    self.close_roster();
                     return;
                 }
                 "swap_open" => {
@@ -571,6 +599,7 @@ impl View {
                 ),
             },
             Self::Status(v) => (v.tag, v.row),
+            Self::RosterExit { age, .. } => ("roster_exit", usize::from(*age)),
             Self::Shop(v) => (v.tag, v.cursor()),
             Self::Book(v) => (
                 v.tag,

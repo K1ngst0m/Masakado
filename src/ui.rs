@@ -646,6 +646,7 @@ impl Ui {
             View::PlayLog(v) => self.play_log(v),
             View::Inventory(v) => self.inventory(v),
             View::Status(v) => self.status(v),
+            View::RosterExit { sheet, age } => self.roster_exit(sheet, *age),
             View::Shop(v) => self.shop(v),
             View::Book(v) => self.book(v),
             View::Mido(v) => self.mido(v),

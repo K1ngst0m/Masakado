@@ -5,6 +5,26 @@ use crate::{
     stock::{Cell, Stock},
 };
 impl Ui {
+    pub(super) fn roster_exit(&mut self, sheet: &Status, age: u8) {
+        // The first five display ticks hold the full grid. Each pair
+        // thereafter advances by one column, independently of host FPS.
+        let columns = (age.saturating_sub(3) / 2).min(4);
+        if columns == 4 {
+            return;
+        }
+        self.status(sheet);
+        self.hits.clear();
+        if columns != 0 {
+            let shift = usize::from(columns) * 130 * 4;
+            // Include the cursor glow past the outermost card.
+            for row in self.canvas.data_mut().chunks_exact_mut(1280 * 4).skip(216) {
+                let panel = &mut row[..530 * 4];
+                panel.copy_within(shift.., 0);
+                panel[530 * 4 - shift..].fill(0);
+            }
+        }
+    }
+
     pub(super) fn status(&mut self, v: &Status) {
         match &v.content {
             Content::Enemies(grid) => {
@@ -338,6 +358,59 @@ mod tests {
                 grid,
             },
         })
+    }
+
+    #[test]
+    fn closing_roster_keeps_the_art_but_drops_clicks_and_queued_navigation() {
+        for tag in ["battle_revive", "battle_swap"] {
+            let mut ui = Ui::new(None, 1.6).unwrap();
+            let mut input = InputState::default();
+            let mut controls = Controls::default();
+            let mut v = swap(8, Cell::Stock(0), tag == "battle_revive");
+            let View::Status(s) = &mut v else {
+                unreachable!()
+            };
+            s.tag = tag;
+            s.keys.push(Action(Pad::R, "Skill"));
+            ui.inspect(1, &v, true, Pad::empty());
+            ui.update(&v, 1, None);
+            assert!(!ui.hits.is_empty());
+            assert!(!ui.hint_hits.is_empty());
+            let strip = |ui: &Ui| ui.canvas.data()[216 * 1280 * 4..672 * 1280 * 4].to_vec();
+            let old = strip(&ui);
+            controls.apply(&v, &mut input, Some(Intent::Roster(Cell::Stock(2))));
+            assert_eq!(input.buttons, Pad::RIGHT);
+            for tick in 0..11 {
+                v.close_roster();
+                ui.update(&v, 2 + tick, None);
+                assert!(ui.hits.is_empty() && ui.hint_hits.is_empty());
+                for stale in [
+                    None,
+                    Some(Intent::Key(Pad::R)),
+                    Some(Intent::Roster(Cell::Stock(0))),
+                ] {
+                    input.buttons = Pad::empty();
+                    controls.apply(&v, &mut input, stale);
+                    assert!(input.buttons.is_empty());
+                }
+                let x = match tick {
+                    0..=4 => 0,
+                    5..=6 => 130,
+                    7..=8 => 260,
+                    _ => 390,
+                };
+                for (out, before) in strip(&ui)
+                    .chunks_exact(1280 * 4)
+                    .zip(old.chunks_exact(1280 * 4))
+                {
+                    assert_eq!(&out[..(1280 - x) * 4], &before[x * 4..]);
+                    assert!(out[(1280 - x) * 4..].iter().all(|byte| *byte == 0));
+                }
+            }
+            input.buttons = Pad::B;
+            controls.apply(&v, &mut input, None);
+            assert_eq!(input.buttons, Pad::B);
+        }
     }
 
     #[test]
