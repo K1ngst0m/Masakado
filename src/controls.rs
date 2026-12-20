@@ -674,6 +674,7 @@ mod tests {
         assert_eq!(i.buttons, Pad::A);
         let choice = View::Choice {
             battle: false,
+            elevator: None,
             held: None,
             help: Default::default(),
             keys: Vec::new(),

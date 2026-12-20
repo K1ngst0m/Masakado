@@ -249,6 +249,19 @@ impl Ui {
         let x = if reply_left { 38 } else { 1258 - w };
         self.answer_rows(&labels, row, [x, y, w, step], battle);
     }
+    pub(super) fn elevator(&mut self, floor: &str, rows: &[String], row: usize) {
+        // Leave the projected Enter placard above the list and the
+        // original question below it. Keep Cancel in the guest's order.
+        let n = rows.len() as i32;
+        let step = (350 / n).min(56);
+        let y = (476 - n * step).min(244);
+        let w = 352;
+        let x = 1258 - w;
+        self.rect([x - 4, y - 48, w + 8, 48], 0x050607, 249);
+        self.iv_text([x + 6, y - 41, w - 12, 29], PAPER, floor, 0.5);
+        let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
+        self.answer_rows(&labels, row, [x, y, w, step], false);
+    }
     pub(super) fn skill_answers(&mut self, rows: &[String], row: usize) {
         // The right side also holds the proposed skill, beginning at y=305.
         // Leave space for the raised cursor beside a right-facing portrait.
@@ -310,11 +323,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn elevator_moves_the_click_regions_with_the_list_and_clears_them_on_exit() {
+        for aspect in [1.6, 16. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let v = View::Choice {
+                battle: false,
+                elevator: Some("Reverse Hills - B7F".into()),
+                held: None,
+                help: Default::default(),
+                keys: vec![],
+                rows: vec!["B8F".into(), "B9F".into(), "Cancel".into()],
+                row: 0,
+            };
+            ui.update(&v, 1, None);
+            let at = |ui: &Ui, y: f32| ui.hit((1100. / 1280., y / 720.), false);
+            for y in [90., 150., 226., 243., 412.] {
+                assert_eq!(at(&ui, y), None);
+            }
+            for (y, row) in [(244., 0), (299., 0), (300., 1), (355., 1), (411., 2)] {
+                assert_eq!(at(&ui, y), Some(Intent::Choice(row)));
+            }
+            let mut input = zakuro_core::services::hid::InputState::default();
+            crate::controls::Controls::default().apply(&v, &mut input, at(&ui, 325.));
+            assert_eq!(input.buttons, Pad::DOWN);
+            ui.update(&View::Hidden, 2, None);
+            assert_eq!(at(&ui, 325.), None);
+        }
+    }
+
+    #[test]
     fn replies_clear_the_portrait_and_release_the_old_hit_boxes() {
         for aspect in [1.6, 16. / 9., 21. / 9.] {
             let mut ui = Ui::new(None, aspect).unwrap();
             let v = View::Choice {
                 battle: false,
+                elevator: None,
                 held: None,
                 help: Default::default(),
                 keys: vec![Action(Pad::R, "Hide text"), Action(Pad::A, "OK")],

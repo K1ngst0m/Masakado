@@ -36,6 +36,7 @@ pub enum View {
     ResultNext,
     Choice {
         battle: bool,
+        elevator: Option<String>,
         held: Option<Balance>,
         help: [String; 2],
         keys: Vec<Action>,
@@ -907,14 +908,61 @@ pub(crate) fn choices(m: &Memory) -> Option<View> {
             help = [0x4d0, 0x510].map(|o| string(m, p + o, 64).unwrap_or_default());
         }
     }
+    let battle = ptr(m, 0x439ca8).is_some();
+    let elevator = if !battle && held.is_none() && elevator_choices(&rows) {
+        // The mapper still shows the departure floor behind the choices.
+        // Destination floors need not be contiguous or in numeric order.
+        ptr(m, 0x44cdf0)
+            .and_then(|p| string(m, p + 0x122a8, 96))
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
     Some(View::Choice {
-        battle: ptr(m, 0x439ca8).is_some(),
+        battle,
+        elevator,
         held,
         rows,
         row,
         keys,
         help,
     })
+}
+
+fn elevator_choices(rows: &[String]) -> bool {
+    let Some((cancel, floors)) = rows.split_last() else {
+        return false;
+    };
+    cancel == "Cancel"
+        && !floors.is_empty()
+        && floors.iter().all(|floor| {
+            let label = floor.strip_prefix('B').unwrap_or(floor);
+            label
+                .strip_suffix('F')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+#[test]
+fn elevator_uses_the_live_list_including_basements_and_skipped_floors() {
+    assert!(elevator_choices(&["54F".into(), "Cancel".into()]));
+    assert!(elevator_choices(&[
+        "B8F".into(),
+        "B9F".into(),
+        "Cancel".into()
+    ]));
+    assert!(elevator_choices(&[
+        "43F".into(),
+        "1F".into(),
+        "B2F".into(),
+        "Cancel".into()
+    ]));
+    assert!(!elevator_choices(&["Cancel".into()]));
+    assert!(!elevator_choices(&[
+        "Take the tunnel".into(),
+        "Cancel".into()
+    ]));
+    assert!(!elevator_choices(&["54F".into(), "No".into()]));
 }
 
 fn answer_lines(count: usize, codes: impl Iterator<Item = Option<u16>>) -> Option<Vec<String>> {

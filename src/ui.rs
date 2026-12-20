@@ -673,6 +673,7 @@ impl Ui {
             View::Engage(phase) => self.engage(*phase),
             View::Choice {
                 battle,
+                elevator,
                 held,
                 rows,
                 row,
@@ -687,7 +688,11 @@ impl Ui {
                 } else {
                     self.actions(keys);
                 }
-                self.choice(rows, *row, held.as_ref(), *battle);
+                if let Some(floor) = elevator {
+                    self.elevator(floor, rows, *row);
+                } else {
+                    self.choice(rows, *row, held.as_ref(), *battle);
+                }
             }
             View::Title {
                 row,
