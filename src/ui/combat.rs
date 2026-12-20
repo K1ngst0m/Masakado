@@ -315,7 +315,8 @@ impl Ui {
                 if p.escort {
                     self.art.eye(&mut self.canvas, p.id, eye, 1.);
                 } else {
-                    self.art.eye_key(&mut self.canvas, p.portrait(), eye, 1.);
+                    self.art
+                        .eye_key(&mut self.canvas, self.art.guest_key(p.id), eye, 1.);
                 }
             }
             self.iv_name(
@@ -418,8 +419,8 @@ impl Ui {
         if let (Some(p), Some(y)) = (b.partner.as_ref().filter(|p| p.escort), formation.partner_y) {
             self.escort_strip(p, 38, y);
         } else if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
-            let acting = b.actor == 4 && (b.mode == 31 || b.auto && b.mode == 32);
-            let eye = p.portrait();
+            let acting = b.partner_acting();
+            let eye = self.art.guest_key(p.id);
             self.rect([38, y, 270, 30], 0, 235);
             let left = if eye != 0
                 && self
@@ -446,7 +447,13 @@ impl Ui {
                 );
             }
             self.iv_name([left, y + 4, 178 - left, 22], 0xffffff, &p.name, 0.);
-            self.partner_hp(p, 182, y, 76, 41);
+            let digits = if p.max_hp >= 1000 { 56 } else { 41 };
+            self.partner_hp(p, 182, y, 117 - digits, digits);
+            // Party commands dim the guest row. Leave HP readable, especially
+            // the red zero. Only an actual assist earns the green frame.
+            if p.hp == 0 || b.command_actor().is_some() {
+                self.rect([38, y, 144, 30], 0, if p.hp == 0 { 137 } else { 76 });
+            }
             if let Some(label) = self.feedback.visible.labels[8] {
                 label.draw(&self.art, &mut self.canvas, 324, y + 15, 110);
             }
@@ -703,6 +710,33 @@ mod tests {
             Controls::default().apply(&v, &mut state, None);
             assert_eq!(state.buttons, Pad::RIGHT);
         }
+    }
+
+    #[test]
+    fn partner_focus_expires_with_the_assist_even_if_actor_is_still_four() {
+        let mut b = Battle {
+            mode: 31,
+            actor: 4,
+            ..Default::default()
+        };
+        assert!(!b.partner_acting());
+        b.partner = Some(crate::battle::Partner {
+            id: 92,
+            escort: false,
+            name: String::new(),
+            hp: 2500,
+            max_hp: 2500,
+        });
+        assert!(b.partner_acting());
+        b.mode = 32;
+        assert!(!b.partner_acting());
+        b.auto = true;
+        assert!(b.partner_acting());
+        b.mode = 30;
+        assert!(!b.partner_acting());
+        b.mode = 31;
+        b.partner.as_mut().unwrap().hp = 0;
+        assert!(!b.partner_acting());
     }
 
     #[test]

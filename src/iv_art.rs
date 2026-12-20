@@ -431,8 +431,25 @@ fn models(t: &Title) -> Option<HashMap<u16, u16>> {
     map.insert(0, 0);
     Some(map)
 }
+// GuestParamData advertises an 84-byte stat block. The USA records also
+// carry an eight-byte trailer whose final halfword selects the bust and eye.
+fn guest_face(data: &[u8], section: usize) -> Option<u16> {
+    if data.get(..4)? != b"TBCR" || section >= word(data.get(..12)?, 8) as usize {
+        return None;
+    }
+    let offset = 12 + section * 4;
+    let pos =
+        (word(data, 4) as usize).checked_add(word(data.get(..offset + 4)?, offset) as usize)?;
+    let row = data.get(pos..)?.get(..108)?;
+    if &row[..4] != b"TBL1" || word(row, 8) != 84 || word(row, 4) < 92 || word(row, 4) % 92 != 0 {
+        return None;
+    }
+    half(row, 16 + 90).checked_add(1)
+}
+
 #[derive(Default)]
 pub struct Atlas {
+    guest_faces: HashMap<u16, u16>,
     eyes: Vec<Option<Pixmap>>,
     sprites: HashMap<&'static str, HashMap<(u16, u16), Pixmap>>,
     captions: HashMap<(&'static str, bool), [u16; 2]>,
@@ -443,6 +460,10 @@ pub struct Atlas {
     afflicted: HashMap<(u16, [u8; 3]), Pixmap>,
 }
 impl Atlas {
+    pub(crate) fn guest_key(&self, id: u16) -> u16 {
+        self.guest_faces.get(&id).copied().unwrap_or(0)
+    }
+
     pub(crate) fn layer(&self, bank: &str, group: u16, index: u16) -> Option<&Pixmap> {
         self.sprites.get(bank)?.get(&(group, index))
     }
@@ -452,14 +473,18 @@ impl Atlas {
             bust: read(t, "tex/stbustup.ttd").unwrap_or_default(),
             ..Self::default()
         };
-        // The three Samurai use fixed bust groups, independent of the
-        // single shared guest species in the save. Load their card crops once.
-        for group in 456..=458 {
-            if let Some(face) = a.bust_crop(t, group) {
-                a.sprites
-                    .entry("stbustup")
-                    .or_default()
-                    .insert((group, 1), face);
+        if let Some(data) = read(t, "battle/GuestParamData.tbb") {
+            for (section, id) in crate::battle::GUEST_IDS.into_iter().enumerate() {
+                let Some(group) = guest_face(&data, section) else {
+                    continue;
+                };
+                a.guest_faces.insert(id, group);
+                if let Some(face) = a.bust_crop(t, group) {
+                    a.sprites
+                        .entry("stbustup")
+                        .or_default()
+                        .insert((group, 1), face);
+                }
             }
         }
         for (bank, groups) in [
@@ -1021,5 +1046,26 @@ mod scaled_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod guest_tests {
+    use super::*;
+    #[test]
+    fn guest_model_is_in_the_trailer_not_the_nominal_stat_stride() {
+        let mut buf = [0u8; 124];
+        buf[0..4].copy_from_slice(b"TBCR");
+        buf[4] = 16;
+        buf[8] = 1;
+        buf[16..20].copy_from_slice(b"TBL1");
+        buf[20] = 92;
+        buf[24] = 84;
+        buf[122..].copy_from_slice(&459u16.to_le_bytes());
+        assert_eq!(guest_face(&buf, 0), Some(460));
+        assert_eq!(guest_face(&buf, 1), None);
+        assert_eq!(guest_face(&buf[..123], 0), None);
+        buf[20] = 84;
+        assert_eq!(guest_face(&buf, 0), None);
     }
 }
