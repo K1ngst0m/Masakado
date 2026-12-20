@@ -754,6 +754,31 @@ impl Battle {
             return None;
         }
         let mode = m.plain_read32(q + 8)?;
+        // The placement strip (including Zoom) lingers over the Summon
+        // cut-in until the next turn. There is no longer a grid to control.
+        if mode == 27
+            && ptr(m, 0x43dcf0).is_some_and(|g| !matches!(m.plain_read32(g + 0x1c), Some(14 | 21)))
+        {
+            return Some(View::Hidden);
+        }
+        if matches!(mode, 27..=29 | 16 | 17)
+            && ptr(m, 0x43da2c)
+                .is_some_and(|r| matches!(m.plain_read32(r + 0x49c), Some(0x70004 | 0x80004)))
+        {
+            let mut b = Self::panel(m, q, mode)?;
+            // A new stock index is published before its card appears.
+            // Respect the live vacancy bytes, not the old formation.
+            if mode == 27 && ptr(m, 0x43dcf0).is_some() {
+                // The outgoing command sheet precedes the new stock.
+                // Still show the actual parents until they are removed.
+                b.order = [None; 4];
+                return Some(View::Battle(b));
+            }
+            b.members
+                .retain(|(slot, _)| byte(m, q + 0x891 + *slot as u32) != Some(1));
+            b.order = [None; 4];
+            return Some(View::Battle(b));
+        }
         // The dialogue strip persists between negotiations and partner
         // lines. Hide text is valid even during an OK-only handoff.
         if let Some(r) = ptr(m, 0x43da2c) {

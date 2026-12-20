@@ -97,7 +97,12 @@ impl Ui {
                     Content::Skills { future, .. } => ("SKILLS", 8, future.as_deref()),
                     _ => ("EQUIPMENT", 7, None),
                 };
-                self.sheet_label(title);
+                self.sheet_label(match v.tag {
+                    "lite_result" => "Result",
+                    "lite_parent_1" => "1st",
+                    "lite_parent_2" => "2nd",
+                    _ => title,
+                });
                 self.tab_arrows(&v.keys);
                 let step = if let Some(icons) = future {
                     self.learnable(icons);
@@ -114,7 +119,12 @@ impl Ui {
                     if let Some(e) = entries.get(i) {
                         let x = if i == v.row { 0 } else { 12 };
                         let b = [x, y, 510 - x, step - 2];
-                        self.move_row(e, b, i == v.row);
+                        if matches!(&v.content,Content::Skills{inherited,..} if *inherited & (1<<i)!=0)
+                        {
+                            self.inherited_row(e, b, i == v.row);
+                        } else {
+                            self.move_row(e, b, i == v.row);
+                        }
                         self.hits.push((b, Intent::Move(i)));
                     }
                 }
@@ -185,7 +195,11 @@ impl Ui {
                 }
             }
         }
-        if matches!(v.content, Content::Dismiss { .. }) {
+        if matches!(&v.content,Content::Roster{grid,..} if grid.materials.count_ones()==2) {
+            if v.tag == "lite_place" {
+                self.actions_at(&v.keys, 518, 216);
+            }
+        } else if matches!(v.content, Content::Dismiss { .. }) {
             self.actions_at(&v.keys, 515, 438);
         } else if matches!(v.content, Content::Profile { .. }) {
             self.actions_at(&v.keys, 515, 676);
@@ -209,29 +223,45 @@ impl Ui {
     ) {
         // Keep the guest's ability sheet, resistances and full portrait.
         // The roster only occupies the area below its vitals.
-        let party_h = if grid.compact { 44 } else { 80 };
-        let bar = 248 + party_h;
+        let place = grid.materials.count_ones() == 2;
+        let party_h = if grid.compact {
+            44
+        } else if place {
+            60
+        } else {
+            80
+        };
+        let party_top = if place { 258 } else { 248 };
+        let bar = party_top + party_h;
         let top = bar + 29;
-        let bands =
-            super::roster::stock_bands(&grid.order, 611 - top, if grid.compact { 44 } else { 82 });
-        self.rect([0, 216, 520, 504], 0, 255);
+        let bands = super::roster::stock_bands(
+            &grid.order,
+            if place { 473 - top } else { 611 - top },
+            if grid.compact { 44 } else { 82 },
+        );
+        self.rect([0, 216, 520, if place { 258 } else { 504 }], 0, 255);
         // Cache only the static paper. Preserve destination coordinates on
         // the first draw so the sampler rounds identically on later frames.
-        let area = tiny_skia::IntRect::from_xywh(0, 247, 520, 365).unwrap();
-        if let Some(bg) = &self.panel.roster {
-            let stride = self.canvas.width() as usize * 4;
-            let width = bg.width() as usize * 4;
-            let dst = &mut self.canvas.data_mut()[area.y() as usize * stride..];
-            for (out, src) in dst
-                .chunks_exact_mut(stride)
-                .zip(bg.data().chunks_exact(width))
-            {
-                out[..width].copy_from_slice(src);
-            }
-        } else {
+        if place {
             self.art
-                .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 247, 520, 365], 1.);
-            self.panel.roster = self.canvas.clone_rect(area);
+                .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 257, 520, 216], 1.);
+        } else {
+            let area = tiny_skia::IntRect::from_xywh(0, 247, 520, 365).unwrap();
+            if let Some(bg) = &self.panel.roster {
+                let stride = self.canvas.width() as usize * 4;
+                let width = bg.width() as usize * 4;
+                let dst = &mut self.canvas.data_mut()[area.y() as usize * stride..];
+                for (out, src) in dst
+                    .chunks_exact_mut(stride)
+                    .zip(bg.data().chunks_exact(width))
+                {
+                    out[..width].copy_from_slice(src);
+                }
+            } else {
+                self.art
+                    .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 247, 520, 365], 1.);
+                self.panel.roster = self.canvas.clone_rect(area);
+            }
         }
         for (x, part) in [(0, 30), (260, 31)] {
             self.art.sprite(
@@ -239,11 +269,11 @@ impl Ui {
                 "partypanel",
                 0,
                 part,
-                [x, 216, 260, 31],
+                [x, 216, 260, party_top - 217],
                 1.,
             );
         }
-        self.iv_text([0, 216, 520, 30], 0, "Party", 0.5);
+        self.iv_text([0, 216, 520, party_top - 218], 0, "Party", 0.5);
         self.rect([0, bar, 520, 27], 0, 255);
         self.iv_name([160, bar + 3, 200, 22], 0xffffff, "Stock", 0.5);
         let n = grid.order.iter().flatten().count();
@@ -256,7 +286,7 @@ impl Ui {
         let mut cursor = None;
         for (i, slot) in slots.enumerate() {
             let (y, h, cell) = if i < 4 {
-                (248, party_h - 2, Cell::Party(i))
+                (party_top, party_h - 2, Cell::Party(i))
             } else {
                 let (y, step) = bands[i / 4 - 1];
                 (top + y, step - 2, Cell::Stock(i - 4))
@@ -264,6 +294,12 @@ impl Ui {
             let x = 3 + 129 * (i as i32 % 4);
             let area = [x, y, 127, h];
             self.roster_card(grid, cell, area, slot);
+            if grid.materials & (1 << i) != 0 {
+                let h = area[3].min(24);
+                let mark = [x + 57, y + area[3] - h, 68, h];
+                self.rect(mark, 0, 224);
+                self.iv_name(mark, 0xd0ff55, if place { "Fuse" } else { "1st" }, 0.5);
+            }
             if slot.is_some() && grid.group_target(cell) {
                 if grid.phase == 20 {
                     self.rect(area, 0x36e7ff, 108);
@@ -310,6 +346,7 @@ mod tests {
             row: 0,
             help: Default::default(),
             content: Content::Skills {
+                inherited: 0,
                 future: None,
                 entries: vec![crate::battle::Entry {
                     name: "Fang Breaker".into(),
@@ -332,6 +369,7 @@ mod tests {
 
     fn swap(phase: u32, selected: Cell, compact: bool) -> View {
         let grid = Stock {
+            materials: 0,
             compact,
             capacity: 24,
             party: [Some(1), None, Some(0)],
@@ -358,6 +396,32 @@ mod tests {
                 grid,
             },
         })
+    }
+
+    #[test]
+    fn fusion_placement_leaves_room_for_the_guest_and_retires_hits_on_commit() {
+        for compact in [true, false] {
+            let mut ui = Ui::new(None, 1.6).unwrap();
+            let View::Status(mut s) = swap(8, Cell::Party(2), compact) else {
+                unreachable!()
+            };
+            s.tag = "lite_place";
+            s.keys = vec![Action(Pad::Y, "Zoom out")];
+            let Content::Roster { grid, .. } = &mut s.content else {
+                unreachable!()
+            };
+            grid.materials = 6;
+            ui.update(&View::Status(s.clone()), 1, None);
+            assert_eq!(
+                ui.hit((300. / 1280., 280. / 720.), false),
+                Some(Intent::Roster(Cell::Party(2)))
+            );
+            assert!(ui.canvas.data()[489 * 1280 * 4..].iter().all(|&b| b == 0));
+            s.tag = "status_transition";
+            s.keys.clear();
+            ui.update(&View::Status(s), 2, None);
+            assert!(ui.hits.is_empty() && ui.hint_hits.is_empty());
+        }
     }
 
     #[test]

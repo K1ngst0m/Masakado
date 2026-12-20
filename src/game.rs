@@ -533,7 +533,8 @@ impl View {
         if let (Self::Status(sheet), Self::Hidden | Self::Actions(_) | Self::Status(_)) =
             (&mut *self, &next)
         {
-            if ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18)) == Some(20)
+            if (ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18)) == Some(20)
+                || ptr(m, 0x439ca8).and_then(|b| m.plain_read32(b + 0x54a8)) == Some(27))
                 && (matches!(&next,Self::Status(v) if v.tag=="status_transition")
                     || matches!(
                         ptr(m, 0x43dcf0).and_then(|g| m.plain_read32(g + 0x1c)),

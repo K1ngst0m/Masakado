@@ -30,6 +30,7 @@ pub enum Content {
         grid: Stock,
     },
     Skills {
+        inherited: u8,
         entries: Vec<Entry>,
         future: Option<Vec<Option<u16>>>,
     },
@@ -198,7 +199,7 @@ impl Status {
             match m.plain_read32(q + 8)? {
                 6 => return Self::enemies(m, q),
                 7 => 20, // Analyze → Demon uses the camp Status grid.
-                mode @ (20 | 21 | 26) => return Self::battle_roster(m, q, mode),
+                mode @ (20 | 21 | 26 | 27) => return Self::battle_roster(m, q, mode),
                 _ => return None,
             }
         };
@@ -370,13 +371,119 @@ impl Status {
     fn battle_roster(m: &Memory, q: u32, mode: u32) -> Option<Self> {
         let g = ptr(m, 0x43dcf0)?;
         let s = ptr(m, 0x43e2ac)?;
+        // After confirmation G can linger over the battle even after
+        // the character sheet has left the top screen.
+        if mode == 27
+            && match m.plain_read32(g + 0x1c)? {
+                14 => m.plain_read32(g + 0x18)? > 6,
+                // The exit phase also runs when opening a detail tab. Only
+                // release to battle when we came from the summon animation.
+                21 => m.plain_read32(g + 0x24)? == 14,
+                _ => false,
+            }
+        {
+            return None;
+        }
         let grid = Stock::battle(mode, g, s, ptr(m, 0x43dd24), |a| m.plain_read32(a))?;
+        if mode == 27 {
+            return Self::lite(m, g, s, grid);
+        }
         let action = if matches!(mode, 20 | 21) {
             Exchange::Revive(q)
         } else {
             Exchange::Battle
         };
         Self::exchange_grid(m, g, s, grid, action)
+    }
+
+    fn lite(m: &Memory, g: u32, s: u32, mut grid: Stock) -> Option<Self> {
+        let h = ptr(m, 0x44e190)?;
+        let mut keys = match read_actions(m, true) {
+            Some(View::Actions(keys)) => keys,
+            _ => Vec::new(),
+        };
+        let placement = m.plain_read32(g + 0x66c)? == 11;
+        // The controller retains both IDs after Back. Only the count
+        // commits a parent, and the stock permutation can still change.
+        let count = m.plain_read32(g + 0xb3c)?;
+        if count > 2 {
+            return None;
+        }
+        let tab = byte(m, h + 0x3fc)?;
+        if !placement
+            && tab != 0
+            && !matches!(grid.phase, 0 | 21)
+            && m.plain_read32(g + 0x24)? == 21
+        {
+            let id = half(m, h + 0x47e)?;
+            let name = crate::mido::Demon::read(m, id)
+                .map(|d| d.name)
+                .unwrap_or_default();
+            let mut page = Self::detail(m, s, h, name, keys)?;
+            if count == 2 && page.tag != "status_transition" {
+                if let Content::Skills { inherited, .. } = &mut page.content {
+                    page.tag = match byte(m, g + 0xb42)? {
+                        0 => "lite_parent_1",
+                        1 => "lite_parent_2",
+                        2 => "lite_result",
+                        _ => return None,
+                    };
+                    if page.tag == "lite_result" {
+                        for i in 0..8 {
+                            if byte(m, h + 0x4c2 + i)? == 1 {
+                                *inherited |= 1 << i;
+                            }
+                        }
+                    }
+                }
+            }
+            return Some(page);
+        }
+        let slots = Self::roster(m, s, &grid)?;
+        for p in 0..count {
+            let species = half(m, g + 0xb34 + p * 4)?;
+            if let Some(i) = slots
+                .iter()
+                .position(|slot| slot.as_ref().is_some_and(|v| v.species == species))
+            {
+                grid.materials |= 1 << i;
+                if count == 1 {
+                    grid.source = Some(if i < 4 {
+                        Cell::Party(i)
+                    } else {
+                        Cell::Stock(i - 4)
+                    });
+                }
+            }
+        }
+        let row = grid
+            .sort
+            .or_else(|| grid.selected.map(Cell::index))
+            .unwrap_or(0);
+        let root = ptr(m, 0x43da2c)?;
+        let help = [0x4d0, 0x510].map(|o| string(m, root + o, 64).unwrap_or_default());
+        let tag = match grid.phase {
+            _ if matches!(m.plain_read32(h + 0x400)?, 1 | 2) => {
+                keys.clear();
+                "status_transition"
+            }
+            15 => "lite_sort",
+            8 if placement => "lite_place",
+            8 if count == 0 => "lite_first",
+            8 => "lite_second",
+            _ => {
+                keys.clear();
+                "status_transition"
+            }
+        };
+        Some(Self {
+            tag,
+            name: String::new(),
+            keys,
+            help,
+            row,
+            content: Content::Roster { slots, grid },
+        })
     }
 
     fn roster(m: &Memory, s: u32, grid: &Stock) -> Option<Vec<Option<Hero>>> {
@@ -522,6 +629,7 @@ impl Status {
                     "status_skills",
                     row,
                     Content::Skills {
+                        inherited: 0,
                         entries,
                         future: (!hero).then_some(future),
                     },
