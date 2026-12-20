@@ -1002,6 +1002,41 @@ mod tests {
         }
     }
     #[test]
+    fn switched_results_use_absolute_hits_after_scrolling() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut page = Page {
+            tag: "fusion_result",
+            phase: 11,
+            total: 34,
+            start: 3,
+            row: 0,
+            horizontal: true,
+            rows: vec!["Name".into(); 4],
+            results: vec![sample(); 4],
+            unregistered: vec![false, true, true, true],
+            ..Page::default()
+        };
+        for (tick, (horizontal, first, row, x, y, goal, key)) in [
+            (true, 3, 0, 310., 200., Intent::Camp(4), Pad::RIGHT),
+            (false, 0, 3, 160., 190., Intent::Move(3), Pad::A),
+            (true, 3, 2, 80., 200., Intent::Camp(3), Pad::LEFT),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            page.horizontal = horizontal;
+            page.start = first;
+            page.row = row;
+            let view = View::Mido(page.clone());
+            ui.update(&view, 10 + tick as u64, None);
+            let hit = ui.hit((x / 1280., y / 720.), false);
+            assert_eq!(hit, Some(goal));
+            let mut input = InputState::default();
+            Controls::default().apply(&view, &mut input, hit);
+            assert_eq!(input.buttons, key);
+        }
+    }
+    #[test]
     fn recommendation_hits_follow_the_right_hand_paper_and_only_live_rows() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut page = Page {
