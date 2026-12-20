@@ -297,7 +297,7 @@ impl Ui {
                 frame = Some(area);
             }
             let subdued = (focus.is_some() && !actor && b.target.is_none())
-                || (b.mode == 31 && b.actor == 4 && b.partner.is_some());
+                || (b.mode == 31 && b.partner_acting());
             self.card_panel(i, area, h, b.order[i], target, subdued);
             match b.target {
                 Some(crate::battle::AllyTarget::Single(_)) => {
@@ -351,8 +351,10 @@ impl Ui {
         }
         // Keep the cut-in inside the existing portrait band. Leave all
         // four vitals, the battlefield and the partner's own HP visible.
-        if let (Some(partner), Some(left)) = (&b.partner, b.partner_x) {
-            let key = partner.portrait();
+        if let (Some(partner), Some(left)) =
+            (&b.partner, b.partner_x.filter(|_| b.partner_acting()))
+        {
+            let key = self.art.guest_key(partner.id);
             if let Some(pic) = self.art.layer("stbustup", key, 1) {
                 let area = formation.partner_bounds(left, pic.width(), pic.height());
                 self.rect(area, 0xffffff, 255);

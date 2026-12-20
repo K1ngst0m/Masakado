@@ -393,6 +393,10 @@ fn skills(m: &Memory, q: u32, battle: &mut Battle, target: bool) -> Option<(Vec<
     labels.drain(..window.start);
     Some((labels, row))
 }
+// NPC table keys in GuestParamData section order. The last two sections
+// are in reverse NPC order and have one level record apiece.
+pub(crate) const GUEST_IDS: [u16; 5] = [3, 4, 5, 93, 92];
+
 // The guest fights independently. Never include this slot in party navigation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Partner {
@@ -442,25 +446,16 @@ impl Partner {
             max_hp,
         })
     }
-    pub fn portrait(&self) -> u16 {
-        match self.id {
-            3 => 457,
-            4 => 456,
-            5 => 458,
-            _ => 0,
-        }
-    }
-
     fn read(m: &Memory) -> Option<Self> {
         let s = ptr(m, 0x43e2ac)?;
         let guest = s + 0x9198;
-        // 1201 is shared by the Samurai. The NPC ID follows their entire record.
+        // 1201 is shared by every combat partner. The NPC ID follows their entire record.
         let species = half(m, guest + 0x46)?;
         if species != 1201 {
             return Self::escort(m, s);
         }
         let id = half(m, s + 0x979c)?;
-        if !(3..=5).contains(&id) {
+        if !GUEST_IDS.contains(&id) {
             return None;
         }
         let index = u32::from(id - 2);
@@ -716,6 +711,12 @@ fn auto_battle(m: &Memory) -> bool {
 }
 
 impl Battle {
+    pub(crate) fn partner_acting(&self) -> bool {
+        self.actor == 4
+            && (self.mode == 31 || self.auto && self.mode == 32)
+            && self.partner.as_ref().is_some_and(|p| !p.escort && p.hp > 0)
+    }
+
     pub(crate) fn command_actor(&self) -> Option<usize> {
         // Next leaves the outgoing actor lit through phase 23. Its menu
         // already closed, so this phase must stay out of the input path.
