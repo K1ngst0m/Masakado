@@ -365,8 +365,8 @@ impl Ui {
         // A three-line question in a 3D scene can sit just below
         // the temporary hints, above the heads on the right. Paired
         // portraits, negotiation and price quotes use their own lanes.
-        let high =
-            !battle && !reply_left && !self.speakers.paired && held.is_none() && rows.len() == 3;
+        let plain_right = !battle && !reply_left && !self.speakers.paired && held.is_none();
+        let high = plain_right && rows.len() == 3;
         let y = if high { 56 } else { self.choice_balance(held) };
         // The left edge of a long response shares the speaker name band.
         let available = (if reply_left { 450 } else { 491 }) - y;
@@ -413,15 +413,22 @@ impl Ui {
                 labels = rows.iter().map(|s| vec![s.as_str()]).collect();
             }
         }
+        let x = if reply_left { LEFT } else { 1258 - w };
+        // Wide file lists can reach the face in the middle of the terminal.
+        // Fit the whole selection, including its raised lip, in the band
+        // below the chin and above the dialogue tail. Never follow the row.
+        let crosses_centre = x - 16 < 640 + 92;
         // Keep the passive face visible as well. Reserve the band above
         // the nameplate for short replies and grow longer lists upward.
         let y = if self.speakers.paired && !battle && held.is_none() {
             let nameplate = 360 + self.viewport[1] * (165 - 120) / 240;
             y.max(nameplate - 26 - step * rows.len() as i32)
+        } else if plain_right && rows.len() == 4 && crosses_centre {
+            step = 47;
+            236
         } else {
             y
         };
-        let x = if reply_left { LEFT } else { 1258 - w };
         self.answer_rows(&labels, row, [x, y, w, step], battle);
     }
     pub(super) fn elevator(&mut self, floor: &str, rows: &[String], row: usize) {
@@ -514,6 +521,38 @@ mod tests {
         assert_eq!(hit(225.), None);
     }
 
+    #[test]
+    fn wide_four_way_list_keeps_the_chin_and_dialogue_tail_clear() {
+        let rows = [
+            "First",
+            "Second",
+            "The demon summoning program rumor.",
+            "None",
+        ]
+        .map(String::from);
+        for aspect in [1.6, 16. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            for row in [0, 2, 3, 0] {
+                ui.hits.clear();
+                ui.motion.advance(204, row, 1);
+                ui.choice(&rows, row, None, false);
+                let hit = |y: f32| ui.hit((960. / 1280., y / 720.), false);
+                assert_eq!(hit(100.), None);
+                assert_eq!(hit(225.), None);
+                for i in 0..4 {
+                    assert_eq!(hit(254. + i as f32 * 47.), Some(Intent::Choice(i)));
+                }
+                assert_eq!(hit(430.), None);
+            }
+            // Short answers confined to the side still use their old position.
+            ui.hits.clear();
+            ui.choice(&["A", "B", "C", "D"].map(String::from), 0, None, false);
+            assert_eq!(
+                ui.hit((1160. / 1280., 98. / 720.), false),
+                Some(Intent::Choice(0))
+            );
+        }
+    }
     #[test]
     fn facility_keeps_the_quest_key_below_the_help_and_clear_of_the_price() {
         for aspect in [1.6, 16. / 9.] {
