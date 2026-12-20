@@ -213,6 +213,8 @@ pub struct Editor {
 
 pub const FIRST: i32 = 123;
 pub const HEIGHT: i32 = 27;
+const FOOT: i32 = FIRST + HEIGHT * KEYS as i32 + 5;
+pub const FOOTER: [[i32; 4]; 2] = [[250, FOOT, 382, 30], [648, FOOT, 382, 30]];
 impl Editor {
     pub fn click(&self, x: i32, y: i32) -> Option<crate::settings::Command> {
         use crate::settings::Command::*;
@@ -223,13 +225,13 @@ impl Editor {
             return None;
         }
         let row = ((y - FIRST) / HEIGHT) as usize;
-        if row > KEYS {
-            return None;
+        if row >= KEYS {
+            let index = FOOTER
+                .iter()
+                .position(|&[l, t, w, h]| (l..l + w).contains(&x) && (t..t + h).contains(&y))?;
+            return Some(if index == 0 { Click(KEYS, 0) } else { Back });
         }
-        if row == KEYS && x >= 860 {
-            return Some(Back);
-        }
-        if row < KEYS && x < 520 {
+        if x < 520 {
             return None;
         }
         let pad = x >= 860;
@@ -267,9 +269,10 @@ impl Editor {
                 }
             }
             Left | Right => {
-                self.pad = !self.pad;
-                if self.pad && (BUTTONS..KEYS).contains(&self.row) {
-                    self.row = BUTTONS - 1;
+                // The four movement rows have keyboard bindings only.
+                // Never turn a horizontal move into a jump up to Mapper.
+                if !(BUTTONS..KEYS).contains(&self.row) {
+                    self.pad = !self.pad;
                 }
             }
             Click(row, dev) => {
@@ -358,6 +361,37 @@ mod tests {
         );
         assert_eq!(b.poll(|_| false, |k| k == Button::RightStick).0, Pad::A);
         assert_eq!(b.legend(Pad::ZL, Some(Default::default())), "A");
+    }
+
+    #[test]
+    fn fixed_stick_and_footer_gaps_never_start_editing_or_reset() {
+        let mut e = Editor {
+            row: BUTTONS - 1,
+            pad: true,
+            ..Default::default()
+        };
+        let mut b = Bindings::default();
+        assert!(b.bind_key(0, Key::X));
+        e.apply(Next, &mut b);
+        assert_eq!((e.row, e.pad), (KEYS, true));
+        e.apply(Previous, &mut b);
+        e.apply(Left, &mut b);
+        for i in BUTTONS..KEYS {
+            e.apply(Next, &mut b);
+            e.apply(Right, &mut b);
+            assert_eq!((e.row, e.pad), (i, false));
+            assert_eq!(e.click(875, FIRST + HEIGHT * i as i32 + 4), None);
+        }
+        for x in [82, 249, 632, 640, 647, 1030] {
+            assert_eq!(e.click(x, FOOT + 10), None);
+        }
+        assert_eq!(e.click(388, FOOT - 1), None);
+        assert_eq!(e.click(388, FOOT + 30), None);
+        assert_eq!(e.click(812, FOOT + 12), Some(Back));
+        assert_ne!(b, Bindings::default());
+        e.apply(e.click(388, FOOT + 12).unwrap(), &mut b);
+        assert_eq!(b, Bindings::default());
+        assert_eq!((e.row, e.pad, e.waiting), (KEYS, false, false));
     }
 
     #[test]

@@ -183,13 +183,13 @@ impl Ui {
         bindings: &crate::desktop::bindings::Bindings,
         pad: Option<crate::desktop::Legends>,
     ) {
-        use crate::desktop::bindings::{label, BUTTONS, FIRST, HEIGHT, KEYS};
+        use crate::desktop::bindings::{label, BUTTONS, FIRST, FOOTER, HEIGHT, KEYS};
         self.rect([75, 86, 1130, 37], 0xffa300, 255);
         for (x, title) in [(95, "Game action"), (540, "Keyboard"), (880, "Controller")] {
             self.iv_text([x, 89, 295, 30], 0, title, 0.);
         }
-        self.silver_paper([75, FIRST, 1130, HEIGHT * (KEYS + 1) as i32]);
-        for i in 0..=KEYS {
+        self.silver_paper([75, FIRST, 1130, HEIGHT * KEYS as i32]);
+        for i in 0..KEYS {
             let y = FIRST + HEIGHT * i as i32;
             let active = editor.row == i;
             if active {
@@ -199,24 +199,23 @@ impl Ui {
             }
             let ink = if active { 0xffffff } else { 0x111111 };
             let title = match i {
-                KEYS => "",
                 2 => "Extra / Effects",
                 3 => "Camp / End",
                 _ => label(i),
             };
             self.iv_name([95, y + 2, 390, 22], ink, title, 0.);
             for (dev, x) in [(false, 520), (true, 860)] {
-                if dev && (BUTTONS..KEYS).contains(&i) {
+                if dev && i >= BUTTONS {
+                    self.iv_name(
+                        [x + 20, y + 2, 310, 22],
+                        if active { 0xbababa } else { 0x515151 },
+                        "Left stick  (fixed)",
+                        0.,
+                    );
                     continue;
                 }
                 let focus = active && dev == editor.pad;
-                let caption = if i == KEYS {
-                    if dev {
-                        "Done"
-                    } else {
-                        "Restore defaults"
-                    }
-                } else if focus && editor.waiting {
+                let caption = if focus && editor.waiting {
                     if dev {
                         "Press a button"
                     } else {
@@ -237,12 +236,38 @@ impl Ui {
                 );
             }
         }
+        for (i, bounds) in FOOTER.into_iter().enumerate() {
+            let [x, y, w, h] = bounds;
+            let active = editor.row == KEYS && i == usize::from(editor.pad);
+            if active {
+                self.rect(bounds, 0x000000, 255);
+                self.rect([x, y + h - 3, w, 3], 0xcb0a02, 255);
+            } else {
+                self.silver_paper(bounds);
+            }
+            self.iv_name(
+                [x, y + 2, w, 24],
+                if active { 0xb6ff40 } else { 0x111111 },
+                ["Restore defaults", "Done"][i],
+                0.5,
+            );
+        }
         self.art
             .sprite(&mut self.canvas, "common", 0, 0, [75, 621, 1130, 74], 1.);
         let help = if editor.reserved {
             "Reserved input. Try another or cancel with Esc or L3."
         } else if editor.waiting {
             "Used controls will swap. Cancel with Esc, L3 or a click."
+        } else if editor.row == KEYS {
+            if editor.pad {
+                "Return to settings. Resume saves your changes."
+            } else if bindings == &Default::default() {
+                "Keyboard and controller bindings are at their defaults."
+            } else {
+                "Reset all keyboard and controller bindings."
+            }
+        } else if editor.row >= BUTTONS {
+            "Choose a movement key. The left stick always controls movement."
         } else {
             "Choose a binding. Back returns to settings. Resume saves your changes."
         };
@@ -351,14 +376,17 @@ impl Ui {
             );
             self.art
                 .sprite(&mut self.canvas, "common", 0, 0, [50, 601, 1180, 82], 1.);
+            let invalid = b.invalid_selection();
             let hint = b.message.unwrap_or(if b.row == 0 {
                 "Only progress already saved in game is included."
+            } else if invalid {
+                "This backup failed verification. Choose another backup."
             } else {
                 "Select a backup to restore it. Your current saves will be backed up first."
             });
             self.iv_text(
                 [70, 624, 1138, 30],
-                if b.failed { 0xa51003 } else { 0 },
+                if b.failed || invalid { 0xa51003 } else { 0 },
                 hint,
                 0.,
             );

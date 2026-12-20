@@ -49,6 +49,13 @@ impl Browser {
     pub fn count(&self) -> usize {
         self.ids.len()
     }
+    pub fn invalid_selection(&self) -> bool {
+        self.row
+            .checked_sub(self.first + 1)
+            .and_then(|index| self.visible.get(index))
+            .is_some_and(|record| record.slots.is_none())
+    }
+
     fn fail(&mut self, error: &dyn std::fmt::Display, msg: &'static str) {
         log::warn!("Save backups: {error}");
         self.confirm = false;
@@ -201,7 +208,7 @@ impl Browser {
                     "Backup failed. Check the free space and folder permissions.",
                 ),
             }
-        } else if self.visible[self.row - 1 - self.first].slots.is_none() {
+        } else if self.invalid_selection() {
             self.fail(
                 &"checksum or file error",
                 "Backup verification failed. The current saves are unchanged.",
@@ -287,8 +294,21 @@ mod tests {
         assert_eq!(fs::read(&file)?, [8]);
         b.apply(root, Right);
         b.apply(root, Next);
+        assert!(b.invalid_selection());
         b.apply(root, Confirm);
         assert!(b.failed && !b.confirm);
+        assert_eq!(fs::read(&file)?, [8]);
+        b.apply(root, Next);
+        assert!(!b.invalid_selection() && !b.failed && b.message.is_none());
+        b.apply(root, Confirm);
+        assert!(b.confirm && !b.replace);
+        b.apply(root, Back);
+        assert_eq!(b.row, 8);
+        b.apply(root, Previous);
+        assert!(b.invalid_selection() && !b.confirm);
+        b.apply(root, Right);
+        assert!(!b.invalid_selection());
+        assert_eq!(fs::read(&file)?, [8]);
         Ok(())
     }
 }
