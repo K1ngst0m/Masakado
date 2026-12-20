@@ -53,17 +53,17 @@ impl Ui {
             self.align([x + 5, y + 29 * i as i32, w - 10, 30], PAPER, 24., line, 0.);
         }
     }
-    fn recommended_result(&mut self, y: i32, d: &Demon, new: bool) {
-        self.fusion_eye(d, [215, y + 10, 64, 32]);
-        self.iv_text([286, y + 1, 158, 26], INK, &d.name, 0.);
+    fn recommended_result(&mut self, x: i32, y: i32, d: &Demon, new: bool) {
+        self.fusion_eye(d, [x + 179, y + 10, 64, 32]);
+        self.iv_text([x + 247, y + 1, 152, 26], INK, &d.name, 0.);
         self.iv_name(
-            [286, y + 29, if new { 104 } else { 158 }, 22],
+            [x + 247, y + 29, if new { 96 } else { 152 }, 22],
             0x383238,
             &format!("Lv.{}  {}", d.level, d.race),
             0.,
         );
         if new {
-            self.fusion_new(395, y + 30, 52);
+            self.fusion_new(x + 347, y + 30, 52);
         }
     }
     fn fusion_band(&mut self, title: &str, v: &Page) {
@@ -665,50 +665,64 @@ impl Ui {
         }
     }
     fn recommended(&mut self, v: &Page) {
-        let empty = v.pairs.is_empty();
-        let left = if empty { 830 } else { 20 };
+        // Keep the entire lobby, including lifted commands, to the right
+        // of the full head swing. The longest reach is at 16:10.
+        let left = 862;
+        let width = 404;
         self.mido_header(
             left,
             20,
-            430,
+            width,
             "Recommended",
             &format!("Fusion Lv. {}", v.limit),
         );
-        for (i, (pair, d)) in v.pairs.iter().zip(&v.results).take(3).enumerate() {
+        let count = v.pairs.len().min(v.results.len()).min(3);
+        for (i, (pair, d)) in v.pairs.iter().zip(&v.results).take(count).enumerate() {
             let y = 56 + 54 * i as i32;
-            self.mido_row([20, y, 430, 54], false);
+            let bounds = [left, y, width, 54];
+            self.mido_row(bounds, false);
             for (j, source) in pair.iter().enumerate() {
-                self.fusion_eye(source, [30 + 86 * j as i32, y + 12, 60, 30]);
+                self.fusion_eye(source, [left + 10 + 84 * j as i32, y + 12, 60, 30]);
             }
-            self.text([89, y, 27, 54], INK, 24., "+");
-            self.text([177, y, 29, 54], INK, 24., "=");
-            self.recommended_result(y, d, v.unregistered.get(i) == Some(&true));
+            self.text([left + 68, y, 26, 54], INK, 24., "+");
+            self.text([left + 152, y, 26, 54], INK, 24., "=");
+            self.recommended_result(left, y, d, v.unregistered.get(i) == Some(&true));
             if v.tag == "mido" {
-                self.hits.push(([20, y, 430, 54], Intent::Preview(i)));
+                self.hits.push((bounds, Intent::Preview(i)));
             }
         }
-        if empty {
-            self.silver_paper([left, 56, 430, 54]);
-            self.iv_text([left + 6, 69, 418, 28], 0, "There are no candidates.", 0.5);
+        if count == 0 {
+            self.silver_paper([left, 56, width, 54]);
+            self.iv_text(
+                [left + 6, 69, width - 12, 28],
+                0,
+                "There are no candidates.",
+                0.5,
+            );
         }
+        let commands = 88 + 54 * count.max(1) as i32;
         let n = v.rows.len() as i32;
         for (i, label) in v.rows.iter().enumerate() {
-            let x = left + 215 - 53 * n + 106 * i as i32;
-            let y = (if empty { 142 } else { 250 }) - (self.motion.lift(i) * 14.).round() as i32;
-            let b = [x, y, 103, 102];
+            let x = left + width / 2 - 50 * n + 100 * i as i32;
+            let y = commands - (self.motion.lift(i) * 14.).round() as i32;
+            let b = [x, y, 97, 102];
             let on = i == v.row;
             self.rect(b, if on { LIME } else { 0x0b0d0e }, 245);
             self.art
-                .command(&mut self.canvas, label, false, [x + 23, y + 7, 57, 57], on);
-            self.text(
-                [x, y + 64, 103, 36],
+                .command(&mut self.canvas, label, false, [x + 20, y + 7, 57, 57], on);
+            self.iv_name(
+                [x + 2, y + 69, 93, 25],
                 if on { INK } else { PAPER },
-                28.,
-                label,
+                if label == "Register" {
+                    "Overwrite"
+                } else {
+                    label
+                },
+                0.5,
             );
             self.hits.push((b, Intent::Camp(i)));
         }
-        self.mido_help(left, if empty { 248 } else { 356 }, 430, &v.help);
+        self.mido_help(left, commands + 106, width, &v.help);
     }
     fn result_cards(&mut self, v: &Page) {
         let n = v.results.len() as i32;
@@ -988,12 +1002,15 @@ mod tests {
         }
     }
     #[test]
-    fn empty_recommendations_never_create_preview_hits() {
+    fn recommendation_hits_follow_the_right_hand_paper_and_only_live_rows() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut page = Page {
             tag: "mido",
             phase: 2,
             horizontal: true,
+            rows: ["Fusion", "Book", "Status", "Talk"]
+                .map(String::from)
+                .to_vec(),
             ..Page::default()
         };
         for n in 0..=3 {
@@ -1001,8 +1018,19 @@ mod tests {
             page.pairs = vec![[sample(), sample()]; n];
             ui.update(&View::Mido(page.clone()), n as u64 + 1, None);
             for i in 0..3 {
-                let point = (128. / 1280., (82. + 54. * i as f32) / 720.);
-                assert_eq!(ui.hit(point, false), (i < n).then_some(Intent::Preview(i)));
+                let y = (82. + 54. * i as f32) / 720.;
+                assert_eq!(ui.hit((128. / 1280., y), false), None);
+                let hit = ui.hit((1050. / 1280., y), false);
+                if i < n {
+                    assert_eq!(hit, Some(Intent::Preview(i)));
+                } else {
+                    assert!(!matches!(hit, Some(Intent::Preview(_))));
+                }
+            }
+            let y = (130. + 54. * n.max(1) as f32) / 720.;
+            for i in 0..4 {
+                let x = (912. + 100. * i as f32) / 1280.;
+                assert_eq!(ui.hit((x, y), false), Some(Intent::Camp(i)));
             }
         }
     }

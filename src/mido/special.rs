@@ -19,7 +19,7 @@ fn flags(m: &Memory, s: u32, id: u16) -> Option<u8> {
 }
 
 fn hidden(bits: u8) -> bool {
-    // A seen but unregistered species (02) loses NEW yet keeps its mask.
+    // Seen species can still be masked. NEW uses the separate book flags.
     bits & 1 == 0
 }
 
