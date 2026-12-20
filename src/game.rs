@@ -343,7 +343,7 @@ impl View {
                 && matches!(next, Self::Actions(_) | Self::Hidden)
                 && matches!(
                     ptr(m, 0x43dd68).and_then(|f| m.plain_read32(f + 0x400)),
-                    Some(21 | 22)
+                    Some(21 | 22 | 28)
                 )
             {
                 page.tag = "fusion_pledge";

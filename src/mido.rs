@@ -342,7 +342,7 @@ fn recommended_lesson(m: &Memory, f: u32, c: u32, phase: u32) -> Option<Fusion> 
             return None;
         }
         return Some(Fusion::Lesson {
-            recipe,
+            result,
             source: vec![],
             row: row as usize,
             staged: skills(h + 0x482, n)?,
@@ -357,7 +357,7 @@ fn recommended_lesson(m: &Memory, f: u32, c: u32, phase: u32) -> Option<Fusion> 
         return None;
     }
     Some(Fusion::Lesson {
-        recipe,
+        result,
         source: skills(f + 0x9020, n)?,
         row: row as usize,
         staged: skills(f + 0x9010, staged)?,
@@ -518,6 +518,13 @@ impl Page {
         let camp = || ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18));
         match (self.tag, phase) {
             (_, Some(31 | 32)) => true,
+            ("fusion_special", Some(15))
+            | ("fusion_inherit", Some(15 | 17..=19 | 27))
+            | ("fusion_confirm", Some(15))
+                if self.special =>
+            {
+                true
+            }
             ("fusion_confirm" | "fusion_inherit", Some(0 | 2 | 18 | 33)) => {
                 matches!(camp(), Some(2 | 32))
             }
@@ -559,8 +566,9 @@ impl Page {
         let phase = w(0x400)?;
         let active = if phase == 33 { w(0x408)? } else { phase };
         let shortcut = matches!(active, 15 | 16 | 19) && byte(m, f + 0x9431)? == 1;
-        let special = matches!(active, 26 | 27) || (active == 12 && w(0x420)? == 1);
-        let current = if special {
+        let special =
+            matches!(active, 26 | 27) || (matches!(active, 12 | 15 | 16 | 19) && w(0x420)? == 1);
+        let current = if special && matches!(active, 12 | 26 | 27) {
             special::read(m, f, active)?
         } else if shortcut {
             recommended_lesson(m, f, c, active)?
@@ -571,7 +579,11 @@ impl Page {
             return None;
         };
         let notice = keys.iter().any(|k| k.1 == "Next");
-        if notice && active != 27 && !matches!(current, Fusion::Pairs { sort: false, .. }) {
+        if notice
+            && active != 27
+            && !(special && matches!(current, Fusion::Lesson { .. }))
+            && !matches!(current, Fusion::Pairs { sort: false, .. })
+        {
             return None;
         }
         let mut v = Self {
@@ -845,14 +857,16 @@ impl Page {
                 }
             }
             Fusion::Lesson {
-                recipe,
+                result: id,
                 source,
                 row,
                 staged,
                 confirm,
             } => {
-                let result = demon(recipe.result, false)?;
-                v.tag = if confirm {
+                let result = demon(id, false)?;
+                v.tag = if notice {
+                    "fusion_skill_notice"
+                } else if confirm {
                     "fusion_confirm"
                 } else {
                     "fusion_inherit"
@@ -868,7 +882,7 @@ impl Page {
                 v.capacity = 4 + (flags & 0x78).count_ones() as usize;
                 v.window = if confirm { 0 } else { w(0x9228)? as usize };
                 let (base, _) = table(m, 0, 0, 148)?;
-                let at = base + 148 * u32::from(recipe.result);
+                let at = base + 148 * u32::from(id);
                 for n in 0..8 {
                     let off = at + 76 + 4 * n;
                     let level = half(m, off)?;

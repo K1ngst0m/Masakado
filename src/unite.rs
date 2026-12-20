@@ -37,7 +37,7 @@ pub enum Fusion {
         sort: bool,
     },
     Lesson {
-        recipe: Recipe,
+        result: u16,
         source: Vec<u16>,
         row: usize,
         staged: Vec<u16>,
@@ -123,7 +123,22 @@ impl Fusion {
                 }
             }
             15 | 16 | 19 => {
-                let (selected, _) = cursor(0x6c7c, 1500)?;
+                // Special fusion bypasses the pair grid. The normal cursor and
+                // its count can both survive the switch to a special recipe.
+                let result = if w(0x420)? == 1 {
+                    let n = w(0x928c)?;
+                    let row = w(0x9290)?.checked_add(w(0x9294)?)?;
+                    if n > 68 || row >= n || w(0x6670)? != n {
+                        return None;
+                    }
+                    let id = result(row)?;
+                    if id != h(0x5210)? {
+                        return None;
+                    }
+                    id
+                } else {
+                    pair(cursor(0x6c7c, 1500)?.0)?.result
+                };
                 let (row, n) = cursor(0x9204, 96)?;
                 let learned = w(0x926c)? as usize;
                 if learned > 8 {
@@ -135,7 +150,7 @@ impl Fusion {
                         .collect::<Option<Vec<_>>>()
                 };
                 Self::Lesson {
-                    recipe: pair(selected)?,
+                    result,
                     source: skills(0x9020, n)?,
                     row,
                     staged: skills(0x9010, learned)?,
@@ -259,6 +274,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn special_inheritance_follows_the_active_recipe_and_staged_slots() {
+        let read = |phase, staged, expected| {
+            Fusion::read(0x1000, |a| {
+                Some(match a - 0x1000 {
+                    0x400 => phase,
+                    0x420 | 0x6264 | 0x9290 => 1,
+                    0x6670 | 0x928c => 10,
+                    0x9294 => 4,
+                    0x6278 => 40,
+                    0x6280 => 242 | (331 << 16),
+                    0x5210 => expected,
+                    0x9204 => 7,
+                    0x9220 => 2,
+                    0x9020 => 16 | (115 << 16),
+                    0x926c => staged,
+                    0x9010 => 16,
+                    _ => 0,
+                })
+            })
+        };
+        for phase in [15, 16, 19] {
+            for count in [0, 1] {
+                assert_eq!(
+                    read(phase, count, 331),
+                    Some(Fusion::Lesson {
+                        result: 331,
+                        source: vec![16, 115],
+                        row: 0,
+                        staged: vec![16; count as usize],
+                        confirm: phase == 19,
+                    })
+                );
+            }
+            assert_eq!(read(phase, 1, 40), None);
+        }
+    }
     #[test]
     fn book_sources_are_independent() {
         for (raw, expected) in [

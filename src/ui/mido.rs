@@ -12,6 +12,7 @@ impl Page {
                 | "fusion_special"
                 | "fusion_special_notice"
                 | "fusion_inherit"
+                | "fusion_skill_notice"
                 | "fusion_confirm"
         ) || (self.tag == "fusion_sort" && !self.pairs.is_empty())
     }
@@ -66,7 +67,10 @@ impl Ui {
         }
     }
     fn fusion_band(&mut self, title: &str, v: &Page) {
-        let height = if matches!(v.tag, "fusion_notice" | "fusion_special_notice") {
+        let height = if matches!(
+            v.tag,
+            "fusion_notice" | "fusion_special_notice" | "fusion_skill_notice"
+        ) {
             252
         } else {
             504
@@ -256,11 +260,15 @@ impl Ui {
     }
     fn inheritance(&mut self, v: &Page) {
         let confirm = v.tag == "fusion_confirm";
+        let notice = v.tag == "fusion_skill_notice";
         let entries = if confirm { &v.staged } else { &v.candidates };
-        let first = v.window.min(v.row).max((v.row + 1).saturating_sub(8));
+        let visible = if notice { 5 } else { 8 };
+        let first = v.window.min(v.row).max((v.row + 1).saturating_sub(visible));
         self.fusion_band(if confirm { "Skills" } else { "Select Skill" }, v);
-        self.silver_paper([0, 246, 520, 366]);
-        let (right, width, top, step) = if confirm {
+        self.silver_paper([0, 246, 520, if notice { 182 } else { 366 }]);
+        let (right, width, top, step) = if notice {
+            (260, 239, 278, 30)
+        } else if confirm {
             (0, 520, 251, 35)
         } else {
             (260, 239, 281, 33)
@@ -271,7 +279,11 @@ impl Ui {
             self.art
                 .eye(&mut self.canvas, v.results[0].id, [190, 248, 52, 26], 1.);
             self.iv_text([263, 248, 251, 26], 0, "Parent Skills", 0.5);
-            self.rect([244, 246, 16, 298], 0x494949, 255);
+            self.rect(
+                [244, 246, 16, if notice { 182 } else { 298 }],
+                0x494949,
+                255,
+            );
             for (i, height) in [5, 11, 17, 23].into_iter().enumerate() {
                 self.rect(
                     [246 + i as i32 * 3, 261 - height / 2, 2, height],
@@ -279,7 +291,7 @@ impl Ui {
                     255,
                 );
             }
-            for i in 0..8 {
+            for i in 0..visible {
                 let y = top + i as i32 * step;
                 let b = [1, y, 242, step - 1];
                 if i >= v.capacity {
@@ -293,6 +305,15 @@ impl Ui {
                     self.iv_name([31, y + 5, 110, 21], 0x424242, "- - -", 0.);
                 }
                 self.rect([0, y + step - 1, 244, 1], 0x313131, 255);
+            }
+            if notice {
+                // The dialogue owns the lower portion. Keep only the two
+                // read-only lists above it and retire all entry hit boxes.
+                for (i, e) in entries.iter().enumerate().skip(first).take(5) {
+                    let y = top + (i - first) as i32 * step;
+                    self.inherit_skill(e, [right, y, width, step - 1], i == v.row, false);
+                }
+                return;
             }
             self.scroll_track([499, 284, 21, 252], first, 8, entries.len());
         }
@@ -443,11 +464,33 @@ impl Ui {
         self.rect([0, 216, 520, 246], 0, 255);
         self.iv_name([9, 220, 220, 22], 0xffad00, "Skills", 0.);
         self.silver_paper([0, 246, 520, 216]);
-        let h = (216 / v.capacity.clamp(4, 8) as i32).min(38);
+        let count = v.staged.len().clamp(1, 8) as i32;
+        let h = (216 / count).min(38);
         for (i, e) in v.staged.iter().take(8).enumerate() {
             let y = 246 + i as i32 * h;
             self.inherit_skill(e, [0, y, 520, h - 1], false, false);
             self.rect([0, y + h - 1, 520, 1], 0x666666, 255);
+        }
+        // Use the space below a short pledge for its affinity and range.
+        let bottom = 246 + count * h;
+        if bottom <= 404 {
+            self.mido_help(0, 404, 520, &v.help);
+            if bottom + 60 <= 404 && !v.upcoming.is_empty() {
+                self.rect([0, bottom, 520, 24], 0xff9e00, 255);
+                self.iv_name([5, bottom + 1, 510, 22], 0, "Learnable Skills", 0.5);
+                for (i, &icon) in v.upcoming.iter().enumerate() {
+                    let x = 6 + i as i32 * 58;
+                    self.art.sprite(
+                        &mut self.canvas,
+                        "icon",
+                        1,
+                        icon,
+                        [x + 2, bottom + 29, 26, 26],
+                        1.,
+                    );
+                    self.iv_text([x + 29, bottom + 27, 25, 30], 0, "?", 0.5);
+                }
+            }
         }
         self.actions_at(&v.keys, 515, 465);
     }
@@ -709,6 +752,11 @@ impl Ui {
             "fusion_recommended" => self.recommended_sheet(v),
             "fusion_special" | "fusion_special_notice" => self.special_components(v),
             "fusion_pairs" | "fusion_notice" | "fusion_open" => self.combinations(v),
+            "fusion_skill_notice" => {
+                self.inheritance(v);
+                self.actions_at(&v.keys, 515, 430);
+                return;
+            }
             "fusion_inherit" | "fusion_confirm" => self.inheritance(v),
             "mido" | "fusion_method" | "compendium_method" => self.recommended(v),
             _ => self.search_mido(v),
