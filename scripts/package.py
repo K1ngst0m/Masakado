@@ -29,6 +29,8 @@ def notices(tree, target):
             if not pkg["source"]:
                 continue
             print(pkg["name"], pkg["version"], pkg["license"] or "", file=out)
+            if pkg["source"].startswith("registry+"):
+                print(f"https://crates.io/api/v1/crates/{pkg['name']}/{pkg['version']}/download", file=out)
             home = Path(pkg["manifest_path"]).parent
             for file in sorted(home.iterdir()):
                 if file.is_file() and file.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
@@ -75,18 +77,29 @@ def main():
         exe = tree / ("masakado.exe" if win else "masakado")
         shutil.copy2(args.binary, exe)
         exe.chmod(0o755)
-        for doc in ("LICENSE", "README.md", "engine/vendor/LICENSE-zakuro",
+        # The screenshot gallery lives in the repository, outside the game archives.
+        readme = (ROOT / "README.md").read_text()
+        first, gallery = readme.split("## Showcase", 1)
+        gallery, rest = gallery.split("## Getting started", 1)
+        readme = first + "[View screenshots](https://github.com/K1ngst0m/Masakado#showcase)\n\n## Getting started" + rest
+        (tree / "README.md").write_text(readme, encoding="utf-8")
+        for doc in ("LICENSE", "engine/vendor/LICENSE-zakuro",
                     "engine/vendor/LICENSE-uprising", "assets/OFL.txt"):
             shutil.copyfile(ROOT / doc, tree / Path(doc).name)
         if win:
             shutil.copyfile(ROOT / "engine/vendor/LICENSE-winpthreads", tree / "LICENSE-winpthreads")
+        docs = tree / "docs"
+        docs.mkdir()
+        for doc in ("controls.md", "diagnostics.md"):
+            shutil.copyfile(ROOT / "docs" / doc, docs / doc)
         notices(tree, target)
         manifest(tree, exe.name)
         if win:
             bundle = out / (stem + ".zip")
             with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                for child in sorted(tree.iterdir()):
-                    z.write(child, child.name)
+                for child in sorted(tree.rglob("*")):
+                    if child.is_file():
+                        z.write(child, child.relative_to(tree))
         else:
             bundle = out / (stem + ".tar.gz")
             with tarfile.open(bundle, "w:gz") as tar:
