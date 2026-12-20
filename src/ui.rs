@@ -687,8 +687,7 @@ impl Ui {
             View::Hidden => (),
             View::Field(c, a) => self.chart(c, a),
             View::Actions(a) if a.iter().any(|key| key.1 == "Skip") => {
-                self.rect([20, 660, 248, 40], 0, 226);
-                self.iv_text([30, 665, 228, 30], 0xffac00, "Fusing", 0.);
+                // Transit also publishes Skip. Only Scan owns a fusion caption.
                 self.actions_at(a, 1252, 660);
             }
             View::Actions(a) => self.actions(a),

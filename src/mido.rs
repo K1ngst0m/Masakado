@@ -42,6 +42,7 @@ pub struct Page {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Demon {
+    pub stock: bool,
     pub name: String,
     pub race: String,
     pub id: u16,
@@ -66,6 +67,7 @@ impl Demon {
         }
         let level = byte(m, base + 3)?;
         Some(Demon {
+            stock: false,
             id,
             name: string(m, b + 32 * i, 32)?,
             race: string(m, r + 40 * race, 16)?,
@@ -622,6 +624,7 @@ impl Page {
                     let at = s + 0x604 * slot;
                     if half(m, at + 0x162) == Some(id) {
                         result.level = byte(m, at + 0x164)?;
+                        result.stock = true;
                         break;
                     }
                 }
@@ -740,7 +743,7 @@ impl Page {
                     };
                     v.heading = "Special".into();
                     v.components = special::components(m, f, s, result)?;
-                    let d = special::entry(m, s, result)?;
+                    let d = special::entry(m, f, s, result)?;
                     v.unregistered
                         .push(byte(m, s + 0xc20e + 52 * u32::from(result))? & 2 == 0);
                     v.rows.push(d.name.clone());
@@ -780,7 +783,7 @@ impl Page {
                     v.row = row - v.start;
                     for &id in species.iter().skip(v.start).take(limit) {
                         let d = if special {
-                            special::entry(m, s, id)?
+                            special::entry(m, f, s, id)?
                         } else {
                             demon(id, false)?
                         };

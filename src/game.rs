@@ -82,12 +82,40 @@ pub(crate) fn ptr(m: &Memory, addr: u32) -> Option<u32> {
     .then_some(p)
 }
 fn bytes(m: &Memory, p: u32, n: usize) -> Option<Vec<u8>> {
+    read_span(p, n, |addr| m.plain_read32(addr))
+}
+
+// plain_read32 accepts only a word in a single mapped page. Message
+// lines can start two bytes before a boundary and end on either side.
+fn read_span(p: u32, n: usize, read: impl Fn(u32) -> Option<u32>) -> Option<Vec<u8>> {
     let mut data = Vec::with_capacity(n);
-    for i in (0..n).step_by(4) {
-        data.extend(m.plain_read32(p + i as u32)?.to_le_bytes());
+    let mut addr = p & !3;
+    let mut skip = (p & 3) as usize;
+    while data.len() < n {
+        let word = read(addr)?.to_le_bytes();
+        let take = (n - data.len()).min(4 - skip);
+        data.extend_from_slice(&word[skip..skip + take]);
+        if data.len() == n {
+            break;
+        }
+        addr = addr.checked_add(4)?;
+        skip = 0;
     }
-    data.truncate(n);
     Some(data)
+}
+
+#[test]
+fn unaligned_strings_use_only_the_requested_pages() {
+    let word = |addr| match addr {
+        0xffc => Some(u32::from_le_bytes(*b"abcd")),
+        0x1000 => Some(u32::from_le_bytes(*b"efgh")),
+        _ => None,
+    };
+    assert_eq!(read_span(0xffe, 6, word).unwrap(), b"cdefgh");
+    assert_eq!(read_span(0xfff, 3, word).unwrap(), b"def");
+    assert_eq!(read_span(0x1002, 2, word).unwrap(), b"gh");
+    assert_eq!(read_span(0x1002, 3, word), None);
+    assert_eq!(read_span(0x1004, 0, word), Some(vec![]));
 }
 pub(crate) fn string(m: &Memory, p: u32, n: usize) -> Option<String> {
     let b = bytes(m, p, n)?;
@@ -579,6 +607,11 @@ impl View {
                 // journal starts sliding. Tavern has no camp task and can
                 // still own the live Quest key during phase zero.
                 let view = actions(m)?;
+                // Register All can leave the old strip live after the book
+                // task releases its rows. Only Book may own these actions.
+                if matches!(&view, View::Actions(keys) if keys.iter().any(|k| k.1=="Reg. All")) {
+                    return None;
+                }
                 if let Self::Actions(keys) = &view {
                     let opening = match journal_phase(m) {
                         Some(0) => matches!(
