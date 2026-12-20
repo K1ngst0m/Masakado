@@ -21,7 +21,7 @@ Open **Control bindings** in the pause menu to change a gameplay key or controll
 
 Preferences live in `settings.toml` under the data directory. Explicit launch arguments take priority. Console mode, verification, headless runs and replays ignore this file.
 
-Click the minimap, press M or click the right stick to open Mapper. The minimap fades when a field prompt overlaps it. You can still open it in the same spot. **The game keeps running.** Drag the map or pan with WASD, the arrows, the left stick or the D-pad.
+Click the minimap, press M or click the right stick to open Mapper. The minimap fades when a field prompt overlaps it. At a large gate it can fold down to the location name. Click the visible name or use the shortcut to open Mapper. **The game keeps running.** Drag the map or pan with WASD, the arrows, the left stick or the D-pad.
 
 | Mapper | Keyboard | Steam Deck |
 | --- | --- | --- |
@@ -58,6 +58,12 @@ target/release/masakado --data "$PROFILE" --restore "$ID"
 ```
 
 Use the full ID in the first column of the backup list. Restoring replaces the complete `user` directory. Masakado verifies the selected copy and backs up the current one before the swap. Backups remain on the same drive. Copy the profile elsewhere for protection against drive failure.
+
+### New Game Plus
+
+After the credits, highlight a restart option to see what carries over. **Reincarnation Restart** keeps your level, skills, equipment, Macca and App Points. **New Life Restart** starts at level 1. Both retain your Demon Compendium. You can reread the explanation before choosing.
+
+Save to the other slot if you want to keep your last pre-ending save. When overwriting a slot, advance the message with A or Enter, then choose Yes or No. Wait for **Save complete**. To start the next cycle, choose **Load Game** and select the slot marked **Clear Data**. The backup browser also shows this marker.
 
 ## Steam Deck
 
