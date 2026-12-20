@@ -4,7 +4,9 @@ use crate::{
     Result,
 };
 use std::{collections::BTreeSet, env, path::PathBuf};
-pub const HELP: &str = "masakado --game FILE [--verify] [--data DIR] [--console]
+pub const HELP: &str = "masakado    Select or reopen a verified USA .3ds or .cci file
+masakado --prepare --game FILE [--data DIR]
+masakado --game FILE [--verify] [--data DIR] [--console]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
@@ -22,18 +24,16 @@ pub struct Options {
     pub resolution: u32,
     pub aspect: f32,
     pub interpolate: bool,
-    pub verify: bool,
     pub dump: BTreeSet<u64>,
     pub trace: bool,
     pub fullscreen: bool,
 }
 impl Options {
-    pub fn parse() -> Result<Option<Self>> {
+    pub fn parse(mut game: Option<PathBuf>) -> Result<Option<Self>> {
         use crate::saves::Operation;
         let mut args = env::args_os().skip(1);
         let mut manage = None;
         let mut launch = false;
-        let mut game = None;
         let mut data = None;
         let mut headless = false;
         let mut console = false;
@@ -128,16 +128,13 @@ impl Options {
         if replay.is_some() && clock.is_some() {
             return Err("Replay supplies its own clock".into());
         }
-        let data = data
-            .or_else(|| env::var_os("RECOMPLAUNCHER_DATA").map(PathBuf::from))
-            .or_else(|| {
-                env::var_os("XDG_DATA_HOME")
-                    .map(PathBuf::from)
-                    .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
-                    .map(|p| p.join("masakado"))
-            })
-            .ok_or("Supply --data")?;
-        let interactive = !headless && !console && replay.is_none() && !verify;
+        let game = game.ok_or(HELP)?;
+        if verify {
+            crate::iv::verify(&game)?;
+            return Ok(None);
+        }
+        let data = data.map_or_else(crate::setup::default_data, Ok)?;
+        let interactive = !headless && !console && replay.is_none();
         let prefs = if interactive {
             Settings::load(&data).unwrap_or_else(|e| {
                 log::warn!("Cannot load settings: {e}");
@@ -159,7 +156,7 @@ impl Options {
         }
         Ok(Some(Self {
             prefs,
-            game: game.ok_or(HELP)?,
+            game,
             data,
             headless,
             console,
@@ -170,7 +167,6 @@ impl Options {
             resolution,
             aspect,
             interpolate,
-            verify,
             dump,
             trace,
             fullscreen,

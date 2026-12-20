@@ -38,7 +38,7 @@ impl Default for Settings {
         Self {
             bindings: Default::default(),
             window: Window::Launcher,
-            resolution: 3,
+            resolution: 2,
             aspect: 0,
             interpolation: true,
             volume: 100,
@@ -46,6 +46,17 @@ impl Default for Settings {
         }
     }
 }
+fn steam_deck() -> bool {
+    if std::env::var("SteamDeck").as_deref() == Ok("1") {
+        return true;
+    }
+    // Desktop launches outside Steam may have no SteamDeck environment flag.
+    cfg!(target_os = "linux")
+        && fs::read_to_string("/sys/class/dmi/id/product_name")
+            .is_ok_and(|s| matches!(s.trim(), "Jupiter" | "Galileo"))
+        && fs::read_to_string("/sys/class/dmi/id/sys_vendor").is_ok_and(|s| s.trim() == "Valve")
+}
+
 fn document(data: &Path) -> Result<DocumentMut> {
     let path = data.join("settings.toml");
     match fs::read_to_string(&path) {
@@ -66,7 +77,9 @@ impl Settings {
         let flag = |name| d.get(name).and_then(|item| item.as_bool());
         if flag("fullscreen") == Some(true) {
             p.window = Window::Fullscreen;
-        } else if flag("follow_launcher") == Some(false) {
+        } else if flag("follow_launcher") == Some(false)
+            || (flag("fullscreen") == Some(false) && flag("follow_launcher").is_none())
+        {
             p.window = Window::Windowed;
         }
         if let Some(n) = d.get("resolution").and_then(|v| v.as_integer()) {
@@ -120,9 +133,17 @@ impl Settings {
     }
 
     pub fn fullscreen(self) -> bool {
-        self.window == Window::Fullscreen
-            || self.window == Window::Launcher
-                && std::env::var("RECOMPLAUNCHER_MODE").as_deref() == Ok("bigpicture")
+        self.fullscreen_for(
+            std::env::var("RECOMPLAUNCHER_MODE").ok().as_deref(),
+            steam_deck(),
+        )
+    }
+    fn fullscreen_for(self, launcher: Option<&str>, deck: bool) -> bool {
+        match self.window {
+            Window::Windowed => false,
+            Window::Fullscreen => true,
+            Window::Launcher => launcher.map_or(deck, |mode| mode == "bigpicture"),
+        }
     }
     pub fn gain(self) -> f32 {
         if self.mute {
@@ -296,6 +317,29 @@ pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_launch_and_saved_display_preferences() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path();
+        let start = Settings::load(data)?;
+        assert_eq!((start.resolution, ASPECTS[start.aspect].0), (2, "16:10"));
+        assert!(start.fullscreen_for(None, true));
+        assert!(!start.fullscreen_for(None, false));
+        assert!(start.fullscreen_for(Some("bigpicture"), false));
+        assert!(!start.fullscreen_for(Some("desktop"), true));
+        for follow in ["", "follow_launcher=false"] {
+            fs::write(
+                data.join("settings.toml"),
+                format!("fullscreen=false\nresolution=3\naspect='16:9'\n{follow}"),
+            )?;
+            let saved = Settings::load(data)?;
+            assert_eq!((saved.resolution, ASPECTS[saved.aspect].0), (3, "16:9"));
+            assert!(!saved.fullscreen_for(Some("bigpicture"), true));
+            assert!(!saved.fullscreen_for(None, true));
+        }
+        Ok(())
+    }
+
     #[test]
     fn profile_round_trip_keeps_unrelated_and_launcher_fields() -> Result<()> {
         let root = tempfile::tempdir()?;

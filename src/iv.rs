@@ -4,15 +4,23 @@ use std::{path::Path, sync::Arc, time::Instant};
 use zakuro_core::{loader, recompiled::Library, Config, System};
 
 pub(crate) const TITLE: u64 = 0x0004_0000_000E_5C00;
-const CODE: &str = "1f98884fe997af22e032a14c51a46c872b05b0e079a0f29e307b0e059cfaa558";
+pub(crate) const CODE: &str = "1f98884fe997af22e032a14c51a46c872b05b0e079a0f29e307b0e059cfaa558";
 const _: () = assert!(recomp_abi::ABI == 8);
 
 pub fn verify(path: &Path) -> Result<Vec<u8>> {
+    if !path.is_file() {
+        return Err(format!("Game file not found: {}", path.display()).into());
+    }
     let t = zakuro_fs::Title::load(path)?;
     if t.program_id() != TITLE || t.ncch.product_code != "CTR-P-AMXE" || t.romfs.is_none() {
         return Err(
             "Expected the decrypted USA cartridge of Shin Megami Tensei IV (CTR-P-AMXE)".into(),
         );
+    }
+    // A partial copy can contain the full executable and RomFS directory.
+    // Trimmed cartridges can omit padding beyond the game partition.
+    if t.ncch_offset() + t.ncch.romfs_offset + t.ncch.romfs_size > t.shared_image().len() as u64 {
+        return Err("Incomplete game file. The RomFS extends beyond the end of the file.".into());
     }
     let code = t.code()?;
     let digest = format!("{:x}", Sha256::digest(&code));

@@ -21,6 +21,7 @@ mod saves;
 #[path = "../engine/src/scene.rs"]
 mod scene;
 mod settings;
+mod setup;
 mod shop;
 mod smirk;
 mod status;
@@ -52,20 +53,32 @@ fn save(path: &Path, (pixels, w, h): &zakuro_core::Screen) -> Result<()> {
     Ok(())
 }
 fn run() -> Result<()> {
-    let Some(mut o) = Options::parse()? else {
-        return Ok(());
-    };
-    let code = iv::verify(&o.game)?;
-    if o.verify {
-        return Ok(());
+    if std::env::args_os().any(|arg| arg == "--prepare") {
+        return setup::prepare();
     }
+    // Never open a dialog for command-line, verification or replay jobs.
+    let (mut o, code) = if std::env::args_os().len() == 1 {
+        let Some((path, code)) = setup::standalone()? else {
+            return Ok(());
+        };
+        (
+            Options::parse(Some(path))?.ok_or("Missing launch options")?,
+            code,
+        )
+    } else {
+        let Some(o) = Options::parse(None)? else {
+            return Ok(());
+        };
+        let code = iv::verify(&o.game)?;
+        (o, code)
+    };
     // Keep the lock until guest archives and their remaining file handles close.
     let _session = saves::Session::acquire(&o.data)?;
     while let Some(restore) = play(&o, &code)? {
         // The old guest, file handles, SDL window and renderer are now gone.
         // Keep the profile locked across the directory swap and next boot.
         restore.commit(&o.data)?;
-        let next = Options::parse()?.ok_or("Missing launch options")?;
+        let next = Options::parse(Some(o.game.clone()))?.ok_or("Missing launch options")?;
         if next.data != o.data || next.game != o.game {
             return Err("Profile or game changed during restart".into());
         }
@@ -456,6 +469,11 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     if let Err(e) = run() {
         eprintln!("masakado: {e}");
+        if std::env::args_os().len() == 1 {
+            use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
+            let _ =
+                show_simple_message_box(MessageBoxFlag::ERROR, "Masakado", &e.to_string(), None);
+        }
         std::process::exit(1)
     }
 }
