@@ -147,10 +147,13 @@ impl Ui {
         }
         // Keep the live description underneath. Fade just this strip, never its hits.
         let lower = self.hints.clear_ticks == 3;
-        let y = if lower { 668 } else { 8 };
+        let result = matches!(self.previous, View::ResultNext).then(|| self.result_hint());
+        let y = result.map_or(if lower { 668 } else { 8 }, |(_, y)| y as usize);
         let range = 1280 * 4 * y..1280 * 4 * (y + 40);
         let base = (!self.hints.held).then(|| self.canvas.data()[range.clone()].to_vec());
-        let mut right = if lower || matches!(self.previous, View::AppAward(..)) {
+        let mut right = if let Some((x, _)) = result {
+            x
+        } else if lower || matches!(self.previous, View::AppAward(..)) {
             1252
         } else {
             875
@@ -158,7 +161,15 @@ impl Ui {
         let first = self.hits.len();
         for i in 0..self.secondary.len() {
             let Action(key, label) = self.secondary[i];
-            right = self.keycap(right, y as i32, key, label, None, self.hints.held, 250);
+            right = self.keycap(
+                right,
+                y as i32,
+                key,
+                label,
+                None,
+                self.hints.held,
+                if result.is_some() { 152 } else { 250 },
+            );
         }
         self.hint_hits.extend(self.hits.drain(first..));
         if let Some(base) = base {

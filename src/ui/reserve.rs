@@ -85,12 +85,74 @@ fn read(m: &Memory) -> Option<Vec<Card>> {
 }
 
 const COLUMNS: usize = 5;
+const INSPECT_COLUMNS: usize = 7;
+
+// Measured on the original result scene. Title at 0..20, names from
+// 40, Total from x=260. Only fusion leaves the loot paper unused.
+fn band(height: i32, centre: i32) -> i32 {
+    (720 - height) / 2 + height * centre / 240
+}
+
+struct Strip {
+    start: usize,
+    end: usize,
+    pages: usize,
+    header: i32,
+    paper: i32,
+}
+
+impl Strip {
+    fn new(height: i32, count: usize, cycle: usize, held: bool, fusion: bool) -> Self {
+        let capacity = match (held, fusion) {
+            (false, _) => COLUMNS,
+            (true, false) => INSPECT_COLUMNS,
+            (true, true) => 24,
+        };
+        let pages = count.div_ceil(capacity).max(1);
+        let start = (cycle % pages) * capacity;
+        Self {
+            start,
+            end: count.min(start + capacity),
+            pages,
+            header: band(height, 30),
+            paper: band(height, 192),
+        }
+    }
+
+    fn slot(&self, i: usize, fusion: bool) -> Box2 {
+        let n = self.end - self.start;
+        if fusion && i >= COLUMNS {
+            // The second row and Next share the otherwise blank loot paper.
+            let extra = n - COLUMNS;
+            let cols = if extra > 7 { extra.div_ceil(2) } else { extra };
+            let step = 132.min(968 / cols as i32);
+            let j = i - COLUMNS;
+            let y = if extra > 7 {
+                self.paper - 55 + (j / cols) as i32 * 59
+            } else {
+                self.paper - 26
+            };
+            return [64 + (j % cols) as i32 * step, y, step - 4, 52];
+        }
+        let left = if self.pages > 1 || fusion && n > COLUMNS {
+            64
+        } else {
+            10
+        };
+        let right = if fusion { 816 } else { 660 };
+        let cols = if fusion { n.min(COLUMNS) } else { n };
+        let step = 132.min((right - left) / cols as i32);
+        [left + i as i32 * step, self.header - 26, step - 4, 52]
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Reserve {
     delayed: [Vec<Card>; 4],
     visible: Vec<Card>,
     first_frame: Option<u64>,
-    page: usize,
+    cycle: usize,
+    fusion: bool,
 }
 
 impl Reserve {
@@ -100,7 +162,10 @@ impl Reserve {
         } else {
             None
         };
-        self.advance(cards, frame)
+        let fusion = cards.is_some() && ptr(m, 0x43dd68).is_some();
+        let changed = self.fusion != fusion;
+        self.fusion = fusion;
+        self.advance(cards, frame) || changed
     }
 
     // Only presentation is four display ticks behind. Drop the whole strip
@@ -117,45 +182,42 @@ impl Reserve {
         }
         let first = *self.first_frame.get_or_insert(frame);
         let next = std::mem::replace(&mut self.delayed[frame as usize % 4], cards);
-        let pages = next.len().div_ceil(COLUMNS).max(1);
-        let page = (frame.saturating_sub(first) / 150) as usize % pages;
-        let changed = next != self.visible || page != self.page;
+        let cycle = (frame.saturating_sub(first) / 150) as usize;
+        let changed = next != self.visible || (next.len() > COLUMNS && cycle != self.cycle);
         self.visible = next;
-        self.page = page;
+        self.cycle = cycle;
         changed
     }
 }
 
 impl Ui {
-    pub(super) fn reserve_strip(&mut self) {
-        // y=20..40 is clear to the left of Total. Loot can occupy both
-        // columns, and a level-up message can fill the entire lower edge.
-        let height = self.viewport[1];
-        let y = (720 - height) / 2 + height / 8 - 26;
-        let count = self.reserve.visible.len();
-        if count == 0 {
-            return;
+    pub(super) fn result_hint(&self) -> (i32, i32) {
+        let h = self.viewport[1];
+        if self.reserve.fusion {
+            (1210, band(h, 192) - 20)
+        } else {
+            (818, band(h, 30) - 20)
         }
-        let expanded = count > COLUMNS && self.hints.held;
-        let start = if expanded {
-            0
-        } else {
-            self.reserve.page * COLUMNS
-        };
-        let end = if expanded {
-            count
-        } else {
-            count.min(start + COLUMNS)
-        };
-        if count > COLUMNS && !expanded {
+    }
+
+    pub(super) fn reserve_strip(&mut self) {
+        let fusion = self.reserve.fusion;
+        let strip = Strip::new(
+            self.viewport[1],
+            self.reserve.visible.len(),
+            self.reserve.cycle,
+            self.hints.held,
+            fusion,
+        );
+        if strip.pages > 1 {
             self.iv_name(
-                [8, y + 15, 58, 22],
+                [6, strip.header - 11, 54, 22],
                 0xffffff,
-                &format!("{}/{}", self.reserve.page + 1, count.div_ceil(COLUMNS)),
+                &format!("{}/{}", self.reserve.cycle % strip.pages + 1, strip.pages),
                 0.5,
             );
         }
-        for i in start..end {
+        for i in strip.start..strip.end {
             let Card {
                 species,
                 level,
@@ -164,14 +226,15 @@ impl Ui {
                 fill,
                 ko,
             } = self.reserve.visible[i];
-            let x = (if count > COLUMNS { 70 } else { 16 }) + ((i - start) % COLUMNS) as i32 * 132;
-            let y = y + ((i - start) / COLUMNS) as i32 * 54;
-            self.rect([x, y, 128, 52], 0xd5d5d5, 249);
-            self.rect([x + 2, y + 2, 124, 48], 0x212121, 255);
+            let [x, y, w, _] = strip.slot(i - strip.start, fusion);
+            let eye = (w - 40).min(62) & !1;
+            let compact = w < 120;
+            self.rect([x, y, w, 52], 0xd5d5d5, 249);
+            self.rect([x + 2, y + 2, w - 4, 48], 0x212121, 255);
             self.art.eye(
                 &mut self.canvas,
                 species,
-                [x + 3, y + 2, 62, 31],
+                [x + 3, y + 2 + (31 - eye / 2) / 2, eye, eye / 2],
                 if ko { 0.28 } else { 1. },
             );
             if ko {
@@ -179,13 +242,13 @@ impl Ui {
                     .sprite(&mut self.canvas, "icon", 0, 5, [x + 1, y + 14, 22, 22], 1.);
             }
             if raised {
-                self.rect([x + 66, y + 2, 60, 31], 0x79dc21, 255);
+                self.rect([x + 4 + eye, y + 2, w - eye - 6, 31], 0x79dc21, 255);
                 self.art.sprite(
                     &mut self.canvas,
                     "levelupresult",
                     0,
                     99,
-                    [x + 2, y - 5, 86, 23],
+                    [x + 2, y - 4, 86.min(w - 4), if compact { 17 } else { 23 }],
                     1.,
                 );
             } else {
@@ -194,12 +257,21 @@ impl Ui {
                     "partypanel",
                     0,
                     3,
-                    [x + 67, y + 5, 26, 13],
+                    if compact {
+                        [x + w - 34, y + 3, 22, 11]
+                    } else {
+                        [x + eye + 5, y + 5, 26, 13]
+                    },
                     1.,
                 );
             }
             self.iv_number(
-                [x + 89, y + 8, 34, 24],
+                [
+                    x + w - 37,
+                    y + if compact { 14 } else { 8 },
+                    33,
+                    if compact { 19 } else { 24 },
+                ],
                 if raised { 0 } else { 0xffffff },
                 &level.to_string(),
                 1.,
@@ -212,16 +284,16 @@ impl Ui {
                 [x + 3, y + 35, 40, 14],
                 1.,
             );
-            self.rect([x + 44, y + 36, 80, 12], 0, 255);
-            self.rect([x + 46, y + 38, 76, 8], 0x6a6a6a, 255);
-            let width = (i32::from(fill) * 76 + 22) / 44;
+            self.rect([x + 44, y + 36, w - 48, 12], 0, 255);
+            self.rect([x + 46, y + 38, w - 52, 8], 0x6a6a6a, 255);
+            let width = (i32::from(fill) * (w - 52) + 22) / 44;
             for j in 0..width {
                 let t = j * 255 / width;
                 let color = ((255 - 136 * t / 255) << 16) | 0xff00 | (255 - 210 * t / 255);
                 self.rect([x + 46 + j, y + 38, 1, 8], color as u32, 255);
             }
             if flash > 0 {
-                self.rect([x + 2, y + 2, 124, 48], 0xebff72, flash * 3);
+                self.rect([x + 2, y + 2, w - 4, 48], 0xebff72, flash * 3);
             }
         }
     }
@@ -259,9 +331,63 @@ mod tests {
         assert!(reserve.advance(None, 6));
         assert!(reserve.visible.is_empty());
         assert!(reserve.advance(Some(vec![member; 6]), 7));
-        assert_eq!(reserve.page, 0);
+        assert_eq!(reserve.cycle, 0);
         assert!(reserve.advance(Some(vec![member; 6]), 157));
-        assert_eq!(reserve.page, 1);
+        assert_eq!(reserve.cycle, 1);
+    }
+
+    #[test]
+    fn held_and_cycling_reserves_leave_total_names_loot_and_next_clear() {
+        for height in [720, 800] {
+            for count in 0..=24 {
+                for fusion in [false, true] {
+                    for held in [true, false] {
+                        let mut seen = vec![];
+                        for page in 0..Strip::new(height, count, 0, held, fusion).pages {
+                            let strip = Strip::new(height, count, page, held, fusion);
+                            let mut bounds: Vec<Box2> = Vec::new();
+                            for i in strip.start..strip.end {
+                                let b = strip.slot(i - strip.start, fusion);
+                                let [x, y, w, h] = b;
+                                assert!(w >= 80);
+                                if y < 240 {
+                                    assert!(y - 4 >= band(height, 20) && y + h <= band(height, 40));
+                                    assert!(x + w <= if fusion { 816 } else { 660 });
+                                } else {
+                                    assert!(fusion && x + w <= 1040);
+                                    assert!(
+                                        y - 4 >= band(height, 166) && y + h <= band(height, 217)
+                                    );
+                                }
+                                for &[l, t, r, d] in &bounds {
+                                    assert!(x >= l + r || y - 4 >= t + d);
+                                }
+                                bounds.push(b);
+                                seen.push(i);
+                            }
+                        }
+                        assert_eq!(seen, (0..count).collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn result_control_and_hit_leave_the_reward_strip_together() {
+        for fusion in [false, true] {
+            let mut ui = Ui::new(None, 1.6).unwrap();
+            ui.reserve.fusion = fusion;
+            let v = View::ResultNext;
+            let (r, y) = ui.result_hint();
+            let point = ((r as f32 - 8.) / 1280., (y as f32 + 18.) / 720.);
+            for (i, held) in [false, true, false].into_iter().enumerate() {
+                ui.inspect(i as u64, &v, held, Pad::empty());
+                ui.update(&v, i as u64, None);
+                assert_eq!(ui.hit(point, true), held.then_some(Intent::Key(Pad::A)));
+                assert_eq!(ui.hit((861. / 1280., 22. / 720.), true), None);
+            }
+        }
     }
 
     #[test]
