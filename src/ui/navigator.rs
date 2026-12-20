@@ -15,7 +15,7 @@ pub(crate) fn observe_field(
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
     use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
-    if vertices.len() != 4 || regs[REG_TEXTURE_CONFIG] & 1 == 0 || SIGN_OVER_MAP.get() {
+    if vertices.len() != 4 || regs[REG_TEXTURE_CONFIG] & 1 == 0 {
         return;
     }
     let dimensions = regs[REG_TEXTURE0_DIMENSIONS];
@@ -27,6 +27,12 @@ pub(crate) fn observe_field(
     let [x, y, z, _] = vertices[0][0];
     let [u, v, w, _] = vertices[1][0];
     if (y - v - height).abs() > 0.1 || x != u || z != w {
+        return;
+    }
+    if dimensions == 0x0100_0040 {
+        fit_ladder_strip(vs, vertices);
+    }
+    if SIGN_OVER_MAP.get() {
         return;
     }
     let (width, height) = extent(aspect);
@@ -64,6 +70,53 @@ pub(crate) fn observe_field(
         && y0 < (top + height_map) as f32
     {
         SIGN_OVER_MAP.set(true);
+    }
+}
+
+// The Up/Down strip is a 192 x 48 world-space quad. Its key is printed
+// near the right end of a padded 256 x 64 texture. Looking up from the foot
+// of a ladder can put even the centre of that key outside the viewport.
+fn fit_ladder_strip(
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    let [x, y, z, _] = vertices[0][0];
+    let [u, v, w, _] = vertices[3][0];
+    let (dx, dz) = (u - x, w - z);
+    if ((dx * dx + dz * dz) - 192. * 192.).abs() > 1.
+        || (y - v - 48.).abs() > 0.1
+        || vertices[0][2][..2] != [0., 0.]
+        || vertices[3][2][..2] != [1., 1.]
+    {
+        return;
+    }
+    // Keep the exclamation marker fixed. Clip the inked part of the strip
+    // (through column 224, row 48) in homogeneous space so both ends keep
+    // their perspective. Limit the adjustment as the sign leaves view.
+    let point = |s: f32, t: f32| [x + dx * s / 256., y - 0.75 * t, z + dz * s / 256.];
+    let anchor = point(40., 24.);
+    let right = |[x, y, z]: [f32; 3]| {
+        let dot = |[a, b, c, d]: [f32; 4]| a * x + b * y + c * z + d;
+        let depth = dot(vs.float_uniforms[3]);
+        let margin = depth * 0.98 + dot(vs.float_uniforms[1]);
+        (depth > 0. && margin.is_finite()).then_some(margin)
+    };
+    let Some(start) = right(anchor) else { return };
+    let Some(top) = right(point(224., 0.)) else {
+        return;
+    };
+    let Some(bottom) = right(point(224., 48.)) else {
+        return;
+    };
+    let end = top.min(bottom);
+    if start <= 0. || end >= 0. {
+        return;
+    }
+    let scale = (start / (start - end)).max(0.75);
+    for vertex in vertices {
+        for (p, a) in vertex[0].iter_mut().zip(anchor) {
+            *p = a + (*p - a) * scale;
+        }
     }
 }
 
@@ -439,6 +492,44 @@ mod tests {
                 assert_eq!(quad, original);
                 assert_eq!(SIGN_OVER_MAP.replace(false), covered);
             }
+        }
+    }
+
+    #[test]
+    fn ladder_key_fits_the_right_edge_without_detaching_from_the_marker() {
+        // 142-matchbox, f4029, Shelter Ruins. The unmodified label loses
+        // half its A on Deck. The same camera on ultrawide needs no change.
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[3] = [-0.3880463, 0.67076534, -0.6320553, -2230.7747];
+        let quad = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)].map(|(s, t)| {
+            let mut vertex = [[0.; 4]; 16];
+            vertex[0] = [-1245. + 192. * s, 234.55 - 48. * t, -2850., 1.];
+            vertex[2] = [s, t, 0., 1.];
+            vertex
+        });
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x0100_0040;
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            vs.float_uniforms[1] =
+                [-1.3875189, 5.483e-5, 0.85191643, 760.8737].map(|v| v * 1.6 / aspect);
+            let mut fitted = quad;
+            SIGN_OVER_MAP.set(true);
+            observe_field(aspect, &regs, &vs, &mut fitted);
+            SIGN_OVER_MAP.set(false);
+            if aspect > 2. {
+                assert_eq!(fitted, quad);
+                continue;
+            }
+            let [x, y, z, _] = fitted[0][0];
+            let scale = (fitted[3][0][0] - x) / 192.;
+            assert!((0.75..1.).contains(&scale));
+            assert!((x + 30. * scale + 1215.).abs() < 0.001);
+            assert!((y - 18. * scale - 216.55).abs() < 0.001);
+            let dot =
+                |[a, b, c, d]: [f32; 4]| a * (x + 168. * scale) + b * (y - 36. * scale) + c * z + d;
+            let right = -dot(vs.float_uniforms[1]) / dot(vs.float_uniforms[3]);
+            assert!((0.979..=0.981).contains(&right));
         }
     }
 
