@@ -147,6 +147,11 @@ impl Ui {
             self.rect([x - 4, top + 40, w + 8, 38], 0x683b00, 255);
             self.iv_name([x + 3, top + 48, w - 6, 22], 0xffb522, &record.place, 0.5);
             y += 38;
+            if record.progress != Default::default() {
+                self.rect([x - 4, y - 6, w + 8, 38], 0, 255);
+                self.file_progress(record.progress, x, y - 3);
+                y += 38;
+            }
         }
         self.actions(&v.keys);
         if let Some((rows, row)) = &v.answers {
@@ -156,6 +161,37 @@ impl Ui {
                 *row,
                 [x, y, w, (200 / rows.len() as i32).min(56)],
                 false,
+            );
+        }
+    }
+
+    fn file_progress(&mut self, p: crate::pages::FileProgress, x: i32, y: i32) {
+        if p.endings & 15 != 0 {
+            for i in 0..4 {
+                let first = if p.endings & (1 << i) != 0 { 52 } else { 48 };
+                self.art.sprite(
+                    &mut self.canvas,
+                    "saveload",
+                    0,
+                    first + i,
+                    [x + 90 - 30 * i32::from(i), y, 30, 30],
+                    1.,
+                );
+            }
+        }
+        let rect = [x + 125, y, 124, 30];
+        let sprite = if p.cycles > 0 { 110 } else { 23 };
+        if !self
+            .art
+            .sprite(&mut self.canvas, "saveload", 0, sprite, rect, 1.)
+        {
+            self.iv_name(rect, LIME, &p.label(), 0.5);
+        } else if p.cycles > 0 {
+            self.iv_number(
+                [x + 177, y + 4, 62, 22],
+                0xffffff,
+                &(u32::from(p.cycles) + 1).to_string(),
+                1.,
             );
         }
     }
@@ -196,7 +232,16 @@ impl Ui {
                 0.,
             );
             if let Some(s) = slot {
-                self.iv_text([x + 130, y, 300, 30], 0xffffff, &s.name, 0.);
+                let marked = s.progress != Default::default();
+                self.iv_text(
+                    [x + 130, y, if marked { 116 } else { 300 }, 30],
+                    0xffffff,
+                    &s.name,
+                    0.,
+                );
+                if marked {
+                    self.file_progress(s.progress, x + 251, y);
+                }
                 self.iv_name([x + 511, y + 5, 36, 22], 0xffae00, "Lv", 0.);
                 self.iv_number(
                     [x + 546, y + 3, 58, 24],
@@ -291,6 +336,7 @@ mod tests {
                 party: [0; 4],
                 name: "Flynn".into(),
                 level: 8,
+                progress: Default::default(),
                 seconds: 9751,
                 place: "Eastern Kingdom of Mikado".into(),
             }),
@@ -312,5 +358,15 @@ mod tests {
         );
         assert_eq!(ui.hit((1040. / 1280., 110. / 720.), false), None);
         assert_eq!(ui.hit((0.8, 0.9), false), None);
+        for cycles in [0, 1] {
+            prompt.record.as_mut().unwrap().progress =
+                crate::pages::FileProgress { endings: 4, cycles };
+            ui.update(&View::FilePrompt(prompt.clone()), 3 + cycles as u64, None);
+            let hit = |y: f32| ui.hit((730. / 1280., y / 720.), false);
+            assert_eq!(hit(333.), None);
+            assert_eq!(hit(371.), Some(Intent::Choice(0)));
+            assert_eq!(hit(436.), Some(Intent::Choice(1)));
+            assert_eq!(ui.hit((0.8, 0.9), false), None);
+        }
     }
 }

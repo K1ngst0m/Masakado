@@ -572,7 +572,13 @@ impl Atlas {
                         }
                         if bank == "saveload" {
                             match index {
+                                23 => tint_vertical(&mut pic, [255, 255, 128], [56, 200, 10]),
                                 34 | 41 => pic = tint(pic, [27, 26, 25]),
+                                48..=51 => pic = tint(pic, [75; 3]),
+                                52 => pic = tint(pic, [218, 62, 91]),
+                                54 => pic = tint(pic, [39, 194, 212]),
+                                55 => pic = tint(pic, [244, 152, 0]),
+                                110 => pic = tint(pic, [114, 224, 39]),
                                 33 => pic = tint(pic, [255, 167, 0]),
                                 40 => pic = tint(pic, [174, 173, 174]),
                                 _ => (),

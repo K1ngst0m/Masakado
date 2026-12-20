@@ -255,14 +255,24 @@ fn slot(root: &Path, number: u8) -> Result<String> {
     let raw = &bytes[0x80..0x92];
     let name = crate::game::decode(raw.split(|&c| c == 0).next().unwrap_or_default());
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
-    let level = u16::from_le_bytes([bytes[0xcc], bytes[0xcd]]);
+    let level = bytes[0xcc];
+    let badge = crate::pages::FileProgress {
+        endings: bytes[0xcd],
+        cycles: u16::from_le_bytes([bytes[0xe6], bytes[0xe7]]),
+    }
+    .label();
     let seconds = u32::from_le_bytes(bytes[0xd0..0xd4].try_into().unwrap());
-    Ok(format!(
+    let mut line = format!(
         "{name} Lv.{level} {}:{:02}:{:02}",
         seconds / 3600,
         seconds / 60 % 60,
         seconds % 60
-    ))
+    );
+    if !badge.is_empty() {
+        line.push(' ');
+        line.push_str(&badge);
+    }
+    Ok(line)
 }
 
 pub fn manage(data: &Path, op: Operation) -> Result<()> {
@@ -323,6 +333,12 @@ mod tests {
         bytes[0xd0..0xd4].copy_from_slice(&2583u32.to_le_bytes());
         fs::write(folder.join("sdds4game2.sav"), &bytes)?;
         assert_eq!(slot(root, 2)?, "Test Lv.3 0:43:03");
+        bytes[0xcd] = 4;
+        fs::write(folder.join("sdds4game2.sav"), &bytes)?;
+        assert_eq!(slot(root, 2)?, "Test Lv.3 0:43:03 Clear Data");
+        bytes[0xe6] = 1;
+        fs::write(folder.join("sdds4game2.sav"), &bytes)?;
+        assert_eq!(slot(root, 2)?, "Test Lv.3 0:43:03 Cycle 2");
         assert_eq!(slot(root, 1)?, "empty");
         fs::write(folder.join("sdds4game1.sav"), &bytes[..0x100])?;
         assert_eq!(slot(root, 1)?, "invalid header");

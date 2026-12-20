@@ -54,7 +54,7 @@ impl Hero {
             half(m, p + 0xac)?,
             half(m, p + 0xbc)?,
             half(m, p + 0xae)?,
-            half(m, p + 0x106)?,
+            u16::from(byte(m, p + 0x106)?),
         );
         if name.is_empty() || hp > max_hp || mp > max_mp || max_hp == 0 || level == 0 {
             return None;
@@ -73,11 +73,32 @@ impl Hero {
         })
     }
 }
+// USA 0x214b68 reads one byte for the level. The next byte is
+// the ending history (0x214c24), not its high byte. 0x2151dc gives
+// the cycle counter precedence over the initial Clear Data badge.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FileProgress {
+    pub endings: u8,
+    pub cycles: u16,
+}
+impl FileProgress {
+    pub fn label(self) -> String {
+        if self.cycles != 0 {
+            format!("Cycle {}", u32::from(self.cycles) + 1)
+        } else if self.endings != 0 {
+            "Clear Data".into()
+        } else {
+            String::new()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Slot {
     pub party: [u16; 4],
     pub name: String,
-    pub level: u16,
+    pub level: u8,
+    pub progress: FileProgress,
     pub seconds: u32,
     pub place: String,
 }
@@ -115,7 +136,7 @@ pub fn files(m: &Memory) -> Option<View> {
         }
         let at = f + 0x24c + i * 128;
         let name = string(m, at, 16)?;
-        let level = half(m, at + 0x4c)?;
+        let level = byte(m, at + 0x4c)?;
         let seconds = m.plain_read32(at + 0x50)?;
         let place = place(m, half(m, at + 0x58)?, half(m, at + 0x5a)?).unwrap_or_default();
         slots.push(if name.is_empty() || level == 0 {
@@ -130,6 +151,10 @@ pub fn files(m: &Memory) -> Option<View> {
                 ],
                 name,
                 level,
+                progress: FileProgress {
+                    endings: byte(m, at + 0x4d)?,
+                    cycles: half(m, at + 0x66)?,
+                },
                 seconds,
                 place,
             })
