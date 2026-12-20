@@ -11,7 +11,7 @@ pub(crate) fn concealed(m: &Memory, species: u16) -> bool {
     }
     ptr(m, 0x43e2ac)
         .and_then(|s| flags(m, s, species))
-        .is_none_or(hidden)
+        .is_none_or(|bits| hidden(bits) && !revealed(m, f, species))
 }
 
 fn flags(m: &Memory, s: u32, id: u16) -> Option<u8> {
@@ -23,9 +23,27 @@ fn hidden(bits: u8) -> bool {
     bits & 1 == 0
 }
 
-pub(super) fn entry(m: &Memory, s: u32, id: u16) -> Option<Demon> {
+// The controller records complete special recipes by UniteTable index,
+// not by species, displayed row or NEW bit. Do not use that list to
+// reveal an unavailable ingredient of a different recipe.
+fn revealed(m: &Memory, f: u32, result: u16) -> bool {
+    let Some(n @ 1..=68) = byte(m, f + 0x942c) else {
+        return false;
+    };
+    let Some((table, count)) = table(m, 5, 4, 28) else {
+        return false;
+    };
+    (0..u32::from(n)).any(|i| {
+        let Some(index) = byte(m, f + 0x93dc + i).map(u32::from) else {
+            return false;
+        };
+        index < count && half(m, table + 28 * index + 26) == Some(result)
+    })
+}
+
+pub(super) fn entry(m: &Memory, f: u32, s: u32, id: u16) -> Option<Demon> {
     let mut d = Demon::read(m, id)?;
-    if hidden(flags(m, s, id)?) {
+    if hidden(flags(m, s, id)?) && !revealed(m, f, id) {
         d.name = "???".into();
     }
     Some(d)
@@ -76,11 +94,20 @@ pub(super) fn components(m: &Memory, f: u32, s: u32, result: u16) -> Option<Vec<
     (0..n)
         .map(|i| {
             let id = half(m, base + 2 + 2 * i)?;
-            let mut d = entry(m, s, id)?;
-            if let Some(slot) = (0..24).find(|&j| half(m, s + 0x604 * j + 0x162) == Some(id)) {
-                d.level = byte(m, s + 0x604 * slot + 0x164)?;
-            } else if !hidden(flags(m, s, id)?) {
-                d.level = byte(m, s + 0xc1f8 + 52 * u32::from(id))?;
+            let mut d = Demon::read(m, id)?;
+            // 0x186710 uses the source type per component. Stock can
+            // contain an ineligible copy even when the book supplies it.
+            if half(m, f + 0x5210)? != result || half(m, f + 0x5212 + 2 * i)? != id {
+                return None;
+            }
+            match byte(m, f + 0x522a + i)? {
+                1 => {
+                    let slot = (0..24).find(|&j| half(m, s + 0x604 * j + 0x162) == Some(id))?;
+                    d.level = byte(m, s + 0x604 * slot + 0x164)?;
+                    d.stock = true;
+                }
+                3 => d.level = byte(m, s + 0xc1f8 + 52 * u32::from(id))?,
+                _ => d.name = "???".into(),
             }
             Some(d)
         })

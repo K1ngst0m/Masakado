@@ -8,7 +8,7 @@ impl Ui {
         let talking = matches!(v.tag, "book_prompt" | "book_confirm" | "book_notice");
         let sort = v.tag == "book_sort";
         let enabled = matches!(v.tag, "book" | "register" | "registered");
-        let span = if talking { 5 } else { 10 };
+        let span = if talking { 5 } else { 8 };
         let first = v
             .row
             .saturating_sub(2)
@@ -29,11 +29,8 @@ impl Ui {
         ] {
             self.text([x, 252, w, 30], INK, 24., title);
         }
-        let step = if !talking && v.rows.len() <= 8 {
-            43
-        } else {
-            36
-        };
+        let step = if talking { 32 } else { 37 };
+        self.silver_paper([0, 282, 520, if talking { 162 } else { 330 }]);
         for (ix, entry) in v.rows.iter().enumerate().skip(first).take(span) {
             let y = 282 + (ix - first) as i32 * step;
             let d = &entry.demon;
@@ -44,7 +41,7 @@ impl Ui {
                 0
             };
             let x = 12 - shift;
-            let b = [x, y, 520 - x, step];
+            let b = [x, y, 496 - x, step];
             self.rect([0, y, x, step], INK, 255);
             self.mido_row(b, on);
             if enabled {
@@ -56,18 +53,21 @@ impl Ui {
                 [x + 5, y + (step - 30) / 2, 60, 30],
                 1.,
             );
+            if d.stock {
+                self.stock_mark([x + 5, y + (step - 30) / 2, 60, 30]);
+            }
             let ink = if on { LIME } else { INK };
             self.text([76, y, 45, step], ink, 27., &d.level.to_string());
             self.align([121, y, 109, step], ink, 24., &d.race, 0.);
             self.align([230, y, 161, step], ink, 27., &d.name, 0.);
-            self.rect([392, y + 1, 128, step - 2], INK, if on { 255 } else { 215 });
+            self.rect([392, y + 1, 104, step - 2], INK, if on { 255 } else { 215 });
             let color = match entry.price {
                 Some(p) if p > entry.old => LIME,
                 Some(p) if p < entry.old => 0xff9986,
                 _ => PAPER,
             };
             self.align(
-                [396, y, 118, step],
+                [396, y, 94, step],
                 color,
                 27.,
                 &entry.price.map_or_else(|| "—".into(), |p| p.to_string()),
@@ -75,9 +75,26 @@ impl Ui {
             );
         }
         let foot = 282 + step * (v.rows.len() - first).min(span) as i32;
-        if !talking && !sort && !v.help[1].is_empty() {
-            self.rect([0, foot, 520, 30], INK, 255);
-            self.align([6, foot, 505, 30], GOLD, 24., &v.help[1], 1.);
+        if v.count > span {
+            self.scroll_track(
+                [497, 284, 22, step * span as i32 - 4],
+                v.start + first,
+                span,
+                v.count,
+            );
+        }
+        if !talking && !sort {
+            if v.tag == "register" {
+                self.rect([0, 578, 520, 34], INK, 255);
+                let previous = v.rows[v.row].old;
+                self.iv_text(
+                    [6, 581, 505, 28],
+                    GOLD,
+                    &format!("Previous summon cost   {previous} Macca"),
+                    1.,
+                );
+            }
+            self.sheet_footer(&v.help, &[]);
         }
         if !v.menu.is_empty() {
             let y = if sort { 316 } else { 325 };

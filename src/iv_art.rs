@@ -508,7 +508,8 @@ impl Atlas {
                     {
                         continue;
                     }
-                    if bank == "fusion" && !matches!(index, 518 | 521 | 524 | 528..=530 | 541 | 542)
+                    if bank == "fusion"
+                        && !matches!(index, 90 | 91 | 518 | 521 | 524 | 528..=530 | 541 | 542)
                     {
                         continue;
                     }

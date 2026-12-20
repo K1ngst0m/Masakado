@@ -108,8 +108,7 @@ impl Ui {
             &d.race,
             0.,
         );
-        self.art
-            .eye(&mut self.canvas, d.id, [x + 129, y + 24, 52, 26], 1.);
+        self.ingredient_eye(d, [x + 129, y + 24, 52, 26]);
     }
     fn combinations(&mut self, v: &Page) {
         let notice = v.tag == "fusion_notice";
@@ -193,7 +192,7 @@ impl Ui {
         for (i, d) in v.components.iter().enumerate() {
             let x = 11 + 191 * (i % 2) as i32;
             let y = 280 + stride * (i / 2) as i32 + (stride - 88) / 2;
-            self.fusion_eye(d, [x, y + 5, 66, 33]);
+            self.ingredient_eye(d, [x, y + 5, 66, 33]);
             self.iv_name(
                 [x + 72, y + 11, 93, 22],
                 GOLD,
@@ -515,8 +514,7 @@ impl Ui {
             for (j, d) in pair.iter().chain([result]).enumerate() {
                 let x = 174 * j as i32;
                 let ink = if active { PAPER } else { INK };
-                self.art
-                    .eye(&mut self.canvas, d.id, [x + 11, y + 8, 72, 36], 1.);
+                self.fusion_eye(d, [x + 11, y + 8, 72, 36]);
                 self.iv_name(
                     [x + 87, y + 15, 72, 21],
                     if active { 0xffb400 } else { 0x5a3510 },
@@ -555,17 +553,48 @@ impl Ui {
             1.,
         );
     }
+    pub(super) fn stock_mark(&mut self, [x, y, _, h]: Box2) {
+        let r = (h / 4).clamp(6, 9);
+        self.art.sprite(
+            &mut self.canvas,
+            "fusion",
+            0,
+            91,
+            [x - r, y - r, r * 2, r * 2],
+            1.,
+        );
+    }
+    fn ingredient_eye(&mut self, d: &Demon, rect: Box2) {
+        self.fusion_eye(d, rect);
+        if !d.stock && d.name != "???" {
+            let [x, y, w, h] = rect;
+            let r = (h / 4).clamp(6, 9);
+            self.art.sprite(
+                &mut self.canvas,
+                "fusion",
+                0,
+                90,
+                [x + w - 2 * r, y + h - 2 * r, r * 2, r * 2],
+                1.,
+            );
+        }
+    }
     fn fusion_eye(&mut self, d: &Demon, rect: Box2) {
         if d.name == "???" {
             // First cell of faceiconall: the blue unidentified demon.
             self.art.eye_key(&mut self.canvas, 1, rect, 1.);
         } else {
             self.art.eye(&mut self.canvas, d.id, rect, 1.);
+            if d.stock {
+                self.stock_mark(rect);
+            }
         }
     }
     fn recommended(&mut self, v: &Page) {
+        let empty = v.pairs.is_empty();
+        let left = if empty { 830 } else { 20 };
         self.mido_header(
-            20,
+            left,
             20,
             430,
             "Recommended",
@@ -575,12 +604,7 @@ impl Ui {
             let y = 56 + 54 * i as i32;
             self.mido_row([20, y, 430, 54], false);
             for (j, source) in pair.iter().enumerate() {
-                self.art.eye(
-                    &mut self.canvas,
-                    source.id,
-                    [30 + 86 * j as i32, y + 12, 60, 30],
-                    1.,
-                );
+                self.fusion_eye(source, [30 + 86 * j as i32, y + 12, 60, 30]);
             }
             self.text([89, y, 27, 54], INK, 24., "+");
             self.text([177, y, 29, 54], INK, 24., "=");
@@ -589,17 +613,14 @@ impl Ui {
                 self.hits.push(([20, y, 430, 54], Intent::Preview(i)));
             }
         }
-        for i in v.pairs.len()..3 {
-            let y = 56 + 54 * i as i32;
-            self.silver_paper([20, y, 430, 54]);
-            self.rect([20, y, 430, 10], 0, 66);
-            self.rect([20, y + 44, 430, 10], 0, 66);
-            self.iv_text([26, y + 13, 418, 28], 0, "There are no candidates.", 0.5);
+        if empty {
+            self.silver_paper([left, 56, 430, 54]);
+            self.iv_text([left + 6, 69, 418, 28], 0, "There are no candidates.", 0.5);
         }
         let n = v.rows.len() as i32;
         for (i, label) in v.rows.iter().enumerate() {
-            let x = 235 - 53 * n + 106 * i as i32;
-            let y = 250 - (self.motion.lift(i) * 14.).round() as i32;
+            let x = left + 215 - 53 * n + 106 * i as i32;
+            let y = (if empty { 142 } else { 250 }) - (self.motion.lift(i) * 14.).round() as i32;
             let b = [x, y, 103, 102];
             let on = i == v.row;
             self.rect(b, if on { LIME } else { 0x0b0d0e }, 245);
@@ -613,7 +634,7 @@ impl Ui {
             );
             self.hits.push((b, Intent::Camp(i)));
         }
-        self.mido_help(20, 356, 430, &v.help);
+        self.mido_help(left, if empty { 248 } else { 356 }, 430, &v.help);
     }
     fn result_cards(&mut self, v: &Page) {
         let n = v.results.len() as i32;
@@ -789,6 +810,7 @@ mod tests {
 
     fn sample() -> Demon {
         Demon {
+            stock: false,
             id: 1,
             level: 11,
             name: "???".into(),

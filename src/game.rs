@@ -606,6 +606,11 @@ impl View {
                 // journal starts sliding. Tavern has no camp task and can
                 // still own the live Quest key during phase zero.
                 let view = actions(m)?;
+                // Register All can leave the old strip live after the book
+                // task releases its rows. Only Book may own these actions.
+                if matches!(&view, View::Actions(keys) if keys.iter().any(|k| k.1=="Reg. All")) {
+                    return None;
+                }
                 if let Self::Actions(keys) = &view {
                     let opening = match journal_phase(m) {
                         Some(0) => matches!(

@@ -581,6 +581,7 @@ mod tests {
     fn recommended_shortcut_stops_on_the_requested_preview() {
         let mut c = Controls::default();
         let demon = crate::mido::Demon {
+            stock: false,
             id: 292,
             name: "Nozuchi".into(),
             race: "Snake".into(),

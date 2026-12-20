@@ -86,6 +86,7 @@ impl Book {
             let id = half(m, at)?;
             let mut demon = Demon::read(m, id)?;
             demon.level = byte(m, at + 12 + u32::from(current))?;
+            demon.stock = !reg && (0..24).any(|slot| half(m, s + 0x162 + slot * 0x604) == Some(id));
             let old = m.plain_read32(at + 8)?;
             // 0x22d548 writes the prospective quote per *visible* row.
             // The record itself retains the cost before registration.
@@ -96,17 +97,7 @@ impl Book {
             };
             rows.push(Row { demon, price, old });
         }
-        let selected = &rows[row as usize];
-        let mut help = [
-            format!(
-                "Lv.{}   {}   {}",
-                selected.demon.level, selected.demon.race, selected.demon.name
-            ),
-            String::new(),
-        ];
-        if current {
-            help[1] = format!("Previous summon cost   {} Macca", selected.old);
-        }
+        let help = crate::status::normal_attack_help(m);
         let mut page = Self {
             tag,
             title,
