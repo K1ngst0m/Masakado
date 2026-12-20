@@ -1,4 +1,33 @@
 //! IV command motion in guest display ticks.
+/// Sprite intensity reaches the display after its controller updates. Keep
+/// that delay off the selected item, help text and input targets.
+pub struct Flash<const DELAY: usize> {
+    history: [u8; DELAY],
+    pub intensity: u8,
+}
+impl<const DELAY: usize> Default for Flash<DELAY> {
+    fn default() -> Self {
+        Self {
+            history: [0; DELAY],
+            intensity: 0,
+        }
+    }
+}
+impl<const DELAY: usize> Flash<DELAY> {
+    pub fn sample(&mut self, frame: u64, value: Option<f32>) -> bool {
+        let old = self.intensity;
+        if let Some(alpha) = value {
+            self.intensity = std::mem::replace(
+                &mut self.history[frame as usize % DELAY],
+                (alpha.clamp(0., 1.) * 255.).round() as u8,
+            );
+        } else {
+            *self = Self::default();
+        }
+        old != self.intensity
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Motion {
     context: u64,

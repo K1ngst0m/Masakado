@@ -54,7 +54,8 @@ pub struct Ui {
     list_motion: crate::motion::Motion,
     ally_since: Option<u64>,
     target_light: [u8; 3],
-    app_flash: apps::Flash,
+    app_flash: crate::motion::Flash<4>,
+    history_flash: crate::motion::Flash<3>,
     entrance: entrance::Entrance,
     departing: cards::Departing,
     effects_tail: u8,
@@ -98,6 +99,7 @@ impl Ui {
             ally_since: None,
             target_light: [0; 3],
             app_flash: Default::default(),
+            history_flash: Default::default(),
             entrance: Default::default(),
             departing: Default::default(),
             effects_tail: 0,
@@ -236,6 +238,9 @@ impl Ui {
             None
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
+        self.animation[1] |= self
+            .history_flash
+            .sample(frame, status::history_intensity(view, m));
         self.sample_dialogue_band(crate::game::dialogue_band_clear(m, view));
         self.sample_name_prompt(
             matches!(view, View::Name { phase: 2, .. }).then(|| crate::game::entry_prompt(m)),
@@ -349,11 +354,8 @@ impl Ui {
         self.terrain.prepare(title, m);
         let members = match view {
             View::Status(v) => {
-                if let crate::status::Content::History {
-                    entries, selected, ..
-                } = &v.content
-                {
-                    for &(id, _) in entries.iter().skip(selected / 36 * 36).take(36) {
+                if let crate::status::Content::History { entries, first, .. } = &v.content {
+                    for &(id, _) in entries.iter().skip(*first).take(36) {
                         self.art.prepare(title, id);
                     }
                 }
@@ -582,6 +584,7 @@ impl Ui {
             | (old_glow != self.glow && matches!(view, View::Battle(b) if b.target.is_some()));
         if !pop_changed && moving && self.previous == *view && self.gamepad == pad {
             match view {
+                View::Status(v) if grid && !buttons && self.refresh_history_focus(v) => return,
                 View::Battle(b)
                     if self.effects_tail == 0
                         && grid

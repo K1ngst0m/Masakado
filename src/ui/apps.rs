@@ -3,28 +3,6 @@
 use super::*;
 use crate::pages::Apps;
 
-// Purchase brightness reaches the bottom display four ticks after
-// publication. Keep that delay off AP, ownership and command availability.
-#[derive(Default)]
-pub(super) struct Flash {
-    history: [u8; 4],
-    intensity: u8,
-}
-impl Flash {
-    pub(super) fn sample(&mut self, frame: u64, value: Option<f32>) -> bool {
-        let old = self.intensity;
-        if let Some(alpha) = value {
-            self.intensity = std::mem::replace(
-                &mut self.history[frame as usize % 4],
-                (alpha.clamp(0., 1.) * 255.).round() as u8,
-            );
-        } else {
-            *self = Self::default();
-        }
-        old != self.intensity
-    }
-}
-
 impl Ui {
     fn app_header(&mut self, points: u32) {
         self.canvas
@@ -269,7 +247,7 @@ mod tests {
 
     #[test]
     fn purchase_light_follows_display_ticks_and_expires_on_exit() {
-        let mut fx = Flash::default();
+        let mut fx = crate::motion::Flash::<4>::default();
         for (tick, level) in [0., 0.2, 0.4, 1., 0.5, 0.1, 0.].into_iter().enumerate() {
             fx.sample(tick as u64, Some(level));
             assert_eq!(fx.intensity, [0, 0, 0, 0, 0, 51, 102][tick]);

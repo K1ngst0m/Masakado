@@ -4,7 +4,88 @@ use crate::{
     status::{Content, Status},
     stock::{Cell, Stock},
 };
+
+// Status sprite 26/1000 runs continuously while browsing History, including
+// cursor moves. Its additive light is visible three display ticks later.
+pub(super) fn history_intensity(view: &View, m: &zakuro_core::memory::Memory) -> Option<f32> {
+    let View::Status(Status {
+        content:
+            Content::History {
+                entries,
+                sort: None,
+                ..
+            },
+        ..
+    }) = view
+    else {
+        return None;
+    };
+    if entries.is_empty() {
+        return None;
+    }
+    let h = crate::game::ptr(m, 0x44e190)?;
+    if m.plain_read32(h + 0x140)? != 26 || m.plain_read32(h + 0x144)? != 1000 {
+        return None;
+    }
+    Some(f32::from_bits(m.plain_read32(h + 0x160)?))
+}
+
+fn history_rect(i: usize, first: usize) -> Box2 {
+    [
+        3 + (i % 4) as i32 * 122,
+        250 + ((i - first) / 4) as i32 * 40,
+        120,
+        38,
+    ]
+}
+
 impl Ui {
+    fn history_cell(&mut self, b @ [x, y, w, h]: Box2, id: u16, times: u16, on: bool) {
+        self.rect(
+            b,
+            if on { 0x73e329 } else { 0xdddddd },
+            if on { 255 } else { 226 },
+        );
+        self.art
+            .eye(&mut self.canvas, id, [x + 3, y + 3, 64, 32], 1.);
+        if on {
+            let light = self.history_flash.intensity;
+            let mut paint = Paint {
+                blend_mode: tiny_skia::BlendMode::Plus,
+                ..Paint::default()
+            };
+            paint.set_color_rgba8(123, 240, 41, light);
+            self.canvas.fill_rect(
+                Rect::from_xywh(x as f32, y as f32, w as f32, h as f32).unwrap(),
+                &paint,
+                Transform::identity(),
+                None,
+            );
+        }
+        self.iv_number([x + 69, y + 8, 48, 22], 0, &format!("×{times}"), 1.);
+    }
+
+    // The selected cell is opaque. Repaint only that cell while the rest
+    // of the page and all of its hit regions stay unchanged.
+    pub(super) fn refresh_history_focus(&mut self, v: &Status) -> bool {
+        let Content::History {
+            entries,
+            selected,
+            first,
+            sort: None,
+        } = &v.content
+        else {
+            return false;
+        };
+        let Some(&(id, times)) = entries.get(*selected) else {
+            return false;
+        };
+        let b @ [x, y, w, h] = history_rect(*selected, *first);
+        self.clear_patch([x, y, x + w, y + h].map(|n| n as u32));
+        self.history_cell(b, id, times, true);
+        true
+    }
+
     pub(super) fn roster_exit(&mut self, sheet: &Status, age: u8) {
         let offset = if sheet.summoning() {
             // Fusion Lite's top sheet translates 120 of 240 guest pixels
@@ -166,22 +247,8 @@ impl Ui {
                     );
                 }
                 for (i, &(id, times)) in entries.iter().enumerate().skip(*first).take(36) {
-                    let x = 3 + (i % 4) as i32 * 122;
-                    let y = 250 + ((i - first) / 4) as i32 * 40;
-                    let b = [x, y, 120, 38];
-                    let on = i == *selected;
-                    self.rect(b, if on { 0 } else { 0xdddddd }, 226);
-                    self.art
-                        .eye(&mut self.canvas, id, [x + 3, y + 3, 64, 32], 1.);
-                    self.iv_number(
-                        [x + 69, y + 8, 48, 22],
-                        if on { 0xffffff } else { 0 },
-                        &format!("×{times}"),
-                        1.,
-                    );
-                    if on {
-                        self.rect([x, y + 35, 120, 3], 0xc3080a, 255);
-                    }
+                    let b = history_rect(i, *first);
+                    self.history_cell(b, id, times, i == *selected);
                     if sort.is_none() {
                         self.hits.push((b, Intent::History(i)));
                     }
@@ -722,6 +789,57 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn history_pulse_repaints_only_the_visible_selection_and_leaves_clicks_intact() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let page = |selected, sort| {
+            View::Status(Status {
+                tag: "history",
+                name: String::new(),
+                row: selected,
+                help: Default::default(),
+                keys: vec![],
+                content: Content::History {
+                    first: 4,
+                    entries: vec![(17, 12); 40],
+                    selected,
+                    sort,
+                },
+            })
+        };
+        let last = page(39, None);
+        let point = (486. / 1280., 605. / 720.);
+        for t in 1..=4 {
+            ui.animation[1] |= ui.history_flash.sample(t, Some(0.8));
+            ui.update(&last, t, None);
+            assert_eq!(ui.hit(point, false), Some(Intent::History(39)));
+            assert_eq!(
+                ui.hit((4. / 1280., 251. / 720.), false),
+                Some(Intent::History(4))
+            );
+        }
+        assert_eq!(ui.damage, Some([[369, 570, 489, 608]]));
+        let patched = ui.canvas.clone();
+        ui.hints_changed = true;
+        ui.update(&last, 5, None);
+        assert_eq!(ui.damage, None);
+        assert!(patched.data() == ui.canvas.data());
+        ui.update(&page(4, None), 6, None);
+        assert_eq!(ui.damage, None);
+        let pixel = |x, y| &ui.canvas.data()[(y * 1280 + x) * 4..][..3];
+        assert!(pixel(4usize, 251usize)[1] > 240);
+        assert!(pixel(370usize, 571usize)[1] < 230);
+        assert!(ui.history_flash.sample(7, None));
+        ui.update(&page(4, Some(0)), 7, None);
+        assert_ne!(ui.hit(point, false), Some(Intent::History(39)));
+        assert!(!ui.history_flash.sample(8, Some(0.4)));
+    }
+}
+
 #[cfg(test)]
 mod dismissal_tests {
     use super::*;
