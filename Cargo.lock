@@ -1073,7 +1073,7 @@ dependencies = [
 
 [[package]]
 name = "masakado"
-version = "0.1.0-preview"
+version = "0.1.0-preview.2"
 dependencies = [
  "ab_glyph",
  "chrono",

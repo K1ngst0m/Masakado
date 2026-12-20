@@ -79,6 +79,7 @@ def main():
         exe.chmod(0o755)
         # The screenshot gallery lives in the repository, outside the game archives.
         readme = (ROOT / "README.md").read_text()
+        readme = "# Masakado" + readme[readme.index("\n"):]
         first, gallery = readme.split("## Showcase", 1)
         gallery, rest = gallery.split("## Getting started", 1)
         readme = first + "[View screenshots](https://github.com/K1ngst0m/Masakado#showcase)\n\n## Getting started" + rest
@@ -94,6 +95,9 @@ def main():
             shutil.copyfile(ROOT / "docs" / doc, docs / doc)
         notices(tree, target)
         manifest(tree, exe.name)
+        if not win:
+            for icon in ("masakado.svg", "masakado.png"):
+                shutil.copyfile(ROOT / "scripts" / icon, tree / icon)
         if win:
             bundle = out / (stem + ".zip")
             with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as z:
@@ -112,7 +116,6 @@ def main():
             (tree / "masakado.desktop").write_text(
                 "[Desktop Entry]\nType=Application\nName=Masakado\nExec=masakado\n"
                 "Icon=masakado\nCategories=Game;RolePlaying;\nTerminal=false\n")
-            shutil.copyfile(ROOT / "scripts/masakado.svg", tree / "masakado.svg")
             subprocess.run(["appimagetool", "--no-appstream", tree, image],
                            check=True, env=dict(os.environ, ARCH="x86_64"))
             checksum(image)

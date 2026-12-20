@@ -96,6 +96,14 @@ impl Desktop {
                 builder.fullscreen();
             }
             let mut win = builder.build()?;
+            // The standalone executable has no asset directory. An unavailable
+            // window icon should never prevent the game from starting.
+            if let Ok(icon) =
+                sdl3::iostream::IOStream::from_bytes(include_bytes!("../scripts/masakado.png"))
+                    .and_then(|mut stream| sdl3::surface::Surface::load_png_io(&mut stream))
+            {
+                win.set_icon(icon);
+            }
             if o.fullscreen && !initial {
                 win.set_fullscreen(true)?
             }
