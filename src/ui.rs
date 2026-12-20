@@ -616,6 +616,9 @@ impl Ui {
             {
                 self.clear_patch([950, 60, 1259, 321]);
                 self.chart(now, &[]);
+                if !now.failed && !new.is_empty() {
+                    self.mini_hit();
+                }
                 self.previous = view.clone();
                 return;
             }

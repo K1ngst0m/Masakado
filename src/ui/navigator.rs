@@ -5,6 +5,7 @@ use crate::chart::Pane;
 // screen can publish exactly the same actions. Projection follows Dagda's
 // field overlay, using IV's minimap rectangle and fixed logical canvas.
 thread_local! {
+    static GATE_TOP: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     static SIGN_OVER_MAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -101,10 +102,11 @@ pub(crate) fn observe_field(
         return;
     }
     fit_near_sign(regs, vs, vertices);
-    if dimensions == 0x0100_0040 {
-        fit_ladder_strip(vs, vertices);
+    let gate = dimensions == 0x0100_0080;
+    if gate || dimensions == 0x0100_0040 {
+        fit_right_strip(vs, vertices, gate);
     }
-    if SIGN_OVER_MAP.get() {
+    if SIGN_OVER_MAP.get() && !gate {
         return;
     }
     let (width, height) = extent(aspect);
@@ -142,31 +144,48 @@ pub(crate) fn observe_field(
         && y0 < (top + height_map) as f32
     {
         SIGN_OVER_MAP.set(true);
+        if gate {
+            // The entry arrow has a transparent upper margin. Keep the
+            // location label above it when the door is close to the camera.
+            let top = (y0 + (y1 - y0) * 0.15).floor() as i32;
+            // Fold to the nameplate as a unit. A few exposed map rows
+            // above a close sign cannot convey the player's position.
+            let edge = if top >= MINI_FRAME[1] + MINI_HEADER {
+                MINI_FRAME[1] + MINI_HEADER
+            } else {
+                MINI_FRAME[1]
+            };
+            GATE_TOP.set(Some(GATE_TOP.get().map_or(edge, |old| old.min(edge))));
+        }
     }
 }
 
-// The Up/Down strip is a 192 x 48 world-space quad. Its key is printed
-// near the right end of a padded 256 x 64 texture. Looking up from the foot
-// of a ladder can put even the centre of that key outside the viewport.
-fn fit_ladder_strip(
+// Both the ladder and the gate print A near the end of a padded texture.
+// The larger gate has its own arrow and a wider inked area.
+fn fit_right_strip(
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+    gate: bool,
 ) {
     let [x, y, z, _] = vertices[0][0];
     let [u, v, w, _] = vertices[3][0];
     let (dx, dz) = (u - x, w - z);
-    if ((dx * dx + dz * dz) - 192. * 192.).abs() > 1.
-        || (y - v - 48.).abs() > 0.1
+    let (width, height, marker, end) = if gate {
+        (240., 120., 64., 232.)
+    } else {
+        (192., 48., 40., 224.)
+    };
+    if ((dx * dx + dz * dz) - width * width).abs() > 1.
+        || (y - v - height).abs() > 0.1
         || vertices[0][2][..2] != [0., 0.]
         || vertices[3][2][..2] != [1., 1.]
     {
         return;
     }
-    // Keep the exclamation marker fixed. Clip the inked part of the strip
-    // (through column 224, row 48) in homogeneous space so both ends keep
-    // their perspective. Limit the adjustment as the sign leaves view.
-    let point = |s: f32, t: f32| [x + dx * s / 256., y - 0.75 * t, z + dz * s / 256.];
-    let anchor = point(40., 24.);
+    // Keep the marker fixed and fit the printed key in homogeneous
+    // space. Limit the adjustment as the sign leaves view.
+    let point = |s: f32, t: f32| [x + dx * s / 256., y - t, z + dz * s / 256.];
+    let anchor = point(marker, if gate { 60. } else { 18. });
     let right = |[x, y, z]: [f32; 3]| {
         let dot = |[a, b, c, d]: [f32; 4]| a * x + b * y + c * z + d;
         let depth = dot(vs.float_uniforms[3]);
@@ -174,10 +193,10 @@ fn fit_ladder_strip(
         (depth > 0. && margin.is_finite()).then_some(margin)
     };
     let Some(start) = right(anchor) else { return };
-    let Some(top) = right(point(224., 0.)) else {
+    let Some(top) = right(point(end, if gate { 36. } else { 0. })) else {
         return;
     };
-    let Some(bottom) = right(point(224., 48.)) else {
+    let Some(bottom) = right(point(end, if gate { 84. } else { 36. })) else {
         return;
     };
     let end = top.min(bottom);
@@ -203,6 +222,7 @@ const ARROW: [Box2; 8] = [
     [-9, -9, 13, 13],
 ];
 
+const MINI_HEADER: i32 = 43;
 const MINI_FRAME: Box2 = [
     Pane::MINI.center[0] - 150,
     Pane::MINI.center[1] - 147,
@@ -214,12 +234,15 @@ const MINI_FRAME: Box2 = [
 pub(super) struct SignFade {
     hold: u8,
     fade: u8,
-    painted: u8,
+    painted: (u8, Option<i32>),
+    gate: Option<i32>,
 }
 impl SignFade {
     pub(super) fn sample(&mut self, field: bool) {
         let covered = SIGN_OVER_MAP.replace(false);
+        let gate = GATE_TOP.take();
         if !field {
+            self.gate = None;
             self.hold = 0;
             self.fade = 0;
             return;
@@ -227,6 +250,7 @@ impl SignFade {
         // A projected sign is still visible after its last guest draw.
         // Bridge alternate frames and brief motion at the map edge.
         self.hold = if covered {
+            self.gate = gate;
             24
         } else {
             self.hold.saturating_sub(1)
@@ -238,19 +262,35 @@ impl SignFade {
         };
     }
     pub(super) fn changed(&mut self) -> bool {
-        std::mem::replace(&mut self.painted, self.fade) != self.fade
+        if self.fade == 0 {
+            self.gate = None;
+        }
+        let now = (self.fade, self.gate);
+        std::mem::replace(&mut self.painted, now) != now
     }
     fn apply(&self, canvas: &mut Pixmap) {
         if self.fade == 0 {
             return;
         }
         let t = f32::from(self.fade) / 12.;
-        let alpha = 255 - (199. * t * t * (3. - 2. * t)).round() as u16;
+        let fade = t * t * (3. - 2. * t);
         let [x, y, w, h] = MINI_FRAME.map(|v| v as usize);
-        // Fade all premultiplied channels after plotting. The cached panel
-        // stays opaque and the map's click area never moves.
+        // Keep the cached panel opaque. A gate covers only the rows below
+        // its projected top. Ordinary markers dim the whole map.
         let stride = canvas.width() as usize * 4;
-        for row in canvas.data_mut().chunks_exact_mut(stride).skip(y).take(h) {
+        for (line, row) in canvas
+            .data_mut()
+            .chunks_exact_mut(stride)
+            .enumerate()
+            .skip(y)
+            .take(h)
+        {
+            let dim = match self.gate {
+                Some(top) if (line as i32) < top => continue,
+                Some(_) => 255.,
+                None => 199.,
+            };
+            let alpha = 255 - (dim * fade).round() as u16;
             for byte in &mut row[4 * x..4 * (x + w)] {
                 *byte = ((u16::from(*byte) * alpha + 127) / 255) as u8;
             }
@@ -323,11 +363,24 @@ impl Ui {
         self.plot(c, Pane::MINI);
         self.sign.apply(&mut self.canvas);
         if !a.is_empty() {
-            self.hits.push((MINI_FRAME, Intent::Key(Pad::ZL)));
+            self.mini_hit();
             self.actions(&[Action(Pad::ZL, "Map")]);
         }
         for (i, chunk) in a.chunks(2).enumerate() {
             self.actions_at(chunk, CX + 150, CY + 111 + 50 * i as i32)
+        }
+    }
+
+    // Partial repaints keep the other controls. Only the visible portion
+    // of the map can open Mapper, even while a gate moves across it.
+    pub(super) fn mini_hit(&mut self) {
+        self.hits.retain(|(_, i)| *i != Intent::Key(Pad::ZL));
+        let mut hit = MINI_FRAME;
+        if let Some(top) = self.sign.gate.filter(|_| self.sign.fade == 12) {
+            hit[3] = (top - hit[1]).clamp(0, hit[3]);
+        }
+        if hit[3] > 0 {
+            self.hits.push((hit, Intent::Key(Pad::ZL)));
         }
     }
 
@@ -648,6 +701,63 @@ mod tests {
             observe_field(1.6, &regs, &vs, &mut quad);
             assert_eq!(quad, before);
         }
+    }
+
+    #[test]
+    fn palace_gate_preserves_arrow_and_clears_the_projected_key() {
+        // 217-morning, north entrance after the camera approaches the door.
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[0] = [0., 2.5993137, -0.1733512, -2878.1274];
+        vs.float_uniforms[3] = [0., -0.06654332, -0.9977835, -6647.7495];
+        let quad = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)].map(|(s, t)| {
+            let mut v = [[0.; 4]; 16];
+            v[0] = [2126. + 240. * s, 706.22656 - 120. * t, -6988., 1.];
+            v[2] = [s, t, 0., 1.];
+            v
+        });
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            vs.float_uniforms[1] = [-1.62818, 0., 0., 3507.537].map(|v| v * 1.6 / aspect);
+            let mut fitted = quad;
+            fit_right_strip(&vs, &mut fitted, true);
+            if aspect > 2. {
+                assert_eq!(quad, fitted);
+                continue;
+            }
+            let [x, y, z, _] = fitted[0][0];
+            let k = (fitted[3][0][0] - x) / 240.;
+            assert!((0.75..=1.).contains(&k));
+            assert!((x + 60. * k - 2186.).abs() < 0.001);
+            for h in [36., 84.] {
+                let dot =
+                    |[a, b, c, d]: [f32; 4]| a * (x + 217.5 * k) + b * (y - h * k) + c * z + d;
+                assert!(-dot(vs.float_uniforms[1]) / dot(vs.float_uniforms[3]) <= 0.981);
+            }
+        }
+    }
+
+    #[test]
+    fn partial_map_redraw_removes_the_hidden_click_target() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let click = |ui: &Ui, y| ui.hit((1100. / 1280., y / 720.), false);
+        let map = Some(Intent::Key(Pad::ZL));
+        ui.mini_hit();
+        assert_eq!(click(&ui, 210.), map);
+        for _ in 0..3 {
+            SIGN_OVER_MAP.set(true);
+            GATE_TOP.set(Some(MINI_FRAME[1] + MINI_HEADER));
+            ui.sign.sample(true);
+        }
+        ui.canvas.fill(tiny_skia::Color::WHITE);
+        ui.sign.apply(&mut ui.canvas);
+        ui.mini_hit();
+        for (y, opacity) in [(91, 255), (210, 0)] {
+            assert_eq!(ui.canvas.pixel(1100, y).unwrap().alpha(), opacity);
+            assert_eq!(click(&ui, y as f32), if opacity == 0 { None } else { map });
+        }
+        ui.sign.sample(false);
+        ui.mini_hit();
+        assert_eq!(click(&ui, 210.), map);
+        assert_eq!(ui.hits.len(), 1);
     }
 
     #[test]
