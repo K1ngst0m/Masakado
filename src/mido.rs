@@ -918,11 +918,13 @@ impl Page {
                     v.horizontal = byte(m, s + 0x1ec4c)? == 0;
                     v.total = species.len();
                     let limit = if v.horizontal { 4 } else { 8 };
+                    // The card and list cursors track the same species but
+                    // keep independent first rows across Switch.
                     let scroll = w(match (special, v.horizontal) {
                         (true, true) => 0x9320,
-                        (true, false) => 0x92c8,
-                        (false, true) => 0x61d4,
-                        (false, false) => 0x6260,
+                        (true, false) => 0x9294,
+                        (false, true) => 0x6260,
+                        (false, false) => 0x61d4,
                     })? as usize;
                     v.start = scroll.min(row).max(row.saturating_sub(limit - 1));
                     v.row = row - v.start;
