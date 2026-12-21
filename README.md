@@ -81,6 +81,7 @@ Use `--data DIR` to target a specific profile. For one launch, combine `--game F
 | Turn dungeon camera | Right stick or LB / RB | Q / E |
 | Select | D-pad | Arrow keys |
 | Confirm / back | A / B | Enter / Esc |
+| Hold to fast-forward a cutscene with FFWD | Y | X |
 | Camp | X | Y |
 | Mapper | Click right stick | M |
 | Floor up / down | LB / RB | Q / E |

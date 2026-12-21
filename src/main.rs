@@ -343,6 +343,7 @@ fn play_session(
         let samples = s.take_audio();
         audio += samples.len();
         if let Some(d) = desktop.as_mut() {
+            d.fast_forward(!o.raw && !o.console && view.fast_forward(input.buttons))?;
             d.push_audio(&samples)?;
         }
         if o.headless || o.trace {

@@ -4,6 +4,8 @@ Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for 
 
 In **Camp → Item**, click the upper or lower half of the scrollbar to move the cursor by one page without using an item. Click an item row to select and confirm it.
 
+When **FFWD** is available in a cutscene, hold **Y** on Steam Deck or Xbox, or **X** on the keyboard, for 2× playback. Release to return to normal speed. Choices pause fast-forward. If you remap **Extra**, use the new binding.
+
 During live play, press **F6 or L3** to pause. Use the D-pad or left stick to choose a row and change its value. Resume with Escape, B or the settings shortcut. Quit game asks for confirmation. Save in the game before quitting.
 
 Volume, mute, display mode and frame interpolation take effect on resume. Resolution and aspect ratio take effect at the next launch. Try **2x at 16:10 on Steam Deck**. The UI keeps its full resolution. Follow launcher uses fullscreen in Big Picture and a window elsewhere. F11 changes the current session only.

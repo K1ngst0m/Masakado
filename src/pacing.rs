@@ -406,7 +406,32 @@ impl Desktop {
         log::debug!("display {hz} Hz period {:?}", self.cadence.period);
     }
 
+    // IV advances dialogue while FFWD is held but still plays scripted
+    // waits and video on the guest clock. Run all guest ticks at twice
+    // the rate and present once per pair to stay within a 60 Hz FIFO.
+    pub fn fast_forward(&mut self, active: bool) -> Result<()> {
+        if self.fast == active {
+            return Ok(());
+        }
+        self.fast = active;
+        self.fast_draw = false;
+        self.cadence.pending = 0;
+        self.cadence.recovery = Duration::ZERO;
+        self.playback.suspend();
+        if let Some(stream) = &self.audio {
+            stream.pause()?;
+            stream.clear()?;
+            set_frequency(stream, if active { 2. } else { 1. })?;
+        }
+        self.deadline = Instant::now();
+        Ok(())
+    }
+
     pub fn request_sample(&mut self, gpu: &mut zakuro_gpu::Gpu) {
+        if self.fast {
+            gpu.display_phase(None, Some(false));
+            return;
+        }
         let paced = self.cadence.period.is_some();
         let request =
             (!paced || self.cadence.pending == 0).then(|| paced && self.cadence.request());
@@ -419,7 +444,7 @@ impl Desktop {
     }
 
     pub fn sample_due(&self) -> bool {
-        self.cadence.pending != 0 && self.cadence.period.is_some()
+        !self.fast && self.cadence.pending != 0 && self.cadence.period.is_some()
     }
 
     pub fn push_audio(&mut self, samples: &[[i16; 2]]) -> Result<()> {
@@ -430,7 +455,9 @@ impl Desktop {
         if samples.is_empty() {
             return Ok(());
         }
-        let queued = stream.queued_bytes()? as usize / STEREO_BYTES;
+        // Keep the reserve and drift controller in units of wall time.
+        let speed = if self.fast { 2 } else { 1 };
+        let queued = stream.queued_bytes()? as usize / STEREO_BYTES / speed;
         self.playback.low = self.playback.playing && queued < PREBUFFER / 2;
         self.playback.reserve = self
             .playback
@@ -450,14 +477,14 @@ impl Desktop {
         if self.playback.playing {
             let ratio = self.playback.ratio(queued);
             self.playback.ratio_ppm = ((ratio - 1.) * 1e6).round() as i32;
-            set_frequency(stream, ratio)?;
+            set_frequency(stream, ratio * speed as f32)?;
         }
         if queued < MAX_BUFFER {
             stream.put_data_i16(samples.as_flattened())?;
         } else {
             self.playback.discarded += samples.len() as u64;
         }
-        if !self.playback.playing && queued + samples.len() >= self.playback.target() {
+        if !self.playback.playing && queued + samples.len() / speed >= self.playback.target() {
             stream.resume()?;
             self.playback.playing = true;
         }
@@ -466,6 +493,12 @@ impl Desktop {
 
     pub fn draw_frame(&mut self, started: Instant, required: bool) -> bool {
         self.playback.measured = (0, 0);
+        if self.fast {
+            self.fast_draw = !self.fast_draw;
+            let draw = self.fast_draw || required;
+            self.playback.started = draw.then_some(started);
+            return draw;
+        }
         let late = started.saturating_duration_since(self.deadline - self.playback.lead);
         let draw = self
             .playback
@@ -491,7 +524,7 @@ impl Desktop {
         let submit = Instant::now();
         self.canvas.present();
         #[cfg(target_os = "linux")]
-        if self.cadence.scanout.target_us > 0 {
+        if !self.fast && self.cadence.scanout.target_us > 0 {
             // SAFETY: SDL updates the renderer property on this same thread.
             let lag = unsafe {
                 sdl3::sys::properties::SDL_GetNumberProperty(
@@ -515,7 +548,7 @@ impl Desktop {
         }
         if let Some(started) = self.playback.started.take() {
             let done = Instant::now();
-            if self.fifo {
+            if self.fifo && !self.fast {
                 // A one-off wait on a GPU fence can also happen before
                 // SDL_RenderPresent. Avoid building permanent FIFO latency
                 // after either kind of stall. Keep overload on its clock.
@@ -536,12 +569,24 @@ impl Desktop {
             self.playback.measured = (work.as_micros(), done.duration_since(submit).as_micros());
             self.work_time += work;
             self.present_time += done.duration_since(submit);
-            self.playback.observe(work + done.duration_since(submit));
-            self.playback.prepare(work);
+            if !self.fast {
+                self.playback.observe(work + done.duration_since(submit));
+                self.playback.prepare(work);
+            }
         }
         self.presented += 1;
     }
     pub fn pace(&mut self, transition: bool, guest_work: Option<Duration>) {
+        if self.fast {
+            if !self.unpaced {
+                let now = Instant::now();
+                self.deadline = (self.deadline + STEP / 2).max(now - STEP);
+                if now < self.deadline {
+                    std::thread::sleep(self.deadline - now);
+                }
+            }
+            return;
+        }
         // A skipped submission still ran the guest GPU. Ignoring that
         // work would mask overload on a run of alternating skipped ticks.
         if let (Some(_), Some(guest)) = (self.cadence.period, guest_work) {

@@ -281,6 +281,17 @@ fn file_transition(m: &Memory) -> bool {
 }
 
 impl View {
+    // X has many unrelated meanings. Only accelerate when the current
+    // action strip offers FFWD, never while a choice owns that strip.
+    pub fn fast_forward(&self, buttons: Pad) -> bool {
+        let keys = match self {
+            Self::Actions(a) | Self::AppAward(_, a) | Self::Allot(Level { keys: a, .. }, None) => a,
+            _ => return false,
+        };
+        keys.iter()
+            .any(|Action(key, label)| *label == "Fast-forward" && buttons.contains(*key))
+    }
+
     // Phase 21 invalidates the cursor before the lower display starts
     // moving. Keep the outgoing selection, help and vitals together.
     pub(crate) fn close_roster(&mut self) {
@@ -1156,4 +1167,24 @@ fn separate_negotiation_speaker_and_open_quotes() {
         ["AB"]
     );
     assert_eq!(answer_lines(1, [Some(0xf812), Some(65)].into_iter()), None);
+}
+
+#[test]
+fn fast_forward_tracks_the_live_action_not_the_face_button() {
+    let keys = vec![Action(Pad::X, "Fast-forward"), Action(Pad::A, "Next")];
+    let talk = View::Actions(keys.clone());
+    assert!(talk.fast_forward(Pad::X));
+    assert!(!talk.fast_forward(Pad::empty()));
+    assert!(!talk.fast_forward(Pad::Y));
+    assert!(!View::Actions(vec![Action(Pad::X, "Skip")]).fast_forward(Pad::X));
+    assert!(!View::Choice {
+        battle: false,
+        elevator: None,
+        held: None,
+        help: ChoiceHelp::None,
+        keys,
+        rows: vec!["Yes".into(), "No".into()],
+        row: 0,
+    }
+    .fast_forward(Pad::X));
 }

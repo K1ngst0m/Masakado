@@ -60,6 +60,7 @@ impl Desktop {
         o: &Options,
         s: &mut zakuro_core::System,
     ) -> Result<Exit> {
+        self.fast_forward(false)?;
         if let Some(stream) = &self.audio {
             stream.pause()?;
             set_frequency(stream, 1.)?;
