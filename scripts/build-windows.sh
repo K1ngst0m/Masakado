@@ -30,7 +30,7 @@ if [[ ! -f "$archive" ]]; then
 fi
 icon="$out/masakado-icon.o"
 "$host-windres" -I "$PWD/scripts" "$PWD/scripts/masakado.rc" -O coff -o "$icon"
-export CMAKE="$PWD/engine/scripts/cmake-sdl"
+export CMAKE="$PWD/scripts/cmake-sdl"
 # Keep local source and registry paths out of diagnostics in the distributed executable.
 # sevenz-rust also links a cdylib. Its link needs winpthreads before the final executable.
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS:-} -Lnative=$(dirname "$archive") --remap-path-prefix=$HOME=/build"

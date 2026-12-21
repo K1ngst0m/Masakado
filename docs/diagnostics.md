@@ -20,3 +20,9 @@ Use a fresh copy of the same save for each run. Vary one of resolution, sampling
 Use `MASAKADO_TIMING=1` on a bounded desktop replay to record `timing.tsv`. The `midpoint` column marks requests for the lower-cost path. `between` records actual intermediate frames and `extra` counts refresh corrections. For comparisons, use `MASAKADO_SAMPLING=phased` or `MASAKADO_SAMPLING=midpoint` with the same replay, refresh rate and resolution. Both modes retain refresh corrections. Interactive Steam Deck sessions with interpolation use `ramp` at supported refresh rates. Replays and other systems default to `phased`. Set the mode explicitly to compare results.
 
 To inspect the motion around a correction, enable `MASAKADO_DUMP_EXTRA=1` alongside `--dump` on a desktop replay. When a requested tick presents twice, `captures/screen-N.ppm` is followed by `captures/extra-N.ppm`. Readback interrupts pacing. Use a separate run without captures for performance measurements.
+
+## Vulkan startup memory errors
+
+If the shared Vulkan renderer runs out of device memory on an SDL allocation during startup, Masakado retries once with SDL upload. The log shows `presentation=sdl-upload`. This does not change your settings. To select this path before launch, set `MASAKADO_READBACK=1`.
+
+The bundled SDL build can also retry a failed buffer allocation on another compatible memory heap. When rebuilding from a tree with cached SDL objects from before this change, run `cargo clean --release -p sdl3-sys` against the relevant target directory before using the build scripts.

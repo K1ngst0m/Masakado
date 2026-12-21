@@ -98,8 +98,30 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
     let mut desktop = if o.headless {
         None
     } else {
-        Some(desktop::Desktop::new(o)?)
+        Some(desktop::Desktop::new(o, true)?)
     };
+    let result = play_session(o, code, &mut desktop);
+    if let Err(error) = &result {
+        if desktop
+            .as_ref()
+            .is_some_and(|d| d.retry_upload(&error.to_string()))
+        {
+            // Drop every resource on the failed device before creating a
+            // new window. Keep the original session lock and startup backup.
+            log::warn!("Shared Vulkan startup failed ({error}). Retrying with SDL upload.");
+            drop(desktop);
+            let mut upload = Some(desktop::Desktop::new(o, false)?);
+            return play_session(o, code, &mut upload);
+        }
+    }
+    result
+}
+
+fn play_session(
+    o: &Options,
+    code: &[u8],
+    desktop: &mut Option<desktop::Desktop>,
+) -> Result<Option<saves::Prepared>> {
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
     let mut layer = None;
@@ -173,7 +195,9 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
     let mut faults = Vec::new();
     for frame in scene.start + 1..=o.frames {
         let mut started = std::time::Instant::now();
-        let live = if let Some(d) = &mut desktop {
+        let live = if let Some(d) = desktop.as_mut() {
+            // Only the non-interactive boot sequence may be retried.
+            d.starting &= frame <= 120;
             if let Some(t) = &mut d.stages {
                 *t = [0; 4];
             }
@@ -316,7 +340,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
         }
         let samples = s.take_audio();
         audio += samples.len();
-        if let Some(d) = &mut desktop {
+        if let Some(d) = desktop.as_mut() {
             d.push_audio(&samples)?;
         }
         if o.headless || o.trace {
@@ -388,7 +412,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
                         save(&path, &(std::sync::Arc::new(out.take()), w, h))?;
                     }
                 }
-                if let Some(d) = &mut desktop {
+                if let Some(d) = desktop.as_mut() {
                     d.draw(
                         creator.as_ref().unwrap(),
                         &mut layer,
@@ -471,7 +495,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
     if let Some(h) = &mut s.hints {
         h.save()
     }
-    if let Some(d) = &desktop {
+    if let Some(d) = desktop.as_ref() {
         d.summary();
     }
     if let Some(pack) = pack {

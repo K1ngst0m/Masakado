@@ -47,6 +47,7 @@ pub struct Desktop {
     pub canvas: WindowCanvas,
     // Keep the Vulkan queue alive until the SDL renderer is gone.
     pub shared: Option<std::sync::Arc<zakuro_gpu::SharedDevice>>,
+    pub starting: bool,
     pub direct: u64,
     // Optional host timings. They include queue and swapchain waits, not
     // device timestamps. Extra cadence samples are counted on the same tick.
@@ -81,8 +82,34 @@ pub struct Desktop {
     _sdl: sdl3::Sdl,
 }
 pub type Layer<'a> = Option<Texture<'a>>;
+// SDL can report this from either texture creation or staging an upload.
+// Match the allocator failure only, never device loss or a guest error.
+fn allocation_failed(error: &str) -> bool {
+    error.contains("vkAllocateMemory()") && error.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY")
+}
+
+#[test]
+fn only_retry_sdl_device_memory_failures() {
+    assert!(allocation_failed(
+        "SDL error: vkAllocateMemory(): VK_ERROR_OUT_OF_DEVICE_MEMORY"
+    ));
+    assert!(!allocation_failed(
+        "vkAllocateMemory(): VK_ERROR_OUT_OF_HOST_MEMORY"
+    ));
+    assert!(!allocation_failed(
+        "vkAllocateMemory(): VK_ERROR_DEVICE_LOST"
+    ));
+    assert!(!allocation_failed(
+        "pipeline: VK_ERROR_OUT_OF_DEVICE_MEMORY"
+    ));
+}
+
 impl Desktop {
-    pub fn new(o: &Options) -> Result<Self> {
+    pub fn retry_upload(&self, error: &str) -> bool {
+        self.starting && self.shared.is_some() && allocation_failed(error)
+    }
+
+    pub fn new(o: &Options, allow_shared: bool) -> Result<Self> {
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
         let window = |vulkan: bool| -> Result<_> {
@@ -109,7 +136,8 @@ impl Desktop {
             }
             Ok(win)
         };
-        let use_direct = !o.console
+        let use_direct = allow_shared
+            && !o.console
             && matches!(video.current_video_driver(), "windows" | "wayland" | "x11")
             && std::env::var_os("SDL_RENDER_DRIVER").is_none()
             && crate::developer_env("READBACK").is_none();
@@ -149,6 +177,7 @@ impl Desktop {
             await_release: false,
             canvas,
             shared,
+            starting: true,
             direct: 0,
             stages: crate::developer_env("TIMING").map(|_| [0; 4]),
             capture: None,
