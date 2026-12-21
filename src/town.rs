@@ -1,6 +1,6 @@
 //! Mikado uses a filtered list of pointers into MikadoTable, including repeated labels.
 use crate::game::{actions, ptr, string, Action, View};
-use crate::iv_art::{read, stex};
+use crate::iv_art::sheet_image;
 use crate::pages::half;
 use tiny_skia::Pixmap;
 use zakuro_core::memory::Memory;
@@ -68,25 +68,52 @@ impl Town {
         })
     }
 }
-pub fn preview(t: &Title, id: u16) -> Option<Pixmap> {
+pub fn preview(t: &Title, id: u16, pack: Option<&zakuro_gpu::pack::Pack>) -> Option<Pixmap> {
     if id > 32 {
         return None;
     }
-    let data = read(t, &format!("tex/stex/mikadomenu/mikadoplace_{id:02}.stex"))?;
-    unpack(&stex(&data)?)
+    let img = sheet_image(t, "mikadomenu", &format!("mikadoplace_{id:02}"), pack)?;
+    unpack(&img.pixels)
 }
 fn unpack(src: &Pixmap) -> Option<Pixmap> {
-    if src.width() != 128 || src.height() != 128 {
+    if !src.width().is_multiple_of(128) || src.width() != src.height() {
         return None;
     }
-    let mut out = Pixmap::new(160, 96)?;
-    for (y, row) in out.pixels_mut().chunks_exact_mut(160).enumerate() {
-        row[..128].copy_from_slice(&src.pixels()[128 * y..128 * y + 128]);
+    let scale = src.width() / 128;
+    let mut out = Pixmap::new(160 * scale, 96 * scale)?;
+    let block = 32 * scale as usize;
+    let pitch = src.width() as usize;
+    for (y, row) in out.pixels_mut().chunks_exact_mut(block * 5).enumerate() {
+        row[..pitch].copy_from_slice(&src.pixels()[pitch * y..pitch * (y + 1)]);
         // Three 32x32 tiles along the bottom form the rightmost 32 columns.
-        let p = (96 + y % 32) * 128 + y / 32 * 32;
-        row[128..].copy_from_slice(&src.pixels()[p..p + 32]);
+        let p = (3 * block + y % block) * pitch + y / block * block;
+        row[pitch..].copy_from_slice(&src.pixels()[p..p + block]);
     }
     Some(out)
+}
+
+#[cfg(test)]
+#[test]
+fn scaled_preview_reassembles_all_three_side_tiles() {
+    for scale in [1usize, 4] {
+        let mut image = Pixmap::new(128 * scale as u32, 128 * scale as u32).unwrap();
+        for (i, p) in image.data_mut().chunks_exact_mut(4).enumerate() {
+            let x = i % (128 * scale);
+            let y = i / (128 * scale);
+            p.copy_from_slice(&[(x / scale) as u8, (y / scale) as u8, (x % scale) as u8, 255]);
+        }
+        let out = unpack(&image).unwrap();
+        for (i, p) in out.data().chunks_exact(4).enumerate() {
+            let x = i % (160 * scale);
+            let y = i / (160 * scale);
+            let (u, v) = if x < 128 * scale {
+                (x / scale, y / scale)
+            } else {
+                ((y / scale / 32) * 32 + x / scale - 128, 96 + y / scale % 32)
+            };
+            assert_eq!(p, [u as u8, v as u8, (x % scale) as u8, 255]);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

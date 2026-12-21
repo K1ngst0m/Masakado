@@ -186,7 +186,7 @@ impl Targets {
             self.species.len()
         }
     }
-    /// Draw into a reusable 32x16 scratch before scaling. Transparent cuts retain alpha.
+    /// Keep the replacement resolution through target highlighting. Transparent cuts retain alpha.
     pub fn draw(
         &self,
         art: &Atlas,
@@ -194,10 +194,10 @@ impl Targets {
         cell: usize,
         light: [u8; 3],
     ) -> Option<usize> {
-        if tile.width() != 32 || tile.height() != 16 {
+        if tile.width() != 2 * tile.height() {
             return None;
         }
-        let area = [0, 0, 32, 16];
+        let area = [0, 0, tile.width() as i32, tile.height() as i32];
         tile.fill(Color::TRANSPARENT);
         let slot = if let Some(h) = self.horde {
             art.eye_key(tile, h.get(cell)?.checked_add(1)?, area, 1.)

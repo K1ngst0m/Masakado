@@ -57,6 +57,37 @@ impl Ui {
         self.hints = h;
     }
 
+    // Use the selected pack's actual glyphs, including after rebinding.
+    // The ROM font does not contain all four PlayStation shapes.
+    pub(super) fn button_glyph(
+        &mut self,
+        legend: &str,
+        [x, y, w, h]: Box2,
+        color: u32,
+        left: bool,
+    ) -> bool {
+        let Some(index) = self.bindings.ps_tile(legend) else {
+            return false;
+        };
+        let Some(glyph) = self.art.layer("buttonhelp", 0, index) else {
+            return false;
+        };
+        let side = w.min(h);
+        let area = [
+            if left { x } else { x + (w - side) / 2 },
+            y + (h - side) / 2,
+            side,
+            side,
+        ];
+        let [_, r, g, b] = color.to_be_bytes();
+        crate::iv_art::blit(
+            &mut self.canvas,
+            &crate::iv_art::tint(glyph.clone(), [r, g, b]),
+            area,
+            1.,
+        )
+    }
+
     fn keycap(
         &mut self,
         right: i32,
@@ -90,7 +121,10 @@ impl Ui {
             [x + 4, y + 5, cap, 30],
             1.,
         );
-        self.text([x + 4, y + 5, cap, 30], INK, 23., legend);
+        let rect = [x + 4, y + 5, cap, 30];
+        if !self.button_glyph(legend, rect, INK, false) {
+            self.text(rect, INK, 23., legend);
+        }
         self.text([x + cap + 5, y, w - cap - 6, 40], PAPER, 25., label);
         if clickable {
             if let Some(second) = paired {

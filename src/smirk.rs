@@ -104,25 +104,38 @@ impl Art {
         let mut word = atlas.layer("battlelow", 3, 2)?.clone();
         let ring = crate::iv_art::tint(atlas.layer("battlelow", 3, 6)?.clone(), [114, 224, 39]);
         crate::iv_art::tint_vertical(&mut word, [114, 224, 39], [180, 255, 130]);
-        let mut mask = Pixmap::new(77, 169)?;
-        crate::iv_art::blit(&mut mask, src, [0, 0, 77, 169], 1.);
+        let scale = if atlas.hd_cards() { 2 } else { 1 };
+        let mut mask = Pixmap::new(77 * scale, 169 * scale)?;
+        crate::iv_art::blit(
+            &mut mask,
+            src,
+            [0, 0, (77 * scale) as i32, (169 * scale) as i32],
+            1.,
+        );
         Some(Self { mask, word, ring })
     }
 
-    /// Call on the opaque 77-pixel-wide card, before badge and action order.
+    /// Call on the opaque card, before badge and action order.
     /// The card pixmap itself clips the enlarged splash to this member.
     pub fn draw(&self, dst: &mut Pixmap, slot: usize, f: Frame) {
-        if f == Frame::default() || slot >= 4 || dst.width() != 77 || dst.height() <= 39 {
+        let scale = self.mask.width() / 77;
+        let width = self.mask.width();
+        let stride = width as usize * 4;
+        if f == Frame::default() || slot >= 4 || dst.width() != width || dst.height() <= 39 * scale
+        {
             return;
         }
-        let height = dst.height() - 39;
-        let body = &mut dst.data_mut()[39 * 77 * 4..];
+        let height = dst.height() - 39 * scale;
+        let body = &mut dst.data_mut()[39 * scale as usize * stride..];
         if let Some(rgb) = f.light {
             for (row, mask) in body
-                .chunks_exact_mut(77 * 4)
-                .zip(self.mask.data().chunks_exact(77 * 4))
+                .chunks_exact_mut(stride)
+                .zip(self.mask.data().chunks_exact(stride))
             {
-                for (px, m) in row[4..].chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                for (px, m) in row[4 * scale as usize..]
+                    .chunks_exact_mut(4)
+                    .zip(mask.chunks_exact(4))
+                {
                     let alpha = px[3];
                     for (a, c) in px[..3].iter_mut().zip(rgb) {
                         *a = a
@@ -135,15 +148,15 @@ impl Art {
         }
         if f.dim > 0. && f.dim <= 1. {
             let factor = 255 - (128. * f.dim).round() as u16;
-            for row in body.chunks_exact_mut(77 * 4).take(130) {
-                for px in row[4..76 * 4].chunks_exact_mut(4) {
+            for row in body.chunks_exact_mut(stride).take(130 * scale as usize) {
+                for px in row[4 * scale as usize..76 * scale as usize * 4].chunks_exact_mut(4) {
                     for c in &mut px[..3] {
                         *c = ((u16::from(*c) * factor + 127) / 255) as u8;
                     }
                 }
             }
         }
-        let Some(mut portrait) = tiny_skia::PixmapMut::from_bytes(body, 77, height) else {
+        let Some(mut portrait) = tiny_skia::PixmapMut::from_bytes(body, width, height) else {
             return;
         };
         for (tex, pose, add) in [(&self.word, f.word, false), (&self.ring, f.ring, true)] {
@@ -162,7 +175,12 @@ impl Art {
             } else {
                 (0., 1.)
             };
-            let (s, c) = (s * pose.scale, c * pose.scale);
+            // The guest publishes centres in the 77-wide card grid. The
+            // word and ring may themselves come from a scaled replacement.
+            let size = if add { 64. } else { 80. };
+            let zoom = pose.scale * scale as f32 * (size / tex.width() as f32);
+            let (x, y) = (x * scale as f32, y * scale as f32);
+            let (s, c) = (s * zoom, c * zoom);
             let (w, h) = (tex.width() as f32 / 2., tex.height() as f32 / 2.);
             let tr = Transform::from_row(c, s, -s, c, x - c * w + s * h, y - s * w - c * h);
             let paint = PixmapPaint {

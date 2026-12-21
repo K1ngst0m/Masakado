@@ -127,7 +127,9 @@ impl Ui {
         if active {
             self.art
                 .sprite(&mut self.canvas, "buttonhelp", 0, 2, [525, 194, 82, 33], 1.);
-            self.iv_name([525, 199, 82, 22], 0, self.key(Pad::A), 0.5);
+            if !self.button_glyph(self.key(Pad::A), [525, 194, 82, 33], 0, false) {
+                self.iv_name([525, 199, 82, 22], 0, self.key(Pad::A), 0.5);
+            }
             self.iv_text([615, 195, 146, 30], 0xffffff, "Engage", 0.5);
             self.hits.push((button, Intent::Engage));
             self.hits.push((strip, Intent::Engage));

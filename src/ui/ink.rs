@@ -1,10 +1,11 @@
 //! Decode the USA title's Rodin A8 pages and battle number tiles once.
 //! The sheet and metrics come from the mounted game, including replacements.
 use super::{Box2, Ui};
-use crate::iv_art::{read, stex};
+use crate::iv_art::{read, replacement, sheet_image};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 use zakuro_fs::Title;
+use zakuro_gpu::pack::Pack;
 use zakuro_gpu::texture::{sample_texel, TextureFormat};
 
 fn half(b: &[u8], pos: usize) -> Option<u16> {
@@ -56,7 +57,7 @@ impl Fonts {
             align,
         )
     }
-    pub(super) fn prepare(&mut self, t: &Title) {
+    pub(super) fn prepare(&mut self, t: &Title, pack: Option<&Pack>) {
         if self.ready {
             return;
         }
@@ -66,10 +67,10 @@ impl Fonts {
             (&mut self.text, "font/rodin_14_14.bcfnt"),
         ] {
             *face = read(t, path)
-                .and_then(|b| Face::rodin(&b))
+                .and_then(|b| Face::rodin(&b, pack))
                 .unwrap_or_default();
         }
-        self.figures = Face::digits(t).unwrap_or_default();
+        self.figures = Face::digits(t, pack).unwrap_or_default();
     }
 }
 #[derive(Default)]
@@ -82,9 +83,18 @@ struct Glyph {
     advance: i32,
     width: i32,
     mask: Vec<u8>,
+    scale: i32,
+}
+fn alpha(img: &Pixmap, x: usize, y: usize, w: usize, h: usize, s: usize) -> Vec<u8> {
+    let mut mask = Vec::with_capacity(w * h * s * s);
+    for row in y * s..(y + h) * s {
+        let a = 4 * (row * img.width() as usize + x * s);
+        mask.extend(img.data()[a..a + 4 * w * s].chunks_exact(4).map(|p| p[3]));
+    }
+    mask
 }
 impl Face {
-    fn rodin(d: &[u8]) -> Option<Self> {
+    fn rodin(d: &[u8], pack: Option<&Pack>) -> Option<Self> {
         if d.get(..4)? != b"CFNT" || d.get(20..24)? != b"FINF" || *d.get(35)? != 2 {
             return None;
         }
@@ -121,6 +131,9 @@ impl Face {
         };
         let mut next = word(d, 44)?;
         // Only retain printable Latin UI glyphs. Other scripts use the host fallback.
+        // One BCFNT may span many pages, with only a subset replaced.
+        // Keep the original advances and bearings for mixed-resolution text.
+        let mut sheets = HashMap::new();
         let mut load = |code: u16, id: u16| -> Option<()> {
             if id == 0xffff || !(first..=last).contains(&id) {
                 return Some(());
@@ -145,19 +158,31 @@ impl Face {
             let n = id as usize;
             let src = texture.get(n / (nx * ny) * page..)?.get(..page)?;
             let (x, y) = (1 + (cw + 1) * (n % nx), 1 + (h + 1) * (n / nx % ny));
-            let mut mask = Vec::with_capacity(g * h);
-            for v in y..y + h {
-                for u in x..x + g {
-                    mask.push(
-                        sample_texel(src, TextureFormat::A8, w as u32, u as u32, v as u32)[3],
-                    );
+            let sheet = sheets.entry(n / (nx * ny)).or_insert_with(|| {
+                replacement(pack?, TextureFormat::A8, w as u32, ht as u32, src, 2)
+            });
+            let (mask, scale) = if let Some(img) = sheet {
+                (
+                    alpha(&img.pixels, x, y, g, h, img.scale as usize),
+                    img.scale as i32,
+                )
+            } else {
+                let mut mask = Vec::with_capacity(g * h);
+                for v in y..y + h {
+                    for u in x..x + g {
+                        mask.push(
+                            sample_texel(src, TextureFormat::A8, w as u32, u as u32, v as u32)[3],
+                        );
+                    }
                 }
-            }
+                (mask, 1)
+            };
             face.glyphs.entry(c).or_insert(Glyph {
                 left: i32::from(left),
                 advance: i32::from(advance),
                 width: g as i32,
                 mask,
+                scale,
             });
             Some(())
         };
@@ -194,12 +219,13 @@ impl Face {
         face.glyphs.contains_key(&'A').then_some(face)
     }
 
-    fn digits(t: &Title) -> Option<Self> {
+    fn digits(t: &Title, pack: Option<&Pack>) -> Option<Self> {
         let meta = read(t, "tex/NUMBERFONT.ttd")?;
         if meta.get(..4)? != b"201\0" {
             return None;
         }
-        let src = stex(&read(t, "tex/stex/NUMBERFONT/number001.stex")?)?;
+        let sheet = sheet_image(t, "NUMBERFONT", "number001", pack)?;
+        let src = &sheet.pixels;
         let mut face = Face {
             h: 12,
             ..Self::default()
@@ -215,16 +241,12 @@ impl Face {
             );
             if !(1..=7).contains(&w)
                 || h != 12
-                || x + w > src.width() as usize
-                || y + h > src.height() as usize
+                || (x + w) * sheet.scale as usize > src.width() as usize
+                || (y + h) * sheet.scale as usize > src.height() as usize
             {
                 return None;
             }
-            let mut mask = Vec::with_capacity(w * h);
-            for row in y..y + h {
-                let a = 4 * (row * src.width() as usize + x);
-                mask.extend(src.data()[a..a + 4 * w].chunks_exact(4).map(|p| p[3]));
-            }
+            let mask = alpha(src, x, y, w, h, sheet.scale as usize);
             face.glyphs.insert(
                 c,
                 Glyph {
@@ -232,6 +254,7 @@ impl Face {
                     advance: w as i32,
                     width: w as i32,
                     mask,
+                    scale: sheet.scale as i32,
                 },
             );
         }
@@ -271,12 +294,15 @@ impl Face {
             if x0 >= x1 || y0 >= y1 {
                 continue;
             }
+            let sample_scale = scale / gl.scale as f32;
+            let pitch = gl.width * gl.scale;
             for dy in y0..y1 {
-                let v = (((dy as f32 + 0.5 - top) / scale) as i32).clamp(0, self.h - 1);
-                let row = &gl.mask[(v * gl.width) as usize..];
+                let v = (((dy as f32 + 0.5 - top) / sample_scale) as i32)
+                    .clamp(0, self.h * gl.scale - 1);
+                let row = &gl.mask[(v * pitch) as usize..];
                 let off = ((dy * stride + x0) * 4) as usize;
                 for (dx, p) in (x0..x1).zip(pixels[off..].chunks_exact_mut(4)) {
-                    let u = (((dx as f32 + 0.5 - l) / scale) as i32).clamp(0, gl.width - 1);
+                    let u = (((dx as f32 + 0.5 - l) / sample_scale) as i32).clamp(0, pitch - 1);
                     let a = u16::from(row[u as usize]);
                     if a == 0 {
                         continue;

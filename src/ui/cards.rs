@@ -114,16 +114,18 @@ fn meter(value: u16, max: u16) -> i32 {
 impl Ui {
     fn card_art(&mut self, slot: usize, h: &Hero, order: Option<u16>, target: bool, subdued: bool) {
         let p = &mut self.card_pixels;
+        let scale = p.width() as i32 / 77;
+        let bounds = |b: Box2| b.map(|v| v * scale);
         p.fill(tiny_skia::Color::BLACK);
         let art = &mut self.art;
-        art.sprite(p, "partypanel", 2, 0, [0, 0, 77, 39], 1.);
-        art.sprite(p, "partypanel", 2, 0, [0, 39, 77, 89], 1.);
-        art.sprite(p, "battlelow", 0, 1, [0, 0, 77, 39], 0.91);
-        art.sprite(p, "battlelow", 0, 6, [2, 14, 12, 7], 1.);
-        art.sprite(p, "battlelow", 0, 7, [2, 27, 12, 7], 1.);
+        art.sprite(p, "partypanel", 2, 0, bounds([0, 0, 77, 39]), 1.);
+        art.sprite(p, "partypanel", 2, 0, bounds([0, 39, 77, 89]), 1.);
+        art.sprite(p, "battlelow", 0, 1, bounds([0, 0, 77, 39]), 0.91);
+        art.sprite(p, "battlelow", 0, 6, bounds([2, 14, 12, 7]), 1.);
+        art.sprite(p, "battlelow", 0, 7, bounds([2, 27, 12, 7]), 1.);
         for (n, (value, max)) in [(h.hp, h.max_hp), (h.mp, h.max_mp)].into_iter().enumerate() {
             let y = n as i32 * 13;
-            art.sprite(p, "battlelow", 0, 8, [5, 22 + y, 69, 2], 1.);
+            art.sprite(p, "battlelow", 0, 8, bounds([5, 22 + y, 69, 2]), 1.);
             let width = meter(value, max);
             if width > 0 {
                 art.sprite(
@@ -137,7 +139,7 @@ impl Ui {
                     } else {
                         14
                     },
-                    [5, 22 + y, width, 2],
+                    bounds([5, 22 + y, width, 2]),
                     1.,
                 );
             }
@@ -147,12 +149,12 @@ impl Ui {
         art.battle_portrait(
             p,
             h.species,
-            [-7, 30, 91, 145],
+            bounds([-7, 30, 91, 145]),
             h.tint(self.conditions.visible),
         );
         let smirk = self.feedback.visible.smirks[slot];
         if smirk.word.alpha == 0. {
-            art.sprite(p, "battlelow", 0, 5, [0, 116, 37, 11], 1.);
+            art.sprite(p, "battlelow", 0, 5, bounds([0, 116, 37, 11]), 1.);
         }
         let light = if target { self.glow } else { [0; 3] };
         if h.knocked_out() || subdued || light != [0; 3] {
@@ -181,10 +183,10 @@ impl Ui {
                 "battlelow",
                 0,
                 if n == 0 { 17 } else { 18 },
-                [2, 40, 22, 12],
+                bounds([2, 40, 22, 12]),
                 1.,
             );
-            art.sprite(p, "battlelow", 0, 19 + n, [8, 41, 10, 10], 1.);
+            art.sprite(p, "battlelow", 0, 19 + n, bounds([8, 41, 10, 10]), 1.);
         }
         for (row, icon) in h
             .badges()
@@ -194,9 +196,9 @@ impl Ui {
         {
             let badge = if matches!(icon, 0 | 1 | 5 | 8) {
                 // Keep Sleep, Panic and KO opposite the turn number.
-                [61, 40, 16, 16]
+                bounds([61, 40, 16, 16])
             } else {
-                [3, 54 + 17 * row as i32, 16, 16]
+                bounds([3, 54 + 17 * row as i32, 16, 16])
             };
             art.sprite(p, "icon", 0, icon, badge, 1.);
         }

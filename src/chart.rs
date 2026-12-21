@@ -1,6 +1,7 @@
 //! Field HUD. Use the displayed atlas, rooms and visibility cells together.
 //! The destination can change several ticks before a new floor is ready.
 use crate::game::{ptr, string};
+use crate::iv_art::{sheet_image, SheetImage};
 use crate::pages::{area_section, byte, half, table};
 use std::collections::BTreeSet;
 use tiny_skia::Pixmap;
@@ -173,9 +174,16 @@ impl Overview {
         }
     }
 }
-fn overview_pixels(tex: &Pixmap, out: &mut Pixmap, tiles: &[Tile], [x, y]: [i32; 2]) -> Option<()> {
-    if tex.width() < 316
-        || tex.height() < 399
+fn overview_pixels(
+    sheet: &SheetImage,
+    out: &mut Pixmap,
+    tiles: &[Tile],
+    [x, y]: [i32; 2],
+) -> Option<()> {
+    let tex = &sheet.pixels;
+    let factor = sheet.scale as usize;
+    if tex.width() < 316 * sheet.scale
+        || tex.height() < 399 * sheet.scale
         || x < 0
         || y < 0
         || x + 158 > out.width() as i32
@@ -191,7 +199,8 @@ fn overview_pixels(tex: &Pixmap, out: &mut Pixmap, tiles: &[Tile], [x, y]: [i32;
         for j in (v..v + h).step_by(2) {
             let row = (y as usize + j / 2) * stride + x as usize;
             for i in (u..u + w).step_by(2) {
-                let pixel = tex.pixels()[j * pitch + i];
+                let mid = factor / 2;
+                let pixel = tex.pixels()[(j * factor + mid) * pitch + i * factor + mid];
                 if pixel.alpha() != 0 {
                     data[row + i / 2] = pixel;
                 }
@@ -416,25 +425,25 @@ impl Chart {
 #[derive(Default)]
 pub struct Terrain {
     id: u32,
-    texture: Option<Pixmap>,
+    texture: Option<SheetImage>,
 }
 impl Terrain {
-    pub fn prepare(&mut self, t: &Title, m: &Memory) {
+    pub fn prepare(&mut self, t: &Title, m: &Memory, pack: Option<&zakuro_gpu::pack::Pack>) {
         let Some(id) = ptr(m, 0x44cdf0).and_then(|p| m.plain_read32(p + 40)) else {
             return;
         };
         if id == self.id {
             return;
         }
-        let path = if CITY_ATLASES.contains(&id) {
-            format!("tex/stex/mapnavi/big_map{:03}.stex", id - 100)
+        let (bank, name) = if CITY_ATLASES.contains(&id) {
+            ("mapnavi", format!("big_map{:03}", id - 100))
         } else if (1..=99).contains(&id) {
-            format!("tex/stex/automap/am{id:03}.cmp")
+            ("automap", format!("am{id:03}"))
         } else {
             return;
         };
         self.id = id;
-        self.texture = crate::iv_art::read(t, &path).and_then(|data| crate::iv_art::stex(&data));
+        self.texture = sheet_image(t, bank, &name, pack);
     }
     pub fn ready(&self, c: &Chart) -> bool {
         c.atlas == self.id && self.texture.is_some()
@@ -451,9 +460,11 @@ impl Terrain {
         Some(area)
     }
     pub fn draw(&self, c: &Chart, out: &mut Pixmap, pane: Pane) {
-        let Some(tex) = self.texture.as_ref() else {
+        let Some(sheet) = self.texture.as_ref() else {
             return;
         };
+        let tex = &sheet.pixels;
+        let factor = sheet.scale as usize;
         let stride = out.width() as usize;
         let dst = out.data_mut().as_chunks_mut::<4>().0;
         let src = tex.data().as_chunks::<4>().0;
@@ -465,8 +476,10 @@ impl Terrain {
             let [u, v, sw, sh] = r.uv;
             let w = i32::from(sw & 0x7fff);
             let h = i32::from(sh & 0x7fff);
-            let [red, green, blue, alpha] = r.tint;
-            if alpha == 0 || w + u as i32 > tex.width() as i32 || h + v as i32 > tex.height() as i32
+            let alpha = r.tint[3];
+            if alpha == 0
+                || w + u as i32 > (tex.width() / sheet.scale) as i32
+                || h + v as i32 > (tex.height() / sheet.scale) as i32
             {
                 continue;
             }
@@ -476,7 +489,7 @@ impl Terrain {
             for dy in (-ry - top).max(0)..(ry - top).min(h) {
                 let y = cy + scale * (top + dy);
                 let sy = if sh & 0x8000 != 0 { h - 1 - dy } else { dy };
-                let offset = (v as usize + sy as usize) * pitch + u as usize;
+                let offset = ((v as usize + sy as usize) * pitch + u as usize) * factor;
                 let mut cell = -1;
                 let mut visible = false;
                 for dx in (-rx - left).max(0)..(rx - left).min(w) {
@@ -491,34 +504,75 @@ impl Terrain {
                         continue;
                     }
                     let sx = if sw & 0x8000 != 0 { w - 1 - dx } else { dx };
-                    let texel = src[offset + sx as usize];
-                    if texel[3] == 0 {
-                        continue;
-                    }
                     let x = cx + scale * (left + dx);
-                    let color = modulate(texel, [red, green, blue]);
                     let start = y as usize * stride + x as usize;
-                    for row in 0..scale as usize {
-                        let i = start + row * stride;
-                        let block = &mut dst[i..i + scale as usize];
-                        if alpha == 255 {
-                            block.fill(color);
-                        } else {
-                            let a = u16::from(alpha);
-                            for pixel in block {
-                                for j in 0..3 {
-                                    pixel[j] = ((u16::from(color[j]) * a
-                                        + u16::from(pixel[j]) * (255 - a)
-                                        + 127)
-                                        / 255) as u8;
+                    let base = offset + sx as usize * factor;
+                    if factor == 1 {
+                        let texel = src[base];
+                        if texel[3] == 0 {
+                            continue;
+                        }
+                        let color = modulate(texel, [r.tint[0], r.tint[1], r.tint[2]]);
+                        for row in 0..scale as usize {
+                            let i = start + row * stride;
+                            let block = &mut dst[i..i + scale as usize];
+                            if alpha == 255 {
+                                block.fill(color)
+                            } else {
+                                let a = u16::from(alpha);
+                                for pixel in block {
+                                    for j in 0..3 {
+                                        pixel[j] = ((u16::from(color[j]) * a
+                                            + u16::from(pixel[j]) * (255 - a)
+                                            + 127)
+                                            / 255)
+                                            as u8;
+                                    }
                                 }
                             }
+                        }
+                        continue;
+                    }
+                    // Discovery lives in unflipped room space. Only the
+                    // selected texel and its subpixels follow TTD flips.
+                    for row in 0..scale as usize {
+                        let dy = subpixel(row, scale as usize, factor, sh);
+                        for col in 0..scale as usize {
+                            let dx = subpixel(col, scale as usize, factor, sw);
+                            overlay(
+                                &mut dst[start + row * stride + col],
+                                src[base + dy * pitch + dx],
+                                r.tint,
+                            );
                         }
                     }
                 }
             }
         }
     }
+}
+
+fn subpixel(pos: usize, span: usize, scale: usize, bits: u16) -> usize {
+    let v = (2 * pos + 1) * scale / (2 * span);
+    if bits & 0x8000 != 0 {
+        scale - 1 - v
+    } else {
+        v
+    }
+}
+
+// HD replacements can have translucent antialiased edges. Modulate
+// premultiplied channels only once before blending onto the opaque map.
+fn overlay(dst: &mut [u8; 4], src: [u8; 4], tint: [u8; 4]) {
+    let alpha = (u32::from(src[3]) * u32::from(tint[3]) + 127) / 255;
+    if alpha == 0 {
+        return;
+    }
+    for j in 0..3 {
+        let v = (u32::from(src[j]) * u32::from(tint[j]) * u32::from(tint[3]) + 32512) / 65025;
+        dst[j] = (v + (u32::from(dst[j]) * (255 - alpha) + 127) / 255).min(255) as u8;
+    }
+    dst[3] = (alpha + (u32::from(dst[3]) * (255 - alpha) + 127) / 255) as u8;
 }
 
 #[derive(Clone, Copy)]
@@ -547,32 +601,20 @@ impl Pane {
         let stride = out.width() as usize;
         let dst = out.data_mut().as_chunks_mut::<4>().0;
         let src = image.data().as_chunks::<4>().0;
-        let width = image.width() as i32;
-        for dy in (-ry - y).max(0)..(ry - y).min(h) {
-            let sy = dy * image.height() as i32 / h;
-            let top = (self.center[1] + self.scale * (y + dy)) as usize;
-            for dx in (-rx - x).max(0)..(rx - x).min(w) {
-                let texel = src[(sy * width + dx * width / w) as usize];
-                let alpha = (u32::from(texel[3]) * u32::from(tint[3]) + 127) / 255;
-                if alpha == 0 {
-                    continue;
-                }
-                let left = (self.center[0] + self.scale * (x + dx)) as usize;
-                let mut color = [255; 4];
-                for j in 0..3 {
-                    color[j] = ((u32::from(texel[j]) * u32::from(tint[j]) * u32::from(tint[3])
-                        + 32512)
-                        / 65025) as u8;
-                }
-                for line in top..top + scale {
-                    let at = line * stride + left;
-                    for pixel in &mut dst[at..at + scale] {
-                        for j in 0..3 {
-                            pixel[j] = color[j]
-                                + ((u32::from(pixel[j]) * (255 - alpha) + 127) / 255) as u8;
-                        }
-                    }
-                }
+        let width = image.width() as usize;
+        let height = image.height() as usize;
+        let (left, top) = (
+            self.center[0] + self.scale * x,
+            self.center[1] + self.scale * y,
+        );
+        let rows = ((-ry - y).max(0) * self.scale)..((ry - y).min(h) * self.scale);
+        let cols = ((-rx - x).max(0) * self.scale)..((rx - x).min(w) * self.scale);
+        for dy in rows {
+            let sy = subpixel(dy as usize, h as usize * scale, height, 0);
+            for dx in cols.clone() {
+                let sx = subpixel(dx as usize, w as usize * scale, width, 0);
+                let dst = &mut dst[(top + dy) as usize * stride + (left + dx) as usize];
+                overlay(dst, src[sy * width + sx], tint);
             }
         }
     }
@@ -649,7 +691,16 @@ mod tests {
         tex.fill(tiny_skia::Color::WHITE);
         let mut out = Pixmap::new(158, 200).unwrap();
         let tiles = city_tiles(0x6000 | (1 << 34), [-88, -26]);
-        overview_pixels(&tex, &mut out, &tiles, [0, 0]).unwrap();
+        overview_pixels(
+            &SheetImage {
+                pixels: tex,
+                scale: 1,
+            },
+            &mut out,
+            &tiles,
+            [0, 0],
+        )
+        .unwrap();
         assert_eq!(out.pixel(95, 64).unwrap().alpha(), 0);
         assert_eq!(out.pixel(96, 64).unwrap().alpha(), 255);
         assert_eq!(out.pixel(157, 199).unwrap().alpha(), 255);
@@ -700,7 +751,10 @@ mod tests {
         texture.fill(tiny_skia::Color::WHITE);
         let terrain = Terrain {
             id: 13,
-            texture: Some(texture),
+            texture: Some(SheetImage {
+                pixels: texture,
+                scale: 1,
+            }),
         };
         let chart = Chart {
             atlas: 13,
@@ -750,6 +804,64 @@ mod tests {
             &[0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255]
         );
     }
+    #[test]
+    fn hd_sheet_mirrors_inside_the_discovered_cell() {
+        let mut texture = Pixmap::new(96, 2).unwrap();
+        for (i, p) in texture.data_mut().chunks_exact_mut(4).enumerate() {
+            p.copy_from_slice(&[i as u8, 0, 0, 255]);
+        }
+        let terrain = Terrain {
+            id: 1,
+            texture: Some(SheetImage {
+                pixels: texture,
+                scale: 2,
+            }),
+        };
+        let mut c = Chart {
+            atlas: 1,
+            title: String::new(),
+            failed: false,
+            viewed: None,
+            category: 1,
+            player: None,
+            floor: 1,
+            buttons: [false; 4],
+            pressed: [0; 4],
+            zoomed_out: false,
+            open: false,
+            heading: 0,
+            markers: vec![],
+            cells: BTreeSet::from([(1, 0, 0)]),
+            tiles: vec![Tile {
+                origin: Some((1, 0, 0)),
+                display: [160, 120],
+                tint: [255; 4],
+                uv: [0, 0, 48, 1],
+            }],
+        };
+        let pane = Pane {
+            center: [0, 0],
+            half: [48, 1],
+            scale: 2,
+        };
+        for (x, y) in [(0, 0), (0x8000, 0), (0, 0x8000), (0x8000, 0x8000)] {
+            c.tiles[0].uv = [0, 0, 48 | x, 1 | y];
+            let mut out = Pixmap::new(96, 2).unwrap();
+            terrain.draw(&c, &mut out, pane);
+            for (i, p) in out.data().chunks_exact(4).enumerate() {
+                let col = i % 96;
+                let row = i / 96;
+                if col >= 48 {
+                    assert_eq!(p, [0; 4]);
+                    continue;
+                }
+                let sx = if x == 0 { col } else { 95 - col };
+                let sy = if y == 0 { row } else { 1 - row };
+                assert_eq!(p, [(sy * 96 + sx) as u8, 0, 0, 255]);
+            }
+        }
+    }
+
     #[test]
     fn map_retains_outline_and_doors() {
         let tone = [181, 255, 132];

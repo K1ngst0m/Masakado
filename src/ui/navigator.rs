@@ -464,18 +464,17 @@ impl Ui {
                 ["Floor up", zoom, "Center", "Floor down", "Close"][i],
                 0.,
             );
-            self.iv_name(
-                [1086, y + 41, 132, 22],
-                if flash > 0 {
-                    0xbaff36
-                } else if enabled {
-                    0x732107
-                } else {
-                    0x777777
-                },
-                self.key(key),
-                0.,
-            );
+            let ink = if flash > 0 {
+                0xbaff36
+            } else if enabled {
+                0x732107
+            } else {
+                0x777777
+            };
+            let area = [1086, y + 41, 132, 22];
+            if !self.button_glyph(self.key(key), area, ink, true) {
+                self.iv_name(area, ink, self.key(key), 0.);
+            }
             if enabled {
                 self.hits.push((area, Intent::Key(key)));
             }

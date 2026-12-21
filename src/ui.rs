@@ -48,6 +48,7 @@ pub struct Ui {
     previews: std::collections::HashMap<u16, Option<Pixmap>>,
     font: FontArc,
     art: crate::iv_art::Atlas,
+    pending_pack: Option<std::sync::Arc<zakuro_gpu::pack::Pack>>,
     iv_font: ink::Fonts,
     motion: crate::motion::Motion,
     actor_motion: crate::motion::Motion,
@@ -89,7 +90,9 @@ pub struct Ui {
 }
 impl Ui {
     pub fn new(title: Option<&zakuro_fs::Title>, aspect: f32) -> Result<Self> {
-        let art = title.map(crate::iv_art::Atlas::load).unwrap_or_default();
+        let art = title
+            .map(|t| crate::iv_art::Atlas::load(t, None))
+            .unwrap_or_default();
         Ok(Self {
             viewport: [extent(aspect).0 as i32, extent(aspect).1 as i32],
             previews: Default::default(),
@@ -121,6 +124,7 @@ impl Ui {
             map_panel: None,
             panel: camp::Panel::new(&art, aspect),
             art,
+            pending_pack: None,
             iv_font: ink::Fonts::default(),
             canvas: Pixmap::new(1280, 720).unwrap(),
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
@@ -211,6 +215,17 @@ impl Ui {
             }
         }
     }
+    // The launch profile is fixed for this run. The mounted title is
+    // available during prepare, before the first overlay is rendered.
+    pub fn set_mods(
+        &mut self,
+        pack: Option<std::sync::Arc<zakuro_gpu::pack::Pack>>,
+        buttons: &str,
+    ) {
+        self.pending_pack = pack;
+        self.bindings = self.bindings.with_buttons(buttons);
+    }
+
     fn key(&self, p: Pad) -> &'static str {
         self.bindings.legend(p, self.gamepad)
     }
@@ -227,9 +242,19 @@ impl Ui {
         m: &zakuro_core::memory::Memory,
         frame: u64,
     ) {
-        // The effect columns on the top screen finish fading eleven display
-        // ticks after Back. Keep both cards and clickable rows off that image.
-        self.iv_font.prepare(title);
+        if let Some(pack) = self.pending_pack.take() {
+            self.art = crate::iv_art::Atlas::load(title, Some(pack));
+            self.panel =
+                camp::Panel::new(&self.art, self.viewport[0] as f32 / self.viewport[1] as f32);
+            self.smirk = crate::smirk::Art::load(&self.art);
+            if self.art.hd_cards() {
+                self.card_pixels = Pixmap::new(154, 256).unwrap();
+            }
+            if self.art.hd_eyes() {
+                self.eye = Pixmap::new(128, 64).unwrap();
+            }
+        }
+        self.iv_font.prepare(title, self.art.pack.as_deref());
         let purchase = if matches!(view, View::Apps(v) if v.mode == 5) {
             crate::game::ptr(m, 0x43dc88)
                 .and_then(|p| m.plain_read32(p + 0x49c))
@@ -248,6 +273,8 @@ impl Ui {
         self.hints_changed |= self.speakers.sample(view, &m.phys.fcram);
         self.sign.sample(matches!(view, View::Field(..)));
         self.hints_changed |= self.clearance.sample(view, self.viewport[1]);
+        // The effect columns on the top screen finish fading eleven display
+        // ticks after Back. Keep both cards and clickable rows off that image.
         let before = self.effects_tail;
         self.effects_tail = match view {
             View::Battle(b) if b.mode == 2 && !b.auto => 12,
@@ -302,9 +329,9 @@ impl Ui {
             View::Terminal(t) => (0x200000000, t.first + t.row),
             View::Town(t) => {
                 if let Some(id) = t.image {
-                    self.previews
-                        .entry(id)
-                        .or_insert_with(|| crate::town::preview(title, id));
+                    self.previews.entry(id).or_insert_with(|| {
+                        crate::town::preview(title, id, self.art.pack.as_deref())
+                    });
                 }
                 (0x100000000 + u64::from(t.area), t.row)
             }
@@ -351,7 +378,7 @@ impl Ui {
             _ => 0,
         };
         self.hints_changed |= self.allot_age == 18;
-        self.terrain.prepare(title, m);
+        self.terrain.prepare(title, m, self.art.pack.as_deref());
         let members = match view {
             View::Status(v) => {
                 if let crate::status::Content::History { entries, first, .. } = &v.content {

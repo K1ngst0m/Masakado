@@ -35,14 +35,39 @@ pub fn label(i: usize) -> &'static str {
     }
 }
 
+// The two supplied button sheets assign different shapes to guest A/B/X/Y.
+// Keep SDL positions authoritative, including after a user remap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Layout {
+    #[default]
+    Device,
+    Normal,
+    Flipped,
+}
+
+impl Layout {
+    fn faces(self) -> [Button; 4] {
+        use Button::*;
+        match self {
+            Self::Device => [South, East, North, West],
+            Self::Normal => [East, South, North, West],
+            Self::Flipped => [South, East, West, North],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bindings {
+    layout: Layout,
+    custom_faces: bool,
     keys: [Key; KEYS],
     buttons: [Button; BUTTONS],
 }
 impl Default for Bindings {
     fn default() -> Self {
         Self {
+            layout: Layout::Device,
+            custom_faces: false,
             keys: std::array::from_fn(|i| {
                 if i < BUTTONS {
                     ACTIONS[i].2
@@ -66,6 +91,49 @@ fn assign<T: Eq>(slots: &mut [T], row: usize, to: T) {
 }
 
 impl Bindings {
+    pub fn with_buttons(mut self, buttons: &str) -> Self {
+        let layout = match buttons {
+            "normal" => Layout::Normal,
+            "flipped" => Layout::Flipped,
+            _ => Layout::Device,
+        };
+        if !self.custom_faces {
+            self.buttons[..4].copy_from_slice(&layout.faces());
+        }
+        self.layout = layout;
+        self
+    }
+
+    // buttonhelp/0 stores the four guest legends in A/B/X/Y order.
+    pub fn ps_tile(&self, legend: &str) -> Option<u16> {
+        if self.layout == Layout::Device {
+            return None;
+        }
+        let pos = self
+            .layout
+            .faces()
+            .iter()
+            .position(|&b| ps_name(b) == Some(legend))?;
+        Some(11 + pos as u16)
+    }
+
+    pub fn is_default(&self) -> bool {
+        let mut reset = *self;
+        reset.reset();
+        *self == reset
+    }
+
+    pub fn playstation(&self) -> bool {
+        self.layout != Layout::Device
+    }
+
+    fn reset(&mut self) {
+        self.custom_faces = false;
+        self.keys = Self::default().keys;
+        self.buttons = Self::default().buttons;
+        self.buttons[..4].copy_from_slice(&self.layout.faces());
+    }
+
     pub fn bind_key(&mut self, row: usize, key: Key) -> bool {
         if row >= KEYS
             || matches!(key, Key::F1 | Key::F6 | Key::F10 | Key::F11 | Key::Tab)
@@ -81,11 +149,16 @@ impl Bindings {
         if row >= BUTTONS || button_name(b, Legends::default()).is_none() {
             return false;
         }
+        let old = self.buttons;
         assign(&mut self.buttons, row, b);
+        if old[..4] != self.buttons[..4] {
+            self.custom_faces = self.buttons[..4] != self.layout.faces();
+        }
         true
     }
     pub fn load(doc: &DocumentMut) -> Self {
         let mut b = Self::default();
+        let mut face_override = false;
         for i in 0..KEYS {
             let read = |name: &str| doc.get(name)?.get(label(i))?.as_str();
             if let Some(k) = read("keyboard").and_then(Key::from_name) {
@@ -93,10 +166,15 @@ impl Bindings {
             }
             if i < BUTTONS {
                 if let Some(k) = read("gamepad").and_then(Button::from_string) {
-                    b.bind_button(i, k);
+                    if b.bind_button(i, k) && i < 4 {
+                        face_override = true;
+                    }
                 }
             }
         }
+        // An explicit South confirm may coincide with the unmodded layout
+        // while deliberately overriding the normal PS pack's East confirm.
+        b.custom_faces |= face_override;
         b
     }
     pub fn write(&self, old: &Self, doc: &mut DocumentMut) -> crate::Result<()> {
@@ -104,7 +182,11 @@ impl Bindings {
         // restore an earlier hand-edited duplicate on the next cold start.
         for (group, dirty, count) in [
             ("keyboard", self.keys != old.keys, KEYS),
-            ("gamepad", self.buttons != old.buttons, BUTTONS),
+            (
+                "gamepad",
+                self.buttons != old.buttons || self.custom_faces != old.custom_faces,
+                BUTTONS,
+            ),
         ] {
             if !dirty {
                 continue;
@@ -117,6 +199,11 @@ impl Bindings {
             for i in 0..count {
                 let v = if group == "keyboard" {
                     self.keys[i].name().to_owned()
+                } else if i < 4 && !self.custom_faces {
+                    // Keep the preset transient. Reset removes an earlier
+                    // override so switching packs picks up its own positions.
+                    table.remove(label(i));
+                    continue;
                 } else {
                     self.buttons[i].string()
                 };
@@ -154,7 +241,13 @@ impl Bindings {
             return self
                 .buttons
                 .get(index)
-                .and_then(|b| button_name(*b, face))
+                .and_then(|&b| {
+                    if self.playstation() {
+                        ps_name(b).or_else(|| button_name(b, face))
+                    } else {
+                        button_name(b, face)
+                    }
+                })
                 .unwrap_or("");
         }
         match self.keys[index] {
@@ -177,6 +270,18 @@ impl Bindings {
     pub fn move_keys(&self) -> [&'static str; 4] {
         [0, 2, 1, 3].map(|n| self.caption(BUTTONS + n, None))
     }
+}
+
+fn ps_name(b: Button) -> Option<&'static str> {
+    Some(match b {
+        Button::South => "×",
+        Button::East => "○",
+        Button::North => "△",
+        Button::West => "□",
+        Button::LeftShoulder => "L1",
+        Button::RightShoulder => "R1",
+        _ => return None,
+    })
 }
 
 fn button_name(b: Button, Legends(face): Legends) -> Option<&'static str> {
@@ -287,7 +392,7 @@ impl Editor {
                 if self.pad {
                     return true;
                 }
-                *b = Bindings::default();
+                b.reset();
             }
             Confirm => self.waiting = true,
         }
@@ -323,6 +428,49 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::settings::{Command::*, Settings};
+
+    #[test]
+    fn ps_modes_track_physical_positions_and_sheet_order() {
+        use Button::*;
+        for (mode, buttons, labels) in [
+            ("normal", [East, South, North, West], ["○", "×", "△", "□"]),
+            ("flipped", [South, East, West, North], ["×", "○", "□", "△"]),
+        ] {
+            let mut b = Bindings::default().with_buttons(mode);
+            for (i, button) in buttons.into_iter().enumerate() {
+                let pad = ACTIONS[i].1;
+                assert_eq!(b.poll(|_| false, |k| k == button).0, pad);
+                assert_eq!(b.legend(pad, Some(Default::default())), labels[i]);
+                assert_eq!(b.ps_tile(labels[i]), Some(11 + i as u16));
+                assert_eq!(b.legend(pad, None), Bindings::default().legend(pad, None));
+            }
+            b.bind_button(0, buttons[2]);
+            assert_eq!(b.caption(0, Some(Default::default())), labels[2]);
+            b.reset();
+            assert_eq!(b.caption(0, Some(Default::default())), labels[0]);
+            assert_eq!(b.with_buttons("default"), Bindings::default());
+        }
+    }
+
+    #[test]
+    fn ps_override_equal_to_device_default_survives_reload_until_reset() -> crate::Result<()> {
+        let mut doc = DocumentMut::new();
+        let defaults = Bindings::default().with_buttons("normal");
+        let mut edited = defaults;
+        assert!(edited.bind_button(0, Button::South));
+        edited.write(&defaults, &mut doc)?;
+        let restored = Bindings::load(&doc).with_buttons("normal");
+        assert_eq!(restored, edited);
+        assert_eq!(
+            restored.ps_tile(restored.caption(0, Some(Default::default()))),
+            Some(12)
+        );
+        edited.reset();
+        edited.write(&restored, &mut doc)?;
+        assert_eq!(Bindings::load(&doc).with_buttons("normal"), defaults);
+        assert_eq!(Bindings::load(&doc), Bindings::default());
+        Ok(())
+    }
 
     #[test]
     fn face_swap_persists_and_tracks_physical_glyphs() -> crate::Result<()> {

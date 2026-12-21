@@ -1,8 +1,10 @@
 //! IV USA artwork, read from the current title. No framebuffer dependency.
 //! STEX and LZ11 decoding adapted from Dagda ui/assets.rs and map.rs.
 use std::collections::HashMap;
+use std::sync::Arc;
 use tiny_skia::{FilterQuality, IntRect, Pixmap, PixmapPaint, Transform};
 use zakuro_fs::Title;
+use zakuro_gpu::pack::Pack;
 use zakuro_gpu::texture::TextureFormat;
 
 fn word(d: &[u8], i: usize) -> u32 {
@@ -75,13 +77,6 @@ pub(crate) fn read(title: &Title, path: &str) -> Option<Vec<u8>> {
             .read_romfs(&file, 0, file.data_size as usize)?
             .to_vec(),
     )
-}
-pub(crate) fn stex(d: &[u8]) -> Option<Pixmap> {
-    if d.first() == Some(&17) {
-        let raw = decompress(d)?;
-        return decode(&raw);
-    }
-    decode(d)
 }
 pub(crate) fn texture(d: &[u8]) -> Option<(TextureFormat, u32, u32, &[u8])> {
     if d.len() < 128 || &d[..4] != b"STEX" {
@@ -162,24 +157,92 @@ fn sheet(d: &[u8], group: u16) -> Option<Sheet<'_>> {
     }
     Some(Sheet { name, entries })
 }
-fn image(t: &Title, bank: &str, name: &str) -> Option<Pixmap> {
+// Crops and origin flags in the TTD always use the original grid, even
+// when different groups of one bank have different replacement scales.
+pub(crate) struct SheetImage {
+    pub pixels: Pixmap,
+    pub scale: u32,
+}
+
+impl SheetImage {
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Option<Pixmap> {
+        let [x, y, w, h] = [x, y, w, h].map(|v| v * self.scale);
+        if x + w > self.pixels.width() || y + h > self.pixels.height() {
+            return None;
+        }
+        self.pixels
+            .clone_rect(IntRect::from_xywh(x as i32, y as i32, w, h)?)
+    }
+}
+
+// Use the pack's Citra hash, category filtering, alpha-aware mipmaps and
+// orientation. Never infer identities from file names or decode a second PNG.
+pub(crate) fn replacement(
+    pack: &Pack,
+    fmt: TextureFormat,
+    w: u32,
+    h: u32,
+    pixels: &[u8],
+    max_scale: u32,
+) -> Option<SheetImage> {
+    let material = pack.find(pixels, fmt, w, h, &mut Vec::new())?;
+    let image = material.picture(2048)?;
+    material.release();
+    let level = image.levels.iter().find(|l| l.width <= w * max_scale)?;
+    let scale = level.width.checked_div(w)?;
+    if scale == 0 || level.width != w * scale || level.height != h * scale {
+        return None;
+    }
+    let mut img = Pixmap::new(level.width, level.height)?;
+    let len = img.data().len();
+    img.data_mut()
+        .copy_from_slice(image.texels.get(level.offset..level.offset + len)?);
+    premultiply(img.data_mut().as_chunks_mut::<4>().0);
+    log::debug!(
+        "UI replacement {:016X} {w}x{h} at {scale}x",
+        material.hash()
+    );
+    Some(SheetImage { pixels: img, scale })
+}
+
+pub(crate) fn sheet_image(
+    t: &Title,
+    bank: &str,
+    name: &str,
+    pack: Option<&Pack>,
+) -> Option<SheetImage> {
     for ext in ["stex", "cmp"] {
-        if let Some(d) = read(t, &format!("tex/stex/{bank}/{name}.{ext}")) {
-            return stex(&d);
+        if let Some(mut d) = read(t, &format!("tex/stex/{bank}/{name}.{ext}")) {
+            if d.first() == Some(&17) {
+                d = decompress(&d)?;
+            }
+            if let Some(pack) = pack {
+                let (fmt, w, h, pixels) = texture(&d)?;
+                // The UI canvas is 720p. Keep two samples per original texel
+                // for cards and small text, four for wide faces and panels.
+                let limit = match bank {
+                    "stbustup" | "NUMBERFONT" | "battlelow" => 2,
+                    _ => 4,
+                };
+                if let Some(img) = replacement(pack, fmt, w, h, pixels, limit) {
+                    return Some(img);
+                }
+            }
+            return Some(SheetImage {
+                pixels: decode(&d)?,
+                scale: 1,
+            });
         }
     }
     None
 }
 
 type Box2 = [i32; 4];
-fn tile(p: &Pixmap, r: &[u8]) -> Option<Pixmap> {
+fn tile(p: &SheetImage, r: &[u8]) -> Option<Pixmap> {
     r.get(..8)?;
     let [x, y, w, h] = [0, 2, 4, 6].map(|i| half(r, i));
-    let (width, height) = ((w & 0x7fff) as u32, (h & 0x7fff) as u32);
-    if u32::from(x) + width > p.width() || u32::from(y) + height > p.height() {
-        return None;
-    }
-    let mut out = p.clone_rect(IntRect::from_xywh(x as i32, y as i32, width, height)?)?;
+    let mut out = p.crop(x.into(), y.into(), (w & 0x7fff).into(), (h & 0x7fff).into())?;
+    let (width, height) = (out.width(), out.height());
     if w & 0x8000 != 0 {
         for row in out.pixels_mut().chunks_exact_mut(width as usize) {
             row.reverse()
@@ -450,6 +513,7 @@ fn guest_face(data: &[u8], section: usize) -> Option<u16> {
 
 #[derive(Default)]
 pub struct Atlas {
+    pub(crate) pack: Option<Arc<Pack>>,
     guest_faces: HashMap<u16, u16>,
     eyes: Vec<Option<Pixmap>>,
     sprites: HashMap<&'static str, HashMap<(u16, u16), Pixmap>>,
@@ -461,6 +525,21 @@ pub struct Atlas {
     afflicted: HashMap<(u16, [u8; 3]), Pixmap>,
 }
 impl Atlas {
+    pub(crate) fn hd_eyes(&self) -> bool {
+        self.eyes.iter().flatten().any(|img| img.width() > 32)
+    }
+
+    pub(crate) fn hd_cards(&self) -> bool {
+        self.layer("battlelow", 0, 6)
+            .is_some_and(|img| img.width() > 12)
+            || self
+                .portraits
+                .get(&0)
+                .and_then(Option::as_ref)
+                .is_some_and(|img| img.width() > 91)
+            || self.hd_eyes()
+    }
+
     pub(crate) fn guest_key(&self, id: u16) -> u16 {
         self.guest_faces.get(&id).copied().unwrap_or(0)
     }
@@ -468,8 +547,9 @@ impl Atlas {
     pub(crate) fn layer(&self, bank: &str, group: u16, index: u16) -> Option<&Pixmap> {
         self.sprites.get(bank)?.get(&(group, index))
     }
-    pub fn load(t: &Title) -> Self {
+    pub fn load(t: &Title, pack: Option<Arc<Pack>>) -> Self {
         let mut a = Self {
+            pack,
             models: models(t).unwrap_or_default(),
             bust: read(t, "tex/stbustup.ttd").unwrap_or_default(),
             ..Self::default()
@@ -514,7 +594,7 @@ impl Atlas {
             let sprites = a.sprites.entry(bank).or_default();
             for &g in groups {
                 let Some(meta) = sheet(&raw, g) else { continue };
-                let Some(img) = image(t, bank, meta.name) else {
+                let Some(img) = sheet_image(t, bank, meta.name, a.pack.as_deref()) else {
                     continue;
                 };
                 for (index, r) in meta.entries.chunks_exact(20).enumerate() {
@@ -634,10 +714,12 @@ impl Atlas {
                                 5 | 57 => pic = tint(pic, [114, 224, 39]),
                                 6 => {
                                     let stride = pic.width() as usize * 4;
+                                    let denom = (2 * pic.height()) as usize;
                                     for (y, row) in
                                         pic.data_mut().chunks_exact_mut(stride).enumerate()
                                     {
-                                        let shade = 255 - ((2 * y + 1) * 255 / 36).min(255) as u16;
+                                        let shade =
+                                            255 - ((2 * y + 1) * 255 / denom).min(255) as u16;
                                         for px in row.chunks_exact_mut(4) {
                                             for c in &mut px[1..3] {
                                                 *c = ((u16::from(*c) * shade + 127) / 255) as u8;
@@ -715,8 +797,10 @@ impl Atlas {
         ] {
             if let Some(image) = a.sprites.get_mut(bank).and_then(|b| b.get_mut(&(0, index))) {
                 if index == 34 || index == 221 {
-                    for (y, row) in image.data_mut().chunks_exact_mut(34 * 4).enumerate() {
-                        let tone = 28 + 55 * y as u16 / 33;
+                    let stride = image.width() as usize * 4;
+                    let end = image.height().saturating_sub(1).max(1) as u16;
+                    for (y, row) in image.data_mut().chunks_exact_mut(stride).enumerate() {
+                        let tone = 28 + 55 * y as u16 / end;
                         for p in row.chunks_exact_mut(4) {
                             for c in &mut p[..3] {
                                 *c = (*c as u16 * tone / 255) as u8;
@@ -779,13 +863,17 @@ impl Atlas {
             a.icon(label, true, "battlelow", id);
         }
         // The 32x16 strips are a separate painting, not a crop of the bust.
-        a.eyes.push(image(t, "faceiconall", "icon_pc001"));
+        a.eyes.push(
+            sheet_image(t, "faceiconall", "icon_pc001", a.pack.as_deref()).map(|img| img.pixels),
+        );
         for (name, n) in [("faceiconall", 512), ("faceiconall_002", 128)] {
-            let sheet = image(t, "faceiconall", name);
+            let sheet = sheet_image(t, "faceiconall", name, a.pack.as_deref());
             for i in 0..n {
-                let rect = IntRect::from_xywh(i % 16 * 32, i / 16 * 16, 32, 16);
-                a.eyes
-                    .push(sheet.as_ref().and_then(|s| s.clone_rect(rect?)));
+                a.eyes.push(
+                    sheet
+                        .as_ref()
+                        .and_then(|s| s.crop(i % 16 * 32, i / 16 * 16, 32, 16)),
+                );
             }
         }
         a.prepare(t, 0);
@@ -837,7 +925,7 @@ impl Atlas {
     }
     fn bust_crop(&self, t: &Title, group: u16) -> Option<Pixmap> {
         let s = sheet(&self.bust, group)?;
-        let image = image(t, "stbustup", s.name)?;
+        let image = sheet_image(t, "stbustup", s.name, self.pack.as_deref())?;
         tile(&image, s.entries.get(20..)?)
     }
     pub fn prepare(&mut self, t: &Title, species: u16) {
@@ -951,6 +1039,26 @@ impl Atlas {
 #[cfg(test)]
 mod scaled_tests {
     use super::*;
+    #[test]
+    fn atlas_crop_scales_coordinates_before_applying_flip_flags() {
+        let mut pixels = Pixmap::new(8, 8).unwrap();
+        for (i, p) in pixels.data_mut().chunks_exact_mut(4).enumerate() {
+            p.copy_from_slice(&[i as u8, 0, 0, 255]);
+        }
+        let sheet = SheetImage { pixels, scale: 2 };
+        let tag = [1, 0, 1, 0, 2, 128, 1, 128];
+        let cell = tile(&sheet, &tag).unwrap();
+        assert_eq!((cell.width(), cell.height()), (4, 2));
+        assert_eq!(
+            cell.data()
+                .chunks_exact(4)
+                .map(|p| p[0])
+                .collect::<Vec<_>>(),
+            [29, 28, 27, 26, 21, 20, 19, 18]
+        );
+        assert!(tile(&sheet, &[3, 0, 1, 0, 2, 128, 1, 128]).is_none());
+    }
+
     #[test]
     fn poison_tint_leaves_the_healthy_bust_in_the_cache() {
         let mut atlas = Atlas::default();

@@ -161,7 +161,8 @@ impl Ui {
         let tone = h.tint(self.conditions.visible);
         if tone.is_some() || h.hp == 0 {
             self.eye.fill(tiny_skia::Color::TRANSPARENT);
-            self.art.eye(&mut self.eye, h.species, [0, 0, 32, 16], 1.);
+            let area = [0, 0, self.eye.width() as i32, self.eye.height() as i32];
+            self.art.eye(&mut self.eye, h.species, area, 1.);
             for p in self.eye.data_mut().chunks_exact_mut(4) {
                 if h.hp == 0 {
                     let gray =
