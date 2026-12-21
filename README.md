@@ -1,5 +1,7 @@
 # <img src="scripts/masakado.svg" width="40" height="40" alt=""> Masakado
 
+> 🚧 **WIP** — Single-screen adaptation and performance optimization are ongoing.
+
 Native PC port of *Shin Megami Tensei IV* (真・女神転生IV) for Linux, Steam Deck and Windows.
 
 [Download the preview](https://github.com/K1ngst0m/Masakado/releases) · [Controls and save backups](docs/controls.md) · [Report a problem](https://github.com/K1ngst0m/Masakado/issues)
