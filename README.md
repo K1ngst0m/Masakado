@@ -4,6 +4,10 @@
 
 Native PC port of *Shin Megami Tensei IV* (真・女神転生IV) for Linux, Steam Deck and Windows.
 
+https://github.com/user-attachments/assets/20f82ba8-b629-4dd1-b60a-d34fb0ec13e3
+
+*The teaser uses HD 3.1 textures from a development build. This preview supports [HD 1.2 and three other optional mods](#optional-mods).*
+
 [Download the preview](https://github.com/K1ngst0m/Masakado/releases) · [Controls and save backups](docs/controls.md) · [Report a problem](https://github.com/K1ngst0m/Masakado/issues)
 
 Masakado brings exploration, battles, negotiation and demon fusion onto one widescreen display. It shares the Rust and Vulkan engine used by [Dagda](https://github.com/K1ngst0m/Dagda), with a separate interface and game profile for *Shin Megami Tensei IV*.
@@ -16,6 +20,7 @@ Masakado brings exploration, battles, negotiation and demon fusion onto one wide
 - **Exploration.** Open Mapper from the minimap, pan across discovered paths, change floors and return to your position.
 - **Display.** Choose 1× through 4× internal resolution and 5:3, 16:10, 16:9 or 21:9 framing. Optional interpolation smooths motion while preserving game speed.
 - **Controls.** Use a controller, keyboard or mouse. Remap actions in the pause menu and hold the right trigger for button hints.
+- **Optional mods.** Switch to Japanese voices, install HD textures or choose PlayStation button prompts from the pause menu.
 - **Saves.** Back up the entire profile’s game saves, browse both slot previews and restore from the pause menu.
 
 ## Showcase

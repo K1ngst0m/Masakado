@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -80,6 +81,12 @@ def main():
         # The screenshot gallery lives in the repository, outside the game archives.
         readme = (ROOT / "README.md").read_text()
         readme = "# Masakado" + readme[readme.index("\n"):]
+        # GitHub renders attachment URLs as an inline player only on the site.
+        readme = re.sub(
+            r"^https://github\.com/user-attachments/assets/[a-f0-9-]+$",
+            "[Watch the teaser](https://github.com/K1ngst0m/Masakado#masakado)",
+            readme, flags=re.MULTILINE,
+        )
         first, gallery = readme.split("## Showcase", 1)
         gallery, rest = gallery.split("## Getting started", 1)
         readme = first + "[View screenshots](https://github.com/K1ngst0m/Masakado#showcase)\n\n## Getting started" + rest
