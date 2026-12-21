@@ -78,6 +78,7 @@ Use `--data DIR` to target a specific profile. For one launch, combine `--game F
 | Action | Steam Deck | Keyboard |
 | --- | --- | --- |
 | Move | Left stick | WASD |
+| Turn dungeon camera | Right stick or LB / RB | Q / E |
 | Select | D-pad | Arrow keys |
 | Confirm / back | A / B | Enter / Esc |
 | Camp | X | Y |

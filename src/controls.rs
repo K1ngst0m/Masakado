@@ -4,6 +4,53 @@ use crate::{
 };
 use zakuro_core::services::hid::{InputState, PadState as Pad};
 
+// Like Dagda, drive the game's own camera in two-tick intervals.
+// IV samples the shoulders at 30 Hz. Keep fractional stick travel so
+// a shallow tilt turns more slowly without changing the guest clock.
+#[derive(Default)]
+pub struct Camera {
+    travel: f32,
+    repeat: Option<Pad>,
+}
+impl Camera {
+    pub fn apply(&mut self, view: &View, input: &mut InputState) {
+        let field = matches!(view, View::Field(chart, keys)
+            if !chart.open && !chart.city() && keys.iter().any(|k| k.1 == "Camera"));
+        let free = field
+            && input.touch.is_none()
+            && !input
+                .buttons
+                .intersects(Pad::L | Pad::R | Pad::B | Pad::Y | Pad::ZL);
+        input.buttons |= self.sample(free, input.c_stick_x);
+    }
+
+    fn sample(&mut self, free: bool, x: f32) -> Pad {
+        if !free || !x.is_finite() || x.abs() <= 0.18 {
+            *self = Self::default();
+            return Pad::empty();
+        }
+        if let Some(key) = self.repeat.take() {
+            return key;
+        }
+        if self.travel * x < 0. {
+            self.travel = 0.;
+        }
+        self.travel += if x.abs() >= 0.95 { x.signum() } else { x };
+        let key = if self.travel.abs() >= 1. {
+            self.travel -= x.signum();
+            if x > 0. {
+                Pad::R
+            } else {
+                Pad::L
+            }
+        } else {
+            Pad::empty()
+        };
+        self.repeat = Some(key);
+        key
+    }
+}
+
 #[derive(Default)]
 pub struct Controls {
     down: bool,
@@ -554,6 +601,30 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn camera_tilt_covers_both_poll_phases_and_cancels_on_exit() {
+        for (x, key, count) in [(0.1, Pad::R, 0), (0.5, Pad::R, 8), (-0.999, Pad::L, 16)] {
+            let mut camera = Camera::default();
+            let ticks = (0..32).map(|_| camera.sample(true, x)).collect::<Vec<_>>();
+            for phase in 0..2 {
+                assert_eq!(
+                    ticks
+                        .iter()
+                        .skip(phase)
+                        .step_by(2)
+                        .filter(|v| **v == key)
+                        .count(),
+                    count
+                );
+            }
+        }
+        let mut camera = Camera::default();
+        assert_eq!(camera.sample(true, 1.), Pad::R);
+        assert_eq!(camera.sample(false, 1.), Pad::empty());
+        assert_eq!(camera.sample(true, -1.), Pad::L);
+        assert_eq!(camera.sample(true, 0.), Pad::empty());
+    }
+
     #[test]
     fn analyze_inspects_duplicate_enemy_slots_without_confirming() {
         let mut c = Controls::default();

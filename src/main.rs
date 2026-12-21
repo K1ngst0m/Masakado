@@ -171,6 +171,7 @@ fn play_session(
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;
     let mut controls = controls::Controls::default();
+    let mut camera = controls::Camera::default();
     let mut mapper = mapper::Mapper::default();
     let mut last_audio = None;
     let mut timing = if desktop.is_some() && developer_env("TIMING").is_some() {
@@ -242,6 +243,7 @@ fn play_session(
             if !mapper.apply(&view, &mut input, click, drag) {
                 controls.apply(&view, &mut input, click);
             }
+            camera.apply(&view, &mut input);
         }
         if !o.console {
             s.gpu.immediate_transform = match &view {
