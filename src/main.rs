@@ -11,6 +11,7 @@ mod iv;
 mod iv_art;
 mod mapper;
 mod mido;
+mod mods;
 mod motion;
 mod options;
 mod pages;
@@ -110,6 +111,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
     if !o.dump.is_empty() {
         fs::create_dir_all(&capture)?
     }
+    let pack = o.prefs.mods.pack(&o.data)?;
     let mut s = iv::boot(
         o,
         clock,
@@ -137,7 +139,12 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
     if desktop.is_some() && !o.console {
         s.gpu.compose_transfers();
     }
-    let mut ui = ui::Ui::new(s.title.as_ref().filter(|_| !o.console), o.aspect)?;
+    let mut ui = ui::Ui::with_pack(
+        s.title.as_ref().filter(|_| !o.console),
+        o.aspect,
+        pack.clone(),
+    )?;
+    s.gpu.set_texture_pack(pack.clone());
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;
@@ -466,6 +473,10 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
     }
     if let Some(d) = &desktop {
         d.summary();
+    }
+    if let Some(pack) = pack {
+        let (indexed, decoded) = pack.counts();
+        println!("texture_keys={indexed} decoded={decoded}");
     }
     let stats = &s.recompiled.as_mut().unwrap().plugin_state().unwrap().0;
     println!("completed={} raw={} direct={} interpreted={} unmapped={} interpolated={between} cameras={} projections={} audio_samples={audio} pcm_sha256={}",completed,o.raw,s.recompiled_instructions,s.interpreted_instructions,s.memory.fault_summary().len(),stats[1],stats[2],if o.headless||o.trace{format!("{:x}",pcm.finalize())}else{"off".to_string()});

@@ -17,12 +17,16 @@ fn keyboard(key: Key, repeat: bool) -> Option<Command> {
         _ => return None,
     })
 }
-fn gamepad(button: Button) -> Option<Command> {
+fn gamepad(button: Button, layout: crate::mods::Buttons) -> Option<Command> {
+    // Keep the running profile until restart, even while editing Mods.
+    let circle = layout == crate::mods::Buttons::Normal;
     Some(match button {
         Button::DPadDown => Command::Next,
         Button::DPadUp => Command::Previous,
         Button::DPadLeft => Command::Left,
         Button::DPadRight => Command::Right,
+        Button::East if circle => Command::Confirm,
+        Button::South if circle => Command::Back,
         Button::South => Command::Confirm,
         Button::East | Button::LeftStick => Command::Back,
         _ => return None,
@@ -71,6 +75,7 @@ impl Desktop {
         self.mapper = false;
         self.await_release = true;
         let mut menu = Menu::new(self.prefs, s.gpu.shows_directly());
+        menu.scan_mods(&o.data);
         let creator = self.canvas.texture_creator();
         let mut tex = creator.create_texture_streaming(PixelFormat::RGBA32, 1280, 720)?;
         tex.set_scale_mode(sdl3::render::ScaleMode::Linear);
@@ -101,6 +106,8 @@ impl Desktop {
                         format!("backup-{}-{}-{}", b.row, b.confirm, b.replace)
                     } else if let Some(e) = &menu.editor {
                         format!("control-{}-{}-{}", e.row, e.pad, e.waiting)
+                    } else if menu.mods_page {
+                        format!("mods-{}", menu.index)
                     } else if menu.confirm {
                         "quit".into()
                     } else {
@@ -111,6 +118,54 @@ impl Desktop {
                 }
                 self.canvas.present();
                 shown = Some(size);
+            }
+            if menu.installing {
+                menu.installing = false;
+                menu.notice =
+                    match crate::setup::pick_file(&mut self.events, "Masakado mods", "zip;7z") {
+                        Ok(None) => None,
+                        Ok(Some(path)) => {
+                            menu.notice = Some("Installing mod. Please wait...");
+                            ui.pause_page(&mut pix, &menu, o, self.gamepad());
+                            tex.update(None, pix.data(), 1280 * 4)?;
+                            self.canvas.copy(
+                                &tex,
+                                None,
+                                viewport(size, crate::projection::WIDE),
+                            )?;
+                            self.canvas.present();
+                            let result = std::thread::scope(|scope| {
+                                let job = scope.spawn(|| {
+                                    crate::mods::install(&o.data, &path).map_err(|e| e.to_string())
+                                });
+                                while !job.is_finished() {
+                                    self.events.pump_events();
+                                    std::thread::sleep(std::time::Duration::from_millis(35));
+                                }
+                                job.join()
+                                    .unwrap_or_else(|_| Err("Installer failed".into()))
+                            });
+                            match result {
+                                Ok(m) => {
+                                    m.enable(&mut menu.prefs.mods);
+                                    menu.scan_mods(&o.data);
+                                    Some("Installed. Resume to save, then restart the game.")
+                                }
+                                Err(e) => {
+                                    log::warn!("Mod installation failed: {e}");
+                                    Some(
+                                        "Install failed. Check the archive version and free space.",
+                                    )
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("Mod picker failed: {e}");
+                            Some("Could not open the file picker. Use --install-mod.")
+                        }
+                    };
+                dirty = true;
+                continue;
             }
             let Some(event) = self.events.wait_event_timeout_ms(100) else {
                 continue;
@@ -169,7 +224,7 @@ impl Desktop {
                     dirty = true;
                     None
                 }
-                Event::GamepadButtonDown { button, .. } => gamepad(button),
+                Event::GamepadButtonDown { button, .. } => gamepad(button, o.prefs.mods.buttons),
                 Event::GamepadAxisMotion { axis, value, .. } => stick(axis, value, &mut held),
                 Event::Window { .. } => {
                     shown = None;
@@ -261,8 +316,13 @@ mod tests {
             stick(Axis::LeftY, -27000, &mut held),
             Some(Command::Previous)
         );
-        assert_eq!(gamepad(Button::South), Some(Command::Confirm));
-        assert_eq!(gamepad(Button::LeftStick), Some(Command::Back));
+        use crate::mods::Buttons::*;
+        assert_eq!(gamepad(Button::South, Default), Some(Command::Confirm));
+        assert_eq!(gamepad(Button::East, Normal), Some(Command::Confirm));
+        assert_eq!(gamepad(Button::South, Normal), Some(Command::Back));
+        assert_eq!(gamepad(Button::South, Flipped), Some(Command::Confirm));
+        assert_eq!(gamepad(Button::East, Flipped), Some(Command::Back));
+        assert_eq!(gamepad(Button::LeftStick, Default), Some(Command::Back));
         assert_eq!(keyboard(Key::Return, true), None);
         assert_eq!(keyboard(Key::Escape, true), None);
     }

@@ -46,6 +46,28 @@ To supply the game path directly, run the following from the extracted folder.
 
 The archives include a `recomplauncher.json` manifest. RecompLauncher can check your game during setup, manage its own data directory and edit the display and sound settings.
 
+## Optional mods
+
+Open **F6 / L3 → Mods → Install mod**. Choose one original archive at a time. Resume to save your choices, then restart Masakado. Use the same menu to switch back to English, turn off HD textures or restore the default buttons. Each profile keeps its own selection.
+
+| Archive | What changes |
+| --- | --- |
+| `undub.7z` | Japanese voices and the movies supplied by the patch. Text stays in English. Files absent from the patch use the original game data. |
+| `smt_iv_hd_12.zip` | Higher-resolution artwork in the game and the single-screen interface. The pack does not remaster video. |
+| `playstation_buttons_normal_d3260.zip` | PlayStation icons with Circle to confirm and Cross to go back. |
+| `playstation_buttons_flipped_aff36.zip` | PlayStation icons with Cross to confirm and Circle to go back. |
+
+The two button packs can both be installed. Choose one at a time, with or without HD textures. Its icons take priority. Custom bindings remain in effect. Masakado checks the contents of these four archive versions before installation. Keep the original archives intact. No mod files are included.
+
+To install from a terminal, close the game first. The last installed button pack becomes active.
+
+```sh
+./masakado --install-mod undub.7z --install-mod smt_iv_hd_12.zip
+./masakado --install-mod playstation_buttons_normal_d3260.zip
+```
+
+Use `--data DIR` to target a specific profile. For one launch, combine `--game FILE` with `--voice en|ja`, `--hd` or `--no-hd`, and `--buttons default|normal|flipped`. Automated replays and console runs require explicit mod flags. Voice timing can change the outcome of a recorded input sequence.
+
 ## Controls
 
 | Action | Steam Deck | Keyboard |

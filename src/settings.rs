@@ -25,6 +25,7 @@ pub enum Window {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
+    pub mods: crate::mods::Selection,
     pub bindings: crate::desktop::bindings::Bindings,
     pub window: Window,
     pub resolution: u32,
@@ -36,6 +37,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            mods: Default::default(),
             bindings: Default::default(),
             window: Window::Launcher,
             resolution: 2,
@@ -93,6 +95,11 @@ impl Settings {
             }
         }
         p.interpolation = flag("interpolation").unwrap_or(true);
+        p.mods.japanese = d.get("voice").and_then(|v| v.as_str()) == Some("ja");
+        p.mods.hd = flag("hd_textures").unwrap_or(false);
+        if let Some(v) = d.get("buttons").and_then(|v| v.as_str()) {
+            p.mods.buttons = crate::mods::Buttons::parse(v).unwrap_or_default();
+        }
         p.mute = flag("mute").unwrap_or(false);
         if let Some(n) = d.get("volume").and_then(|v| v.as_integer()) {
             p.volume = n.clamp(0, 100) as u8;
@@ -106,6 +113,15 @@ impl Settings {
         }
         let mut d = document(data)?;
         self.bindings.write(&old.bindings, &mut d)?;
+        if old.mods.japanese != self.mods.japanese {
+            d["voice"] = value(if self.mods.japanese { "ja" } else { "en" });
+        }
+        if old.mods.hd != self.mods.hd {
+            d["hd_textures"] = value(self.mods.hd);
+        }
+        if old.mods.buttons != self.mods.buttons {
+            d["buttons"] = value(self.mods.buttons.name());
+        }
         if old.window != self.window {
             d["fullscreen"] = value(self.window == Window::Fullscreen);
             d["follow_launcher"] = value(self.window == Window::Launcher);
@@ -165,9 +181,15 @@ pub enum Row {
     Mute,
     Controls,
     Backups,
+    Mods,
+    Return,
+    Voice,
+    Textures,
+    Buttons,
+    Install,
     Quit,
 }
-pub const ROWS: [Row; 10] = [
+pub const ROWS: [Row; 11] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
@@ -177,9 +199,21 @@ pub const ROWS: [Row; 10] = [
     Row::Mute,
     Row::Controls,
     Row::Backups,
+    Row::Mods,
     Row::Quit,
 ];
+const MOD_ROWS: [Row; 5] = [
+    Row::Return,
+    Row::Voice,
+    Row::Textures,
+    Row::Buttons,
+    Row::Install,
+];
 pub struct Menu {
+    pub mods_page: bool,
+    pub installing: bool,
+    pub notice: Option<&'static str>,
+    pub installed: [bool; 4],
     pub backups: Option<crate::saves::browser::Browser>,
     pub prefs: Settings,
     pub editor: Option<crate::desktop::bindings::Editor>,
@@ -206,9 +240,30 @@ pub enum Exit {
     Quit,
 }
 impl Menu {
+    pub fn rows(&self) -> &'static [Row] {
+        if self.mods_page {
+            &MOD_ROWS
+        } else {
+            &ROWS
+        }
+    }
+    fn close_mods(&mut self) {
+        self.mods_page = false;
+        self.index = ROWS.iter().position(|v| *v == Row::Mods).unwrap();
+        self.notice = None;
+    }
+    pub fn scan_mods(&mut self, data: &Path) {
+        use crate::mods::Addon::*;
+        self.installed = [Japanese, Hd, Normal, Flipped].map(|m| m.installed(data));
+    }
+
     pub fn new(prefs: Settings, interpolation_available: bool) -> Self {
         Self {
             prefs,
+            mods_page: false,
+            installing: false,
+            notice: None,
+            installed: [false; 4],
             backups: None,
             editor: None,
             index: 0,
@@ -246,17 +301,23 @@ impl Menu {
             return Some(Exit::Resume);
         }
         self.error = false;
+        self.notice = None;
+        let rows = self.rows();
         let delta = match command {
+            Back if self.mods_page => {
+                self.close_mods();
+                return None;
+            }
             Back => return Some(Exit::Resume),
             Next => {
-                self.index = (self.index + 1) % ROWS.len();
+                self.index = (self.index + 1) % rows.len();
                 return None;
             }
             Previous => {
-                self.index = (self.index + ROWS.len() - 1) % ROWS.len();
+                self.index = (self.index + rows.len() - 1) % rows.len();
                 return None;
             }
-            Click(i, delta) if i < ROWS.len() => {
+            Click(i, delta) if i < rows.len() => {
                 self.index = i;
                 delta
             }
@@ -266,7 +327,37 @@ impl Menu {
         };
         let p = &mut self.prefs;
         let accept = matches!(command, Confirm | Click(..));
-        match ROWS[self.index] {
+        match rows[self.index] {
+            Row::Mods if accept => {
+                self.mods_page = true;
+                self.index = 0;
+            }
+            Row::Return if accept => self.close_mods(),
+            Row::Install if accept => self.installing = true,
+            Row::Voice if self.installed[0] || p.mods.japanese => {
+                p.mods.japanese = !p.mods.japanese
+            }
+            Row::Textures if self.installed[1] || p.mods.hd => p.mods.hd = !p.mods.hd,
+            Row::Buttons
+                if self.installed[2]
+                    || self.installed[3]
+                    || p.mods.buttons != crate::mods::Buttons::Default =>
+            {
+                use crate::mods::Buttons::*;
+                let choices = [Default, Normal, Flipped];
+                let mut pos = choices.iter().position(|v| *v == p.mods.buttons).unwrap() as i32;
+                loop {
+                    pos = (pos + if delta < 0 { -1 } else { 1 }).rem_euclid(3);
+                    if pos == 0 || self.installed[pos as usize + 1] {
+                        p.mods.buttons = choices[pos as usize];
+                        break;
+                    }
+                }
+            }
+            Row::Voice | Row::Textures | Row::Buttons => {
+                self.notice =
+                    Some("Use Install mod to select the original .7z or .zip archive first.")
+            }
             Row::Resume if accept => return Some(Exit::Resume),
             Row::Controls if accept => self.editor = Some(Default::default()),
             Row::Backups if accept => self.backups = Some(Default::default()),
@@ -297,7 +388,7 @@ impl Menu {
 }
 
 pub const TOP: i32 = 117;
-pub const STEP: i32 = 47;
+pub const STEP: i32 = 43;
 pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {
     if modal {
         return match (x, y) {
@@ -399,7 +490,8 @@ mod tests {
         assert_eq!(ROWS[menu.index], Row::Quit);
         assert!(menu.apply(Confirm).is_none());
         assert!(menu.confirm);
-        assert!(click(442, TOP + STEP * 7, true).is_none());
+        // Pick the underlying row outside the modal button bounds.
+        assert!(click(442, TOP + STEP * 8, true).is_none());
         assert!(menu.apply(Confirm).is_none());
         assert!(!menu.confirm);
         menu.apply(Confirm);

@@ -51,6 +51,7 @@ pub fn boot(
         &o.game,
         Config {
             data_dir: Some(o.data.clone()),
+            mod_data_dir: o.prefs.mods.voice_root(&o.data),
             clock,
             resolution: o.resolution,
             device,
@@ -68,7 +69,8 @@ pub fn boot(
         s.gpu.enable_anisotropy();
     }
     let t = s.title.as_ref().ok_or("Missing cartridge")?;
-    if zakuro_core::mods::code(t, Some(&o.data))?.1 {
+    let root = o.prefs.mods.voice_root(&o.data);
+    if zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?.1 {
         return Err("Code patches are unsupported for this revision".into());
     }
     let hooks = if o.aspect == projection::BASE {

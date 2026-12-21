@@ -1,7 +1,7 @@
 //! A full-screen host page with the game's own paper, masks and glyphs.
 //! Render to an isolated texture; guest overlays and hit regions stay cached.
 use super::*;
-use crate::settings::{Menu, Row, Window, ASPECTS, ROWS, STEP, TOP};
+use crate::settings::{Menu, Row, Window, ASPECTS, STEP, TOP};
 
 impl Ui {
     pub fn pause_page(
@@ -28,7 +28,16 @@ impl Ui {
         self.rect([0, 0, 1280, 720], 0, 118);
         self.rect([0, 17, 1280, 60], 0, 247);
         self.rect([0, 77, 1280, 3], 0xffa300, 255);
-        self.iv_text([48, 27, 690, 40], 0xffae00, "System Settings", 0.);
+        self.iv_text(
+            [48, 27, 690, 40],
+            0xffae00,
+            if menu.mods_page {
+                "Mods"
+            } else {
+                "System Settings"
+            },
+            0.,
+        );
         self.iv_text([850, 32, 375, 30], 0xffffff, "Game paused", 1.);
         if let Some(b) = &menu.backups {
             self.backup_page(b);
@@ -38,11 +47,34 @@ impl Ui {
             self.bind_page(editor, &menu.prefs.bindings, pad);
             return;
         }
-        self.silver_paper([47, TOP - 7, 706, STEP * ROWS.len() as i32 + 14]);
+        let rows = menu.rows();
+        self.silver_paper([47, TOP - 7, 706, STEP * rows.len() as i32 + 14]);
         let p = menu.prefs;
         let toggle = |on| if on { "On" } else { "Off" }.to_owned();
-        for (i, row) in ROWS.iter().enumerate() {
+        for (i, row) in rows.iter().enumerate() {
             let (title, value) = match row {
+                Row::Mods => ("Mods", String::new()),
+                Row::Return => ("Back to settings", String::new()),
+                Row::Voice => (
+                    "Voice language",
+                    if p.mods.japanese {
+                        "Japanese"
+                    } else {
+                        "English"
+                    }
+                    .to_owned(),
+                ),
+                Row::Textures => ("HD textures", toggle(p.mods.hd)),
+                Row::Buttons => (
+                    "Button icons",
+                    match p.mods.buttons {
+                        crate::mods::Buttons::Default => "Default",
+                        crate::mods::Buttons::Normal => "PS normal",
+                        crate::mods::Buttons::Flipped => "PS flipped",
+                    }
+                    .to_owned(),
+                ),
+                Row::Install => ("Install mod", String::new()),
                 Row::Resume => ("Resume", String::new()),
                 Row::Window => (
                     "Display",
@@ -78,10 +110,10 @@ impl Ui {
             } else {
                 self.rect([55, y + STEP - 1, 690, 1], 0x444444, 213);
             }
-            self.iv_text([83, y + 9, 343, 32], text, title, 0.);
+            self.iv_text([83, y + 6, 343, 32], text, title, 0.);
             if !value.is_empty() {
                 let fg = if selected { 0xadff3b } else { 0x131313 };
-                self.iv_text([450, y + 10, 253, 30], fg, &value, 0.5);
+                self.iv_text([450, y + 7, 253, 30], fg, &value, 0.5);
                 if *row != Row::Interpolation || menu.interpolation_available {
                     for (x, arrow) in [(423, 279), (716, 278)] {
                         self.art.sprite(
@@ -89,11 +121,33 @@ impl Ui {
                             "levelupresult",
                             0,
                             if selected { arrow } else { arrow | 0x8000 },
-                            [x, y + 13, 12, 24],
+                            [x, y + 10, 12, 24],
                             1.,
                         );
                     }
                 }
+            }
+        }
+        if menu.mods_page {
+            self.rect([47, 363, 706, 225], 0, 210);
+            self.iv_text([70, 376, 645, 32], 0xffae00, "Installed mods", 0.);
+            for (i, name) in [
+                "Undub",
+                "SMT IV HD",
+                "PlayStation normal",
+                "PlayStation flipped",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 421 + 39 * i as i32;
+                self.iv_text([70, y, 405, 28], 0xffffff, name, 0.);
+                let (status, color) = if menu.installed[i] {
+                    ("Installed", 0xadff3b)
+                } else {
+                    ("Not installed", 0xc4c4c4)
+                };
+                self.iv_text([495, y, 228, 28], color, status, 1.);
             }
         }
         let ratio = ASPECTS.iter().find(|v| v.1 == o.aspect).map_or("", |a| a.0);
@@ -113,8 +167,26 @@ impl Ui {
         let actions = [
             ("Confirm", key(Pad::A)),
             ("Back", key(Pad::B)),
-            ("Show controls", if pad.is_some() { "RT" } else { "F1" }),
-            ("Touch screen", if pad.is_some() { "LT" } else { "Tab" }),
+            (
+                "Show controls",
+                if pad.is_none() {
+                    "F1"
+                } else if p_bindings.playstation() {
+                    "R2"
+                } else {
+                    "RT"
+                },
+            ),
+            (
+                "Touch screen",
+                if pad.is_none() {
+                    "Tab"
+                } else if p_bindings.playstation() {
+                    "L2"
+                } else {
+                    "LT"
+                },
+            ),
             ("Mapper", key(Pad::ZL)),
             ("Settings", if pad.is_some() { "L3" } else { "F6" }),
         ];
@@ -123,12 +195,24 @@ impl Ui {
             self.iv_text([804, y + 6, 262, 30], 0xffffff, name, 0.);
             self.art
                 .sprite(&mut self.canvas, "buttonhelp", 0, 2, [1094, y, 112, 41], 1.);
-            self.iv_text([1099, y + 6, 102, 29], 0, button, 0.5);
+            if !self.button_glyph(button, [1099, y + 2, 102, 37], 0, false) {
+                self.iv_text([1099, y + 6, 102, 29], 0, button, 0.5);
+            }
         }
-        let help = if menu.error {
+        let help = if let Some(message) = menu.notice {
+            message
+        } else if menu.error {
             "Settings could not be saved. Go back to resume without saving."
         } else {
-            match ROWS[menu.index] {
+            match rows[menu.index] {
+                Row::Mods => "Install mods or choose voices, textures and button icons.",
+                Row::Return => "Changes take effect on the next launch.",
+                Row::Voice => "Japanese voices and movies require Undub. Text stays in English.",
+                Row::Textures => "Use the SMT IV HD pack. Restart to apply changes.",
+                Row::Buttons => {
+                    "Normal confirms with Circle, flipped with Cross. Restart to apply."
+                }
+                Row::Install => "Choose an Undub, HD or PlayStation button archive.",
                 Row::Resume => "Save settings and return to the game.",
                 Row::Window => "Follow launcher opens fullscreen in Big Picture mode.",
                 Row::Resolution => {
@@ -228,12 +312,11 @@ impl Ui {
                     self.rect([x, y + HEIGHT - 2, 335, 2], 0xcb0a02, 255);
                     self.iv_name([x + 4, y + 2, 14, 22], 0xb6ff40, ">", 0.);
                 }
-                self.iv_name(
-                    [x + 20, y + 2, 310, 22],
-                    if focus { 0xb6ff40 } else { ink },
-                    caption,
-                    0.,
-                );
+                let color = if focus { 0xb6ff40 } else { ink };
+                let rect = [x + 20, y + 2, 310, 22];
+                if !dev || !self.button_glyph(caption, rect, color, true) {
+                    self.iv_name(rect, color, caption, 0.);
+                }
             }
         }
         for (i, bounds) in FOOTER.into_iter().enumerate() {
@@ -261,7 +344,7 @@ impl Ui {
         } else if editor.row == KEYS {
             if editor.pad {
                 "Return to settings. Resume saves your changes."
-            } else if bindings == &Default::default() {
+            } else if bindings.is_default() {
                 "Keyboard and controller bindings are at their defaults."
             } else {
                 "Reset all keyboard and controller bindings."

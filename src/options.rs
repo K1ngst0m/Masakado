@@ -5,8 +5,10 @@ use crate::{
 };
 use std::{collections::BTreeSet, env, path::PathBuf};
 pub const HELP: &str = "masakado    Select or reopen a verified USA .3ds or .cci file
+masakado --install-mod ARCHIVE [--install-mod ARCHIVE ...] [--data DIR]
 masakado --prepare --game FILE [--data DIR]
 masakado --game FILE [--verify] [--data DIR] [--console]
+    [--voice en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
@@ -32,6 +34,8 @@ impl Options {
     pub fn parse(mut game: Option<PathBuf>) -> Result<Option<Self>> {
         use crate::saves::Operation;
         let mut args = env::args_os().skip(1);
+        let mut install = Vec::new();
+        let (mut japanese, mut hd, mut buttons) = (None, None, None);
         let mut manage = None;
         let mut launch = false;
         let mut data = None;
@@ -55,7 +59,7 @@ impl Options {
             };
             if !matches!(
                 key.to_str(),
-                Some("--backup" | "--list-backups" | "--restore" | "--data")
+                Some("--backup" | "--list-backups" | "--restore" | "--data" | "--install-mod")
             ) {
                 launch = true;
             }
@@ -71,6 +75,19 @@ impl Options {
                     } else {
                         Operation::Restore(value()?.to_string_lossy().into_owned())
                     });
+                }
+                Some("--install-mod") => install.push(PathBuf::from(value()?)),
+                Some("--voice") => {
+                    japanese = Some(match value()?.to_str() {
+                        Some("en") => false,
+                        Some("ja") => true,
+                        _ => return Err("Expected en or ja".into()),
+                    })
+                }
+                Some("--hd") => hd = Some(true),
+                Some("--no-hd") => hd = Some(false),
+                Some("--buttons") => {
+                    buttons = Some(crate::mods::Buttons::parse(&value()?.to_string_lossy())?)
                 }
                 Some("--game") => game = Some(PathBuf::from(value()?)),
                 Some("--data") => data = Some(PathBuf::from(value()?)),
@@ -112,6 +129,13 @@ impl Options {
                 _ => return Err(format!("Unexpected argument {key:?}\n{HELP}").into()),
             }
         }
+        if !install.is_empty() {
+            if launch || manage.is_some() {
+                return Err("Install mods separately from launching or managing saves".into());
+            }
+            crate::mods::import(&data.map_or_else(crate::setup::default_data, Ok)?, &install)?;
+            return Ok(None);
+        }
         if let Some(operation) = manage {
             if launch {
                 return Err("Use save operations separately from game options".into());
@@ -135,7 +159,7 @@ impl Options {
         }
         let data = data.map_or_else(crate::setup::default_data, Ok)?;
         let interactive = !headless && !console && replay.is_none();
-        let prefs = if interactive {
+        let mut prefs = if interactive {
             Settings::load(&data).unwrap_or_else(|e| {
                 log::warn!("Cannot load settings: {e}");
                 Settings::default()
@@ -143,6 +167,22 @@ impl Options {
         } else {
             Settings::default()
         };
+        let available = prefs.mods.available(&data);
+        if available != prefs.mods {
+            log::warn!("Some selected mods are missing. Only installed mods will be loaded.");
+            prefs.mods = available;
+        }
+        if let Some(v) = japanese {
+            prefs.mods.japanese = v
+        }
+        if let Some(v) = hd {
+            prefs.mods.hd = v
+        }
+        if let Some(v) = buttons {
+            prefs.mods.buttons = v
+        }
+        prefs.mods.check(&data)?;
+        prefs.bindings = prefs.bindings.with_buttons(prefs.mods.buttons.name());
         let mut aspect = aspect.unwrap_or(ASPECTS[prefs.aspect].1);
         fullscreen |= interactive && prefs.fullscreen();
         interpolate &= prefs.interpolation;

@@ -48,7 +48,6 @@ pub struct Ui {
     previews: std::collections::HashMap<u16, Option<Pixmap>>,
     font: FontArc,
     art: crate::iv_art::Atlas,
-    pending_pack: Option<std::sync::Arc<zakuro_gpu::pack::Pack>>,
     iv_font: ink::Fonts,
     motion: crate::motion::Motion,
     actor_motion: crate::motion::Motion,
@@ -89,9 +88,17 @@ pub struct Ui {
     gamepad: Option<crate::desktop::Legends>,
 }
 impl Ui {
+    #[cfg(test)]
     pub fn new(title: Option<&zakuro_fs::Title>, aspect: f32) -> Result<Self> {
+        Self::with_pack(title, aspect, None)
+    }
+    pub fn with_pack(
+        title: Option<&zakuro_fs::Title>,
+        aspect: f32,
+        pack: Option<std::sync::Arc<zakuro_gpu::pack::Pack>>,
+    ) -> Result<Self> {
         let art = title
-            .map(|t| crate::iv_art::Atlas::load(t, None))
+            .map(|t| crate::iv_art::Atlas::load(t, pack))
             .unwrap_or_default();
         Ok(Self {
             viewport: [extent(aspect).0 as i32, extent(aspect).1 as i32],
@@ -114,17 +121,26 @@ impl Ui {
             reserve: Default::default(),
             allot_age: 0,
             smirk: crate::smirk::Art::load(&art),
-            card_pixels: Pixmap::new(77, 128).unwrap(),
+            card_pixels: if art.hd_cards() {
+                Pixmap::new(154, 256)
+            } else {
+                Pixmap::new(77, 128)
+            }
+            .unwrap(),
             number: Pixmap::new(96, 44).unwrap(),
             animation: [false; 2],
-            eye: Pixmap::new(32, 16).unwrap(),
+            eye: if art.hd_eyes() {
+                Pixmap::new(128, 64)
+            } else {
+                Pixmap::new(32, 16)
+            }
+            .unwrap(),
             terrain: Default::default(),
             speakers: Default::default(),
             sign: Default::default(),
             map_panel: None,
             panel: camp::Panel::new(&art, aspect),
             art,
-            pending_pack: None,
             iv_font: ink::Fonts::default(),
             canvas: Pixmap::new(1280, 720).unwrap(),
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
@@ -215,17 +231,6 @@ impl Ui {
             }
         }
     }
-    // The launch profile is fixed for this run. The mounted title is
-    // available during prepare, before the first overlay is rendered.
-    pub fn set_mods(
-        &mut self,
-        pack: Option<std::sync::Arc<zakuro_gpu::pack::Pack>>,
-        buttons: &str,
-    ) {
-        self.pending_pack = pack;
-        self.bindings = self.bindings.with_buttons(buttons);
-    }
-
     fn key(&self, p: Pad) -> &'static str {
         self.bindings.legend(p, self.gamepad)
     }
@@ -242,18 +247,6 @@ impl Ui {
         m: &zakuro_core::memory::Memory,
         frame: u64,
     ) {
-        if let Some(pack) = self.pending_pack.take() {
-            self.art = crate::iv_art::Atlas::load(title, Some(pack));
-            self.panel =
-                camp::Panel::new(&self.art, self.viewport[0] as f32 / self.viewport[1] as f32);
-            self.smirk = crate::smirk::Art::load(&self.art);
-            if self.art.hd_cards() {
-                self.card_pixels = Pixmap::new(154, 256).unwrap();
-            }
-            if self.art.hd_eyes() {
-                self.eye = Pixmap::new(128, 64).unwrap();
-            }
-        }
         self.iv_font.prepare(title, self.art.pack.as_deref());
         let purchase = if matches!(view, View::Apps(v) if v.mode == 5) {
             crate::game::ptr(m, 0x43dc88)

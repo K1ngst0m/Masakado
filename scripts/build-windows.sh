@@ -32,9 +32,10 @@ icon="$out/masakado-icon.o"
 "$host-windres" -I "$PWD/scripts" "$PWD/scripts/masakado.rc" -O coff -o "$icon"
 export CMAKE="$PWD/engine/scripts/cmake-sdl"
 # Keep local source and registry paths out of diagnostics in the distributed executable.
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
+# sevenz-rust also links a cdylib. Its link needs winpthreads before the final executable.
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS:-} -Lnative=$(dirname "$archive") --remap-path-prefix=$HOME=/build"
 export CFLAGS_x86_64_pc_windows_gnu="${CFLAGS_x86_64_pc_windows_gnu:-} -ffile-prefix-map=$HOME=/build"
-cargo +stable rustc --locked --release --features bundled-sdl --target "$target" --bin masakado "$@" -- -L "native=$(dirname "$archive")" -C "link-arg=$icon"
+cargo +stable rustc --locked --release --features bundled-sdl --target "$target" --bin masakado "$@" -- -C "link-arg=$icon"
 exe="$out/$target/release/masakado.exe"
 imports=$("$host-objdump" -p "$exe" | awk '/DLL Name:/ {print $3}')
 if grep -Eiq '^(libwinpthread|libgcc|libstdc[+][+]|SDL3).*\.dll$' <<<"$imports"; then

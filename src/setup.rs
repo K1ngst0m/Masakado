@@ -46,18 +46,25 @@ fn recalled(data: &Path) -> Option<PathBuf> {
 }
 
 fn pick() -> Result<Option<PathBuf>> {
-    use sdl3::dialog::{show_open_file_dialog, DialogError, DialogFileFilter};
-    use std::sync::mpsc::{channel, RecvTimeoutError};
     let sdl = sdl3::init()?;
     let _video = sdl.video()?;
-    let mut events = sdl.event_pump()?;
+    pick_file(
+        &mut sdl.event_pump()?,
+        "Shin Megami Tensei IV (USA)",
+        "3ds;cci",
+    )
+}
+pub(crate) fn pick_file(
+    events: &mut sdl3::EventPump,
+    name: &str,
+    pattern: &str,
+) -> Result<Option<PathBuf>> {
+    use sdl3::dialog::{show_open_file_dialog, DialogError, DialogFileFilter};
+    use std::sync::mpsc::{channel, RecvTimeoutError};
     let (tx, rx) = channel();
     show_open_file_dialog(
         &[
-            DialogFileFilter {
-                name: "Shin Megami Tensei IV (USA)",
-                pattern: "3ds;cci",
-            },
+            DialogFileFilter { name, pattern },
             DialogFileFilter {
                 name: "All files",
                 pattern: "*",
