@@ -6,7 +6,7 @@ Native PC port of *Shin Megami Tensei IV* (真・女神転生IV) for Linux, Stea
 
 https://github.com/user-attachments/assets/20f82ba8-b629-4dd1-b60a-d34fb0ec13e3
 
-*The teaser uses HD 3.1 textures from a development build. This preview supports [HD 1.2 and three other optional mods](#optional-mods).*
+*The teaser uses the optional SMTIV HD 3.1 pack. [HD textures](#optional-mods) are off by default.*
 
 [Download the preview](https://github.com/K1ngst0m/Masakado/releases) · [Controls and save backups](docs/controls.md) · [Report a problem](https://github.com/K1ngst0m/Masakado/issues)
 
@@ -20,7 +20,7 @@ Masakado brings exploration, battles, negotiation and demon fusion onto one wide
 - **Exploration.** Open Mapper from the minimap, pan across discovered paths, change floors and return to your position.
 - **Display.** Choose 1× through 4× internal resolution and 5:3, 16:10, 16:9 or 21:9 framing. Optional interpolation smooths motion while preserving game speed.
 - **Controls.** Use a controller, keyboard or mouse. Remap actions in the pause menu and hold the right trigger for button hints.
-- **Optional mods.** Switch to Japanese voices, install HD textures or choose PlayStation button prompts from the pause menu.
+- **Languages and mods.** Choose English, Japanese or Simplified Chinese menus. Manage translation packs, scripts, button prompts and HD artwork from the pause menu.
 - **Saves.** Back up the entire profile’s game saves, browse both slot previews and restore from the pause menu.
 
 ## Showcase
@@ -53,25 +53,14 @@ The archives include a `recomplauncher.json` manifest. RecompLauncher can check 
 
 ## Optional mods
 
-Open **F6 / L3 → Mods → Install mod**. Choose one original archive at a time. Resume to save your choices, then restart Masakado. Use the same menu to switch back to English, turn off HD textures or restore the default buttons. Each profile keeps its own selection.
+Open **F6 / L3 → Mods**. Save your game before applying changes that restart it.
 
-| Archive | What changes |
-| --- | --- |
-| `undub.7z` | Japanese voices and the movies supplied by the patch. Text stays in English. Files absent from the patch use the original game data. |
-| `smt_iv_hd_12.zip` | Higher-resolution artwork in the game and the single-screen interface. The pack does not remaster video. |
-| `playstation_buttons_normal_d3260.zip` | PlayStation icons with Circle to confirm and Cross to go back. |
-| `playstation_buttons_flipped_aff36.zip` | PlayStation icons with Cross to confirm and Circle to go back. |
+- **Languages** — Choose the PC interface and game text separately. The USA game includes English text. Other game text requires a community translation. Install the original `undub.7z` for Japanese voices and cutscenes. Movies can follow voices or use their own language.
+- **HD textures** — Drop a Citra or Azahar ZIP or folder onto the window, or open **Texture Packs**. Pick the artwork categories you want and turn on **HD textures** separately. The importer supports SMT IV HD 1.2 and 3.1.
+- **Button prompts** — Install `playstation_buttons_normal_d3260.zip` for Circle to confirm or `playstation_buttons_flipped_aff36.zip` for Cross. Both work without HD textures. Your custom bindings take priority.
+- **Mod packages** — Use **Install mod** for an API 1 ZIP. Toggle individual packages under **Mod packages**, then choose **Apply and restart**. RecompLauncher also offers these inputs during Easy Setup.
 
-The two button packs can both be installed. Choose one at a time, with or without HD textures. Its icons take priority. Custom bindings remain in effect. Masakado checks the contents of these four archive versions before installation. Keep the original archives intact. No mod files are included.
-
-To install from a terminal, close the game first. The last installed button pack becomes active.
-
-```sh
-./masakado --install-mod undub.7z --install-mod smt_iv_hd_12.zip
-./masakado --install-mod playstation_buttons_normal_d3260.zip
-```
-
-Use `--data DIR` to target a specific profile. For one launch, combine `--game FILE` with `--voice en|ja`, `--hd` or `--no-hd`, and `--buttons default|normal|flipped`. Automated replays and console runs require explicit mod flags. Voice timing can change the outcome of a recorded input sequence.
+See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files, command-line options and safe mode. Third-party packs are separate downloads.
 
 ## Controls
 
