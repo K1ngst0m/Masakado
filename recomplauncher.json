@@ -22,6 +22,69 @@
           "00040000000E5C00"
         ]
       }
+    },
+    {
+      "id": "undub",
+      "role": "other",
+      "optional": true,
+      "label": "Japanese voices and movies (optional)",
+      "help": "Choose the original IV Undub archive. Text is independent.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "7z"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "buttons",
+      "role": "other",
+      "optional": true,
+      "label": "PlayStation prompts (optional)",
+      "help": "Choose the normal or flipped IV button ZIP.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "zip"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mod",
+      "role": "other",
+      "optional": true,
+      "label": "Mod package (optional)",
+      "help": "Choose one Masakado API 1 ZIP with mod.toml. Only use packages you trust.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "zip"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "textures",
+      "role": "other",
+      "optional": true,
+      "label": "HD Texture Pack (optional)",
+      "help": "Choose a Citra or Azahar ZIP or folder, including SMTIV HD 3.1. Turn on HD textures separately.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "zip"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ]
     }
   ],
   "start": {
@@ -53,6 +116,16 @@
       {
         "path": "{data}"
       }
+    ],
+    "mods": [
+      {
+        "path": "{data}/mods"
+      }
+    ],
+    "textures": [
+      {
+        "path": "{data}/mods/00040000000E5C00/textures"
+      }
     ]
   },
   "config": [
@@ -71,11 +144,244 @@
         "aspect": "\"16:10\"",
         "interpolation": "true",
         "volume": "100",
-        "mute": "false"
+        "mute": "false",
+        "ui_locale": "\"en\"",
+        "text_locale": "\"en\"",
+        "voice_locale": "\"en\"",
+        "hd_textures": "false",
+        "buttons": "\"default\"",
+        "movie_policy": "\"auto\""
       }
     }
   ],
   "settings": [
+    {
+      "id": "startup",
+      "label": "Startup",
+      "help": "Applies on each Play. Safe mode keeps your saves, ignores settings and mods, and leaves your choices unchanged.",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Play",
+          "args": []
+        },
+        {
+          "label": "Manage mods",
+          "args": [
+            "--manage-mods"
+          ]
+        },
+        {
+          "label": "Safe mode",
+          "args": [
+            "--safe-mode"
+          ]
+        }
+      ],
+      "group": "Launch"
+    },
+    {
+      "id": "ui_locale",
+      "label": "PC interface",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "ui_locale": "\"en\""
+          }
+        },
+        {
+          "label": "日本語",
+          "set": {
+            "ui_locale": "\"ja\""
+          }
+        },
+        {
+          "label": "简体中文",
+          "set": {
+            "ui_locale": "\"zh-Hans\""
+          }
+        }
+      ],
+      "defaults": {
+        "ui_locale": "\"en\""
+      },
+      "help": "Masakado interface and prompts.",
+      "group": "Languages"
+    },
+    {
+      "id": "text_locale",
+      "label": "Game text",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "text_locale": "\"en\""
+          }
+        },
+        {
+          "label": "日本語 (mod)",
+          "set": {
+            "text_locale": "\"ja\""
+          }
+        },
+        {
+          "label": "简体中文 (mod)",
+          "set": {
+            "text_locale": "\"zh-Hans\""
+          }
+        },
+        {
+          "label": "한국어 (mod)",
+          "set": {
+            "text_locale": "\"ko\""
+          }
+        },
+        {
+          "label": "Français (mod)",
+          "set": {
+            "text_locale": "\"fr\""
+          }
+        },
+        {
+          "label": "Deutsch (mod)",
+          "set": {
+            "text_locale": "\"de\""
+          }
+        },
+        {
+          "label": "Español (mod)",
+          "set": {
+            "text_locale": "\"es\""
+          }
+        },
+        {
+          "label": "Italiano (mod)",
+          "set": {
+            "text_locale": "\"it\""
+          }
+        },
+        {
+          "label": "Português (Brasil) (mod)",
+          "set": {
+            "text_locale": "\"pt-BR\""
+          }
+        },
+        {
+          "label": "Русский (mod)",
+          "set": {
+            "text_locale": "\"ru\""
+          }
+        }
+      ],
+      "defaults": {
+        "text_locale": "\"en\""
+      },
+      "help": "Game translations require a matching IV package. Undub only changes audio and cutscenes.",
+      "group": "Languages"
+    },
+    {
+      "id": "voice_locale",
+      "label": "Voice and movies",
+      "group": "Languages",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "voice_locale": "\"en\""
+          }
+        },
+        {
+          "label": "Japanese (Undub)",
+          "set": {
+            "voice_locale": "\"ja\""
+          }
+        }
+      ],
+      "defaults": {
+        "voice_locale": "\"en\""
+      },
+      "help": "Japanese voices require Undub."
+    },
+    {
+      "id": "movie_policy",
+      "label": "Cutscenes",
+      "choices": [
+        {
+          "label": "Follow voices",
+          "set": {
+            "movie_policy": "\"auto\""
+          }
+        },
+        {
+          "label": "English",
+          "set": {
+            "movie_policy": "\"en\""
+          }
+        },
+        {
+          "label": "日本語",
+          "set": {
+            "movie_policy": "\"ja\""
+          }
+        }
+      ],
+      "defaults": {
+        "movie_policy": "\"auto\""
+      },
+      "help": "Japanese cutscenes require Undub. This setting can override the voice selection.",
+      "group": "Languages"
+    },
+    {
+      "id": "hd_textures",
+      "label": "HD textures",
+      "group": "Mods",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "hd_textures": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hd_textures": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "hd_textures": "false"
+      }
+    },
+    {
+      "id": "buttons",
+      "label": "Button icons",
+      "group": "Mods",
+      "choices": [
+        {
+          "label": "Default",
+          "set": {
+            "buttons": "\"default\""
+          }
+        },
+        {
+          "label": "PlayStation normal",
+          "set": {
+            "buttons": "\"normal\""
+          }
+        },
+        {
+          "label": "PlayStation flipped",
+          "set": {
+            "buttons": "\"flipped\""
+          }
+        }
+      ],
+      "defaults": {
+        "buttons": "\"default\""
+      }
+    },
     {
       "id": "screen",
       "label": "Window mode",
@@ -246,11 +552,35 @@
     "args": [
       "--prepare",
       "--game",
-      "{input:game}"
+      "{input:game}",
+      "--undub={input:undub}",
+      "--buttons={input:buttons}",
+      "--mod={input:mod}",
+      "--textures={input:textures}"
     ],
     "label": "Checking your copy of Shin Megami Tensei IV",
     "done": [
       "{data}/setup.json"
+    ],
+    "options": [
+      {
+        "id": "payout",
+        "label": "Install Payout",
+        "note": "Adds 100 Macca to the battle reward. Manage in F6 or L3 after installation.",
+        "default": false,
+        "args": [
+          "--add-example=payout"
+        ]
+      },
+      {
+        "id": "training",
+        "label": "Install Training",
+        "note": "Adds 250 battle XP and reduces skill costs by 2. Manage in F6 or L3 after installation.",
+        "default": false,
+        "args": [
+          "--add-example=training"
+        ]
+      }
     ]
   },
   "actions": [
@@ -268,6 +598,16 @@
       "id": "backups",
       "label": "Open Backups Folder",
       "open": "backups"
+    },
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "open": "mods"
+    },
+    {
+      "id": "textures",
+      "label": "Open Textures Folder",
+      "open": "textures"
     }
   ]
 }

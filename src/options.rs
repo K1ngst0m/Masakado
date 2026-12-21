@@ -5,15 +5,22 @@ use crate::{
 };
 use std::{collections::BTreeSet, env, path::PathBuf};
 pub const HELP: &str = "masakado    Select or reopen a verified USA .3ds or .cci file
-masakado --install-mod ARCHIVE [--install-mod ARCHIVE ...] [--data DIR]
-masakado --prepare --game FILE [--data DIR]
+masakado --install-mod FILE_OR_FOLDER [--install-mod FILE_OR_FOLDER ...] [--data DIR]
+masakado --prepare --game FILE [--data DIR] [--mod ZIP] [--textures ZIP_OR_FOLDER]
+    [--undub FILE] [--buttons ZIP] [--add-example training|payout]
 masakado --game FILE [--verify] [--data DIR] [--console]
-    [--voice en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
+    [--safe-mode | --manage-mods] [--profile FILE]
+    [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
 masakado --data DIR [--backup | --list-backups | --restore ID]";
+#[derive(Clone)]
 pub struct Options {
+    pub profile: Option<PathBuf>,
+    pub verify: bool,
+    pub safe_mode: bool,
+    pub manage_mods: bool,
     pub prefs: Settings,
     pub game: PathBuf,
     pub data: PathBuf,
@@ -34,7 +41,10 @@ impl Options {
     pub fn parse(mut game: Option<PathBuf>) -> Result<Option<Self>> {
         use crate::saves::Operation;
         let mut args = env::args_os().skip(1);
+        let mut movies = None;
         let mut install = Vec::new();
+        let (mut profile, mut safe_mode, mut manage_mods) = (None, false, false);
+        let (mut ui, mut text) = (None, None);
         let (mut japanese, mut hd, mut buttons) = (None, None, None);
         let mut manage = None;
         let mut launch = false;
@@ -77,7 +87,28 @@ impl Options {
                     });
                 }
                 Some("--install-mod") => install.push(PathBuf::from(value()?)),
-                Some("--voice") => {
+                Some("--safe-mode") => safe_mode = true,
+                Some("--manage-mods") => manage_mods = true,
+                Some("--profile") => profile = Some(PathBuf::from(value()?)),
+                Some("--ui-locale" | "--ui") => {
+                    ui = Some(crate::settings::language(
+                        crate::settings::UI_LANGUAGES,
+                        &value()?.to_string_lossy(),
+                    )?)
+                }
+                Some("--text-locale" | "--text") => {
+                    text = Some(crate::settings::language(
+                        crate::settings::TEXT_LANGUAGES,
+                        &value()?.to_string_lossy(),
+                    )?)
+                }
+                Some("--movies" | "--movie-policy") => {
+                    movies = Some(crate::settings::language(
+                        crate::settings::MOVIE_POLICIES,
+                        &value()?.to_string_lossy(),
+                    )?)
+                }
+                Some("--voice" | "--voice-locale") => {
                     japanese = Some(match value()?.to_str() {
                         Some("en") => false,
                         Some("ja") => true,
@@ -153,12 +184,20 @@ impl Options {
             return Err("Replay supplies its own clock".into());
         }
         let game = game.ok_or(HELP)?;
-        if verify {
+        if verify
+            && movies.is_none()
+            && profile.is_none()
+            && data.is_none()
+            && text.is_none()
+            && japanese.is_none()
+            && hd.is_none()
+            && buttons.is_none()
+        {
             crate::iv::verify(&game)?;
             return Ok(None);
         }
         let data = data.map_or_else(crate::setup::default_data, Ok)?;
-        let interactive = !headless && !console && replay.is_none();
+        let interactive = !headless && !console && replay.is_none() && !safe_mode && !verify;
         let mut prefs = if interactive {
             Settings::load(&data).unwrap_or_else(|e| {
                 log::warn!("Cannot load settings: {e}");
@@ -172,6 +211,12 @@ impl Options {
             log::warn!("Some selected mods are missing. Only installed mods will be loaded.");
             prefs.mods = available;
         }
+        if prefs.movie_policy == "ja" && !crate::mods::Addon::Japanese.installed(&data) {
+            prefs.movie_policy = "auto";
+        }
+        if let Some(v) = movies {
+            prefs.movie_policy = v;
+        }
         if let Some(v) = japanese {
             prefs.mods.japanese = v
         }
@@ -181,7 +226,21 @@ impl Options {
         if let Some(v) = buttons {
             prefs.mods.buttons = v
         }
+        if let Some(lang) = ui {
+            prefs.ui_locale = lang;
+        }
+        if let Some(lang) = text {
+            prefs.text_locale = lang;
+        }
+        if safe_mode {
+            prefs = Settings::default();
+            profile = None;
+            manage_mods = false;
+        }
         prefs.mods.check(&data)?;
+        if prefs.movie_policy == "ja" && !crate::mods::Addon::Japanese.installed(&data) {
+            return Err("Japanese movies require the Undub archive.".into());
+        }
         prefs.bindings = prefs.bindings.with_buttons(prefs.mods.buttons.name());
         let mut aspect = aspect.unwrap_or(ASPECTS[prefs.aspect].1);
         fullscreen |= interactive && prefs.fullscreen();
@@ -195,6 +254,10 @@ impl Options {
             interpolate = false;
         }
         Ok(Some(Self {
+            profile,
+            safe_mode,
+            manage_mods,
+            verify,
             prefs,
             game,
             data,

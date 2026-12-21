@@ -593,7 +593,7 @@ fn priced_moves(
                 });
             }
             let (name, base) = skill(m, id)?;
-            let cost = demon.apply(base);
+            let cost = crate::battle::script_mp(id, demon.apply(base));
             Some(Entry {
                 rank: 0,
                 name,

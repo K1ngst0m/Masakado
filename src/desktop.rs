@@ -48,6 +48,9 @@ pub struct Desktop {
     // Keep the Vulkan queue alive until the SDL renderer is gone.
     pub shared: Option<std::sync::Arc<zakuro_gpu::SharedDevice>>,
     pub starting: bool,
+    pub live_textures: crate::packages::textures::Live,
+    texture_drop: Option<std::path::PathBuf>,
+    pub mod_selection: crate::packages::Selection,
     pub direct: u64,
     // Optional host timings. They include queue and swapchain waits, not
     // device timestamps. Extra cadence samples are counted on the same tick.
@@ -180,6 +183,9 @@ impl Desktop {
             canvas,
             shared,
             starting: true,
+            mod_selection: Default::default(),
+            live_textures: Default::default(),
+            texture_drop: None,
             direct: 0,
             stages: crate::developer_env("TIMING").map(|_| [0; 4]),
             capture: None,
@@ -242,6 +248,10 @@ impl Desktop {
                     keycode: Some(Keycode::F10),
                     ..
                 } => return Ok(None),
+                Event::DropFile { filename, .. } => {
+                    self.texture_drop = Some(filename.into());
+                    self.open_settings = true;
+                }
                 Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => reconnect = true,
                 Event::KeyDown {
                     keycode: Some(Keycode::F11),

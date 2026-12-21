@@ -1,6 +1,6 @@
 //! IV USA Camp > Burroughs > Play Log. Only published records appear, in
 //! guest order. The visible start can move independently of the cursor.
-use crate::game::{decode, ptr, Action, View};
+use crate::game::{decode_with, ptr, Action, View};
 use crate::pages::{half, table};
 use zakuro_core::memory::Memory;
 
@@ -53,7 +53,8 @@ impl PlayLog {
             for (j, bytes) in raw.chunks_exact_mut(4).enumerate() {
                 bytes.copy_from_slice(&m.plain_read32(row + 4 * j as u32)?.to_le_bytes());
             }
-            let text = |bytes: &[u8]| decode(bytes.split(|&b| b == 0).next().unwrap_or_default());
+            let text =
+                |bytes: &[u8]| decode_with(m, bytes.split(|&b| b == 0).next().unwrap_or_default());
             let label = text(&raw[2..55]);
             if label.is_empty() {
                 return None;

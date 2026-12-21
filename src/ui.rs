@@ -1,3 +1,4 @@
+pub(crate) const MENU_FONT: &[u8] = include_bytes!("../engine/vendor/menu-font.ttf");
 mod apps;
 mod book;
 mod camp;
@@ -47,6 +48,11 @@ pub struct Ui {
     panel: camp::Panel,
     previews: std::collections::HashMap<u16, Option<Pixmap>>,
     font: FontArc,
+    cjk: FontArc,
+    custom_font: Option<FontArc>,
+    translate: bool,
+    extended_text: bool,
+    strings: Option<crate::i18n::Catalog>,
     art: crate::iv_art::Atlas,
     iv_font: ink::Fonts,
     motion: crate::motion::Motion,
@@ -143,6 +149,11 @@ impl Ui {
             art,
             iv_font: ink::Fonts::default(),
             canvas: Pixmap::new(1280, 720).unwrap(),
+            cjk: FontArc::try_from_slice(MENU_FONT)?,
+            custom_font: None,
+            strings: None,
+            translate: false,
+            extended_text: false,
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
             hints: Default::default(),
             hints_changed: false,
@@ -185,19 +196,51 @@ impl Ui {
     fn rect(&mut self, bounds: Box2, c: u32, a: u8) {
         fill::fill(&mut self.canvas, bounds, c, a);
     }
+    pub fn localize(
+        &mut self,
+        locale: &str,
+        text_locale: &str,
+        strings: std::collections::BTreeMap<String, String>,
+        font: Option<FontArc>,
+    ) {
+        self.extended_text = text_locale == "ja" || font.is_some();
+        self.custom_font = font;
+        self.translate = locale != "en" || !strings.is_empty();
+        self.strings = Some(crate::i18n::Catalog::new(
+            locale,
+            strings.into_iter().collect(),
+        ));
+    }
     fn text(&mut self, b: Box2, c: u32, px: f32, s: &str) {
         self.align(b, c, px, s, 0.5)
     }
     fn align(&mut self, b: Box2, c: u32, px: f32, s: &str, align: f32) {
+        let translated = self
+            .strings
+            .as_ref()
+            .filter(|_| self.translate || s.contains('\x1f'))
+            .map(|t| t.get(crate::i18n::binding(s)).into_owned());
+        let s = translated.as_deref().unwrap_or(s);
         if !self.iv_font.label(&mut self.canvas, b, c, px, s, align) {
             self.fallback(b, c, px, s, align)
         }
     }
     fn fallback(&mut self, [x, y, w, h]: Box2, c: u32, px: f32, s: &str, align: f32) {
-        let font = self.font.as_scaled(px);
+        let pick = |ch| {
+            if self.font.glyph_id(ch).0 != 0 {
+                &self.font
+            } else if let Some(font) = self.custom_font.as_ref().filter(|f| f.glyph_id(ch).0 != 0) {
+                font
+            } else {
+                &self.cjk
+            }
+        };
         let width = s
             .chars()
-            .map(|ch| font.h_advance(font.glyph_id(ch)))
+            .map(|ch| {
+                let font = pick(ch).as_scaled(px);
+                font.h_advance(font.glyph_id(ch))
+            })
             .sum::<f32>();
         if width <= 0. {
             return;
@@ -209,6 +252,7 @@ impl Ui {
         let col = c.to_be_bytes();
         let dst = self.canvas.data_mut();
         for ch in s.chars() {
+            let font = pick(ch).as_scaled(px * ratio);
             let mut glyph = font.scaled_glyph(ch);
             glyph.position = point(cursor, baseline);
             cursor += font.h_advance(glyph.id);
@@ -247,7 +291,11 @@ impl Ui {
         m: &zakuro_core::memory::Memory,
         frame: u64,
     ) {
-        self.iv_font.prepare(title, self.art.pack.as_deref());
+        self.iv_font.prepare(
+            title,
+            self.art.pack.as_deref(),
+            self.extended_text.then_some(&m.text_codec),
+        );
         let purchase = if matches!(view, View::Apps(v) if v.mode == 5) {
             crate::game::ptr(m, 0x43dc88)
                 .and_then(|p| m.plain_read32(p + 0x49c))

@@ -77,6 +77,23 @@ impl Desktop {
         self.await_release = true;
         let mut menu = Menu::new(self.prefs, s.gpu.shows_directly());
         menu.scan_mods(&o.data);
+        menu.manager.data = o.data.clone();
+        menu.manager.safe = o.safe_mode;
+        menu.manager.textures.live = self.live_textures.clone();
+        menu.manager.mods = self.mod_selection.clone();
+        if let Some(path) = self.texture_drop.take() {
+            menu.mods_page = menu.manager.accept_texture_drop(path);
+            if menu.mods_page {
+                menu.index = menu.rows().len() - 1;
+            }
+        } else if menu.manager.mods.failure().is_some()
+            || o.manage_mods && s.recompiled_instructions == 0
+        {
+            menu.mods_page = true;
+            if menu.manager.mods.failure().is_some() {
+                menu.manager.page = crate::manager::Page::Recovery;
+            }
+        }
         let creator = self.canvas.texture_creator();
         let mut tex = creator.create_texture_streaming(PixelFormat::RGBA32, 1280, 720)?;
         tex.set_scale_mode(sdl3::render::ScaleMode::Linear);
@@ -86,6 +103,21 @@ impl Desktop {
         let mut shown = None;
         log::debug!("Settings opened");
         loop {
+            menu.manager.poll_textures();
+            if let Some(kind) = menu.manager.textures.picker.take() {
+                let pattern = if kind == crate::manager::Picker::Folder {
+                    ""
+                } else {
+                    "zip"
+                };
+                match crate::setup::pick_file(&mut self.events, "Texture Pack", pattern) {
+                    Ok(Some(path)) => menu.manager.import_textures(path),
+                    Err(e) => menu.manager.notice = e.to_string(),
+                    Ok(None) => (),
+                }
+                dirty = true;
+            }
+            dirty |= std::mem::take(&mut menu.manager.dirty);
             let size = self.canvas.output_size()?;
             if dirty || shown != Some(size) {
                 if dirty {
@@ -107,6 +139,8 @@ impl Desktop {
                         format!("backup-{}-{}-{}", b.row, b.confirm, b.replace)
                     } else if let Some(e) = &menu.editor {
                         format!("control-{}-{}-{}", e.row, e.pad, e.waiting)
+                    } else if menu.manager.active() {
+                        format!("pack-{:?}-{}", menu.manager.page, menu.manager.row)
                     } else if menu.mods_page {
                         format!("mods-{}", menu.index)
                     } else if menu.confirm {
@@ -148,7 +182,20 @@ impl Desktop {
                             });
                             match result {
                                 Ok(m) => {
-                                    m.enable(&mut menu.prefs.mods);
+                                    if let Some(addon) = m {
+                                        addon.enable(&mut menu.prefs.mods);
+                                    } else {
+                                        let profile = o
+                                            .profile
+                                            .clone()
+                                            .unwrap_or_else(|| o.data.join("profile.toml"));
+                                        if let Ok(selection) =
+                                            crate::packages::Selection::reload(&o.data, &profile)
+                                        {
+                                            menu.manager.mods = selection.clone();
+                                            self.mod_selection = selection;
+                                        }
+                                    }
                                     menu.scan_mods(&o.data);
                                     Some("Installed. Resume to save, then restart the game.")
                                 }
@@ -192,6 +239,15 @@ impl Desktop {
                 }
             }
             let cmd = match event {
+                Event::DropFile { filename, .. }
+                    if menu.editor.is_none() && menu.backups.is_none() && !menu.confirm =>
+                {
+                    if menu.manager.accept_texture_drop(filename.into()) {
+                        menu.mods_page = true;
+                        menu.index = menu.rows().len() - 1;
+                    }
+                    continue;
+                }
                 Event::Quit { .. }
                 | Event::KeyDown {
                     scancode: Some(Key::F10),
@@ -250,7 +306,18 @@ impl Desktop {
                     Action::Restart(name) => Some(Exit::Restore(name)),
                 }
             } else {
-                let exit = menu.apply(cmd);
+                let mut exit = menu.apply(cmd);
+                if std::mem::take(&mut menu.manager.apply_packages) {
+                    let mut proposed = o.clone();
+                    proposed.prefs = menu.prefs;
+                    match menu.manager.mods.apply(&proposed) {
+                        Ok(()) => exit = Some(Exit::Restart),
+                        Err(e) => {
+                            menu.manager.notice = e.to_string();
+                            menu.manager.page = crate::manager::Page::Packages;
+                        }
+                    }
+                }
                 if let Some(b) = &mut menu.backups {
                     b.open(&o.data);
                 }
@@ -264,7 +331,7 @@ impl Desktop {
                 }
                 continue;
             };
-            if !dismiss_error {
+            if !dismiss_error && !o.safe_mode {
                 if let Err(e) = menu.prefs.save_changes(self.prefs, &o.data) {
                     log::warn!("Settings were not saved: {e}");
                     menu.backups = None;
@@ -274,6 +341,7 @@ impl Desktop {
             } else {
                 menu.prefs = self.prefs;
             }
+            menu.manager.close_textures();
             if !matches!(exit, Exit::Resume) {
                 return Ok(exit);
             }

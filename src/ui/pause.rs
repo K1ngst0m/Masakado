@@ -28,6 +28,10 @@ impl Ui {
         self.rect([0, 0, 1280, 720], 0, 118);
         self.rect([0, 17, 1280, 60], 0, 247);
         self.rect([0, 77, 1280, 3], 0xffa300, 255);
+        if menu.manager.active() {
+            self.mod_manager(&menu.manager, menu.prefs.mods.hd);
+            return;
+        }
         self.iv_text(
             [48, 27, 690, 40],
             0xffae00,
@@ -53,6 +57,11 @@ impl Ui {
         let toggle = |on| if on { "On" } else { "Off" }.to_owned();
         for (i, row) in rows.iter().enumerate() {
             let (title, value) = match row {
+                Row::Movies => ("Movies", crate::i18n::language(p.movie_policy)),
+                Row::Interface => ("PC interface", crate::i18n::language(p.ui_locale)),
+                Row::Text => ("Game text", crate::i18n::language(p.text_locale)),
+                Row::Packages => ("Mod packages", menu.manager.mods.summary()),
+                Row::Packs => (crate::i18n::TEXTURE_PACKS, String::new()),
                 Row::Mods => ("Mods", String::new()),
                 Row::Return => ("Back to settings", String::new()),
                 Row::Voice => (
@@ -114,7 +123,9 @@ impl Ui {
             if !value.is_empty() {
                 let fg = if selected { 0xadff3b } else { 0x131313 };
                 self.iv_text([450, y + 7, 253, 30], fg, &value, 0.5);
-                if *row != Row::Interpolation || menu.interpolation_available {
+                if *row != Row::Packages
+                    && (*row != Row::Interpolation || menu.interpolation_available)
+                {
                     for (x, arrow) in [(423, 279), (716, 278)] {
                         self.art.sprite(
                             &mut self.canvas,
@@ -129,25 +140,20 @@ impl Ui {
             }
         }
         if menu.mods_page {
-            self.rect([47, 363, 706, 225], 0, 210);
-            self.iv_text([70, 376, 645, 32], 0xffae00, "Installed mods", 0.);
-            for (i, name) in [
-                "Undub",
-                "SMT IV HD",
-                "PlayStation normal",
-                "PlayStation flipped",
-            ]
-            .iter()
-            .enumerate()
+            self.rect([47, 555, 706, 55], 0, 210);
+            for (i, name) in ["Undub", "HD textures", "PS normal", "PS flipped"]
+                .iter()
+                .enumerate()
             {
-                let y = 421 + 39 * i as i32;
-                self.iv_text([70, y, 405, 28], 0xffffff, name, 0.);
-                let (status, color) = if menu.installed[i] {
+                let x = 59 + 171 * (i % 2) as i32 * 2;
+                let y = 556 + 26 * (i / 2) as i32;
+                self.iv_text([x, y, 166, 24], 0xffffff, name, 0.);
+                let (msg, color) = if menu.installed[i] {
                     ("Installed", 0xadff3b)
                 } else {
                     ("Not installed", 0xc4c4c4)
                 };
-                self.iv_text([495, y, 228, 28], color, status, 1.);
+                self.iv_text([x + 163, y, 166, 24], color, msg, 1.);
             }
         }
         let ratio = ASPECTS.iter().find(|v| v.1 == o.aspect).map_or("", |a| a.0);
@@ -205,14 +211,18 @@ impl Ui {
             "Settings could not be saved. Go back to resume without saving."
         } else {
             match rows[menu.index] {
+                Row::Interface => "Choose the interface language. Restart to apply.",
+                Row::Text => "Other languages require a matching game text package.",
+                Row::Packages => "Turn packages on or off. Apply to restart.",
+                Row::Packs => "Install and manage packs here. Enable HD textures separately.",
                 Row::Mods => "Install mods or choose voices, textures and button icons.",
                 Row::Return => "Changes take effect on the next launch.",
-                Row::Voice => "Japanese voices and movies require Undub. Text stays in English.",
-                Row::Textures => "Use the SMT IV HD pack. Restart to apply changes.",
+                Row::Movies | Row::Voice => "Japanese voices and movies require Undub.",
+                Row::Textures => "Use the selected texture pack. Restart to apply changes.",
                 Row::Buttons => {
                     "Normal confirms with Circle, flipped with Cross. Restart to apply."
                 }
-                Row::Install => "Choose an Undub, HD or PlayStation button archive.",
+                Row::Install => "Choose a mod ZIP, Undub or PlayStation button archive.",
                 Row::Resume => "Save settings and return to the game.",
                 Row::Window => "Follow launcher opens fullscreen in Big Picture mode.",
                 Row::Resolution => {
@@ -261,6 +271,58 @@ impl Ui {
 }
 
 impl Ui {
+    fn mod_manager(&mut self, m: &crate::manager::Menu, hd: bool) {
+        self.iv_text([48, 27, 1080, 40], 0xffae00, &m.heading(), 0.);
+        let rows = m.rows();
+        self.silver_paper([47, TOP - 7, 706, STEP * rows.len() as i32 + 14]);
+        for (i, (title, value)) in rows.iter().enumerate() {
+            let y = TOP + i as i32 * STEP;
+            let selected = m.row == i;
+            if selected {
+                self.rect([43, y, 714, STEP], 0, 255);
+                self.rect([43, y + STEP - 3, 714, 3], 0xc20c0a, 255);
+            }
+            self.iv_text(
+                [68, y + 6, if value.is_empty() { 655 } else { 472 }, 32],
+                if selected { 0xffffff } else { 0x171717 },
+                title,
+                0.,
+            );
+            if !value.is_empty() {
+                self.iv_text(
+                    [540, y + 6, 182, 32],
+                    if selected { 0xadff3b } else { 0x171717 },
+                    value,
+                    1.,
+                );
+            }
+        }
+        self.rect([784, 110, 447, 206], 0, 225);
+        let mut title = "Mod packages".to_owned();
+        let mut detail = m.mods.summary();
+        let mut info = String::new();
+        if let crate::manager::Page::Textures(screen) = m.page {
+            title = format!(
+                "{}    {}",
+                crate::i18n::TEXTURE_PACKS,
+                if hd {
+                    crate::i18n::ON
+                } else {
+                    crate::i18n::OFF
+                }
+            );
+            (detail, info) = m.textures.summary(screen).unwrap_or_default();
+        }
+        self.iv_text([795, 128, 420, 33], 0xffae00, &title, 0.);
+        self.iv_text([795, 183, 420, 30], 0xffffff, &detail, 0.);
+        self.iv_text([795, 233, 420, 30], 0xffffff, &info, 0.);
+        self.silver_paper([47, 613, 1184, 72]);
+        let hint = match m.hint() {
+            crate::i18n::ENTER_SELECT_F1_RESUME => "Enter   Select      Esc   Back",
+            text => text,
+        };
+        self.iv_text([68, 631, 1143, 32], 0, hint, 0.);
+    }
     fn bind_page(
         &mut self,
         editor: &crate::desktop::bindings::Editor,

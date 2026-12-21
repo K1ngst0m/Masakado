@@ -1,0 +1,6 @@
+api = 1
+id = "training"
+version = "1.0.0"
+code_sha256 = "1f98884fe997af22e032a14c51a46c872b05b0e079a0f29e307b0e059cfaa558"
+battle_experience = "xp.rhai"
+skill_cost = "cost.rhai"

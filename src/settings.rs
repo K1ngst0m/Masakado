@@ -23,8 +23,23 @@ pub enum Window {
     Fullscreen,
 }
 
+pub const MOVIE_POLICIES: &[&str] = &["auto", "en", "ja"];
+pub const UI_LANGUAGES: &[&str] = &["en", "ja", "zh-Hans"];
+pub const TEXT_LANGUAGES: &[&str] = &[
+    "en", "ja", "zh-Hans", "ko", "fr", "de", "es", "it", "pt-BR", "ru",
+];
+pub fn language<'a>(choices: &[&'a str], code: &str) -> Result<&'a str> {
+    choices
+        .iter()
+        .copied()
+        .find(|v| *v == code)
+        .ok_or_else(|| format!("Unknown language {code}").into())
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
+    pub text_locale: &'static str,
+    pub ui_locale: &'static str,
+    pub movie_policy: &'static str,
     pub mods: crate::mods::Selection,
     pub bindings: crate::desktop::bindings::Bindings,
     pub window: Window,
@@ -37,6 +52,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            text_locale: "en",
+            ui_locale: "en",
+            movie_policy: "auto",
             mods: Default::default(),
             bindings: Default::default(),
             window: Window::Launcher,
@@ -95,7 +113,20 @@ impl Settings {
             }
         }
         p.interpolation = flag("interpolation").unwrap_or(true);
-        p.mods.japanese = d.get("voice").and_then(|v| v.as_str()) == Some("ja");
+        if let Some(s) = d.get("ui_locale").and_then(|v| v.as_str()) {
+            p.ui_locale = language(UI_LANGUAGES, s)?;
+        }
+        if let Some(s) = d.get("text_locale").and_then(|v| v.as_str()) {
+            p.text_locale = language(TEXT_LANGUAGES, s)?;
+        }
+        if let Some(s) = d.get("movie_policy").and_then(|v| v.as_str()) {
+            p.movie_policy = language(MOVIE_POLICIES, s)?;
+        }
+        p.mods.japanese = d
+            .get("voice_locale")
+            .or_else(|| d.get("voice"))
+            .and_then(|v| v.as_str())
+            == Some("ja");
         p.mods.hd = flag("hd_textures").unwrap_or(false);
         if let Some(v) = d.get("buttons").and_then(|v| v.as_str()) {
             p.mods.buttons = crate::mods::Buttons::parse(v).unwrap_or_default();
@@ -113,7 +144,17 @@ impl Settings {
         }
         let mut d = document(data)?;
         self.bindings.write(&old.bindings, &mut d)?;
+        if old.movie_policy != self.movie_policy {
+            d["movie_policy"] = value(self.movie_policy);
+        }
+        if old.text_locale != self.text_locale {
+            d["text_locale"] = value(self.text_locale);
+        }
+        if old.ui_locale != self.ui_locale {
+            d["ui_locale"] = value(self.ui_locale);
+        }
         if old.mods.japanese != self.mods.japanese {
+            d["voice_locale"] = value(if self.mods.japanese { "ja" } else { "en" });
             d["voice"] = value(if self.mods.japanese { "ja" } else { "en" });
         }
         if old.mods.hd != self.mods.hd {
@@ -184,9 +225,14 @@ pub enum Row {
     Mods,
     Return,
     Voice,
+    Movies,
     Textures,
     Buttons,
     Install,
+    Interface,
+    Text,
+    Packages,
+    Packs,
     Quit,
 }
 pub const ROWS: [Row; 11] = [
@@ -202,14 +248,20 @@ pub const ROWS: [Row; 11] = [
     Row::Mods,
     Row::Quit,
 ];
-const MOD_ROWS: [Row; 5] = [
+const MOD_ROWS: [Row; 10] = [
     Row::Return,
     Row::Voice,
     Row::Textures,
     Row::Buttons,
     Row::Install,
+    Row::Movies,
+    Row::Interface,
+    Row::Text,
+    Row::Packages,
+    Row::Packs,
 ];
 pub struct Menu {
+    pub manager: crate::manager::Menu,
     pub mods_page: bool,
     pub installing: bool,
     pub notice: Option<&'static str>,
@@ -235,6 +287,7 @@ pub enum Command {
 }
 #[derive(Debug)]
 pub enum Exit {
+    Restart,
     Resume,
     Restore(crate::saves::Prepared),
     Quit,
@@ -255,11 +308,13 @@ impl Menu {
     pub fn scan_mods(&mut self, data: &Path) {
         use crate::mods::Addon::*;
         self.installed = [Japanese, Hd, Normal, Flipped].map(|m| m.installed(data));
+        self.installed[1] = crate::mods::Selection::has_hd(data);
     }
 
     pub fn new(prefs: Settings, interpolation_available: bool) -> Self {
         Self {
             prefs,
+            manager: Default::default(),
             mods_page: false,
             installing: false,
             notice: None,
@@ -302,8 +357,16 @@ impl Menu {
         }
         self.error = false;
         self.notice = None;
+        if self.manager.active() {
+            return self.manager.command(command);
+        }
         let rows = self.rows();
         let delta = match command {
+            Back if self.mods_page && self.manager.mods.failure().is_some() => {
+                self.manager.page = crate::manager::Page::Recovery;
+                self.manager.row = 0;
+                return None;
+            }
             Back if self.mods_page => {
                 self.close_mods();
                 return None;
@@ -332,8 +395,28 @@ impl Menu {
                 self.mods_page = true;
                 self.index = 0;
             }
+            Row::Return if accept && self.manager.mods.failure().is_some() => {
+                self.manager.page = crate::manager::Page::Recovery;
+                self.manager.row = 0;
+            }
             Row::Return if accept => self.close_mods(),
-            Row::Install if accept => self.installing = true,
+            Row::Install if accept && !self.manager.safe => self.installing = true,
+            Row::Packs if accept => {
+                self.manager.open_textures();
+            }
+            Row::Packages if accept && !self.manager.safe => {
+                self.manager.packages();
+            }
+            Row::Movies if self.installed[0] || p.movie_policy == "ja" => {
+                p.movie_policy = cycle(MOVIE_POLICIES, p.movie_policy, delta);
+            }
+            Row::Interface => {
+                p.ui_locale = cycle(UI_LANGUAGES, p.ui_locale, delta);
+            }
+            Row::Text => {
+                p.text_locale = cycle(TEXT_LANGUAGES, p.text_locale, delta);
+            }
+
             Row::Voice if self.installed[0] || p.mods.japanese => {
                 p.mods.japanese = !p.mods.japanese
             }
@@ -354,7 +437,7 @@ impl Menu {
                     }
                 }
             }
-            Row::Voice | Row::Textures | Row::Buttons => {
+            Row::Movies | Row::Voice | Row::Textures | Row::Buttons => {
                 self.notice =
                     Some("Use Install mod to select the original .7z or .zip archive first.")
             }
@@ -387,6 +470,10 @@ impl Menu {
     }
 }
 
+fn cycle(list: &[&'static str], current: &str, delta: i32) -> &'static str {
+    let i = list.iter().position(|s| *s == current).unwrap_or_default();
+    list[(i as i32 + delta).rem_euclid(list.len() as i32) as usize]
+}
 pub const TOP: i32 = 117;
 pub const STEP: i32 = 43;
 pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {

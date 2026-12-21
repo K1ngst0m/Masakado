@@ -1,5 +1,5 @@
 //! Supported add-ons are installed per profile. Archives are identified by
-//! contents, not by the user's filename. No code, saves or settings are imported.
+//! contents. API 1 manifests and texture libraries use the shared installers.
 use crate::{settings::Settings, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -49,7 +49,7 @@ pub enum Addon {
 }
 use Addon::*;
 impl Addon {
-    fn digest(self) -> &'static str {
+    pub(crate) fn digest(self) -> &'static str {
         match self {
             Japanese => "41961f09049bb9d03c508b1668b2a7bcdf344aaaa91bbdb8aa22402c0be218e9",
             Hd => "e5ad874d6ab9da8655702b4a9ef819fa47c838405a4ec555df3d932612c2f4cd",
@@ -58,7 +58,7 @@ impl Addon {
         }
     }
     fn dir(self) -> &'static str {
-        // Pack walks directories in lexical order. Give the selected button
+        // Keep legacy directory names stable. Give the selected button
         // overlay first claim on any duplicate hash, including mip variants.
         match self {
             Japanese => "japanese",
@@ -77,7 +77,7 @@ impl Addon {
     pub fn enable(self, p: &mut Selection) {
         match self {
             Japanese => p.japanese = true,
-            Hd => p.hd = true,
+            Hd => (), // Never enable an HD pack just by installing it.
             Normal => p.buttons = Buttons::Normal,
             Flipped => p.buttons = Buttons::Flipped,
         }
@@ -116,7 +116,7 @@ fn extract_voice(file: File, stage: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn extract_png(file: File, stage: &Path, hd: bool) -> Result<()> {
+fn extract_png(file: File, stage: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(file)?;
     let mut count = 0;
     for i in 0..zip.len() {
@@ -140,21 +140,64 @@ fn extract_png(file: File, stage: &Path, hd: bool) -> Result<()> {
         }
         count += 1;
     }
-    if count != if hd { 1583 } else { 19 } {
+    if count != 19 {
         return Err("Incomplete texture pack".into());
     }
     Ok(())
 }
 
-pub fn install(data: &Path, source: &Path) -> Result<Addon> {
+// Keep exact legacy recognition for the two glyph layouts and Undub.
+// All other texture archives are validated and staged by the shared importer.
+pub fn install(data: &Path, source: &Path) -> Result<Option<Addon>> {
+    if source.is_dir() {
+        return install_textures(data, source);
+    }
+    let meta = fs::metadata(source)?;
+    if !meta.is_file() {
+        return Err("Expected a file or folder".into());
+    }
+    if source
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        let zip = zip::ZipArchive::new(File::open(source)?)?;
+        if zip
+            .file_names()
+            .flatten()
+            .any(|n| n.rsplit('/').next() == Some("mod.toml"))
+        {
+            crate::packages::install(data, Some(source), &[])?;
+            return Ok(None);
+        }
+        if zip.len() > 128 {
+            return install_textures(data, source);
+        }
+    }
+
+    match known(source)? {
+        Some((file, addon)) => stage_known(data, file, addon).map(Some),
+        None => install_textures(data, source),
+    }
+}
+fn known(source: &Path) -> Result<Option<(File, Addon)>> {
     let mut file = File::open(source)?;
     let mut hash = Sha256::new();
     io::copy(&mut file, &mut hash)?;
-    let hash = format!("{:x}", hash.finalize());
-    let addon = [Japanese, Hd, Normal, Flipped]
+    let digest = format!("{:x}", hash.finalize());
+    Ok([Japanese, Normal, Flipped]
         .into_iter()
-        .find(|p| p.digest() == hash)
-        .ok_or("Unsupported or incomplete mod archive")?;
+        .find(|p| p.digest() == digest)
+        .map(|addon| (file, addon)))
+}
+pub fn install_known(data: &Path, source: &Path, key: &str) -> Result<Addon> {
+    let (file, addon) = known(source)?.ok_or("Unsupported or incomplete mod archive")?;
+    if (key == "undub" && addon != Japanese) || (key == "buttons" && addon == Japanese) {
+        return Err(format!("Incorrect {key} archive").into());
+    }
+    stage_known(data, file, addon)
+}
+fn stage_known(data: &Path, mut file: File, addon: Addon) -> Result<Addon> {
+    let hash = addon.digest();
     if addon.installed(data) {
         return Ok(addon);
     }
@@ -166,34 +209,50 @@ pub fn install(data: &Path, source: &Path) -> Result<Addon> {
     if addon == Japanese {
         extract_voice(file, stage.path())?
     } else {
-        extract_png(file, stage.path(), addon == Hd)?
+        extract_png(file, stage.path())?
     }
     fs::write(stage.path().join("installed.sha256"), hash)?;
     fs::rename(stage.path(), dest)?;
     Ok(addon)
+}
+fn install_textures(data: &Path, source: &Path) -> Result<Option<Addon>> {
+    crate::packages::textures::install_pack(data, source)?;
+    Ok(Some(Hd))
 }
 pub fn import(data: &Path, files: &[PathBuf]) -> Result<()> {
     let _lock = crate::saves::Session::acquire(data)?;
     let old = Settings::load(data)?;
     let mut prefs = old;
     for file in files {
-        let addon = install(data, file)?;
-        addon.enable(&mut prefs.mods);
-        println!("installed={addon:?}");
+        if let Some(addon) = install(data, file)? {
+            addon.enable(&mut prefs.mods);
+            println!("installed={addon:?}");
+        }
     }
     prefs.save_changes(old, data)
 }
 
 impl Selection {
-    pub fn voice_root(self, data: &Path) -> Option<PathBuf> {
-        self.japanese.then(|| Japanese.path(data))
+    pub fn has_hd(data: &Path) -> bool {
+        Hd.installed(data)
+            || crate::packages::textures::Library::read(data).is_ok_and(|l| !l.packs.is_empty())
+            || zakuro_core::mods::textures(data, crate::iv::TITLE).is_dir()
+    }
+    pub fn layers(self, data: &Path, policy: &str) -> Vec<PathBuf> {
+        let root = zakuro_core::mods::dir(&Japanese.path(data), crate::iv::TITLE).join("romfs");
+        let movies = policy == "ja" || policy == "auto" && self.japanese;
+        [(self.japanese, "snd"), (movies, "moflex")]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, name)| root.join(name))
+            .collect()
     }
     // Removing an optional package outside the game must never lock the
     // player out of the settings page. Explicit CLI requests remain strict.
     pub fn available(self, data: &Path) -> Self {
         Self {
             japanese: self.japanese && Japanese.installed(data),
-            hd: self.hd && Hd.installed(data),
+            hd: self.hd && Self::has_hd(data),
             buttons: match self.buttons {
                 Buttons::Normal if Normal.installed(data) => Buttons::Normal,
                 Buttons::Flipped if Flipped.installed(data) => Buttons::Flipped,
@@ -204,7 +263,7 @@ impl Selection {
     pub fn check(self, data: &Path) -> Result<()> {
         for (enabled, addon) in [
             (self.japanese, Japanese),
-            (self.hd, Hd),
+            (self.hd && !Self::has_hd(data), Hd),
             (self.buttons == Buttons::Normal, Normal),
             (self.buttons == Buttons::Flipped, Flipped),
         ] {
@@ -217,7 +276,11 @@ impl Selection {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn pack(self, data: &Path) -> Result<Option<Arc<Pack>>> {
+        self.pack_with(data, None)
+    }
+    pub fn pack_with(self, data: &Path, profile: Option<&Rules>) -> Result<Option<Arc<Pack>>> {
         println!(
             "voice={} hd={} buttons={}",
             if self.japanese { "ja" } else { "en" },
@@ -231,13 +294,48 @@ impl Selection {
             prewarm: true,
             ..Default::default()
         };
-        let pack = Pack::open_filtered(&data.join("add-ons/textures"), &rules, |path| {
-            (self.hd && path.starts_with("hd"))
-                || (self.buttons == Buttons::Normal && path.starts_with("buttons-normal"))
-                || (self.buttons == Buttons::Flipped && path.starts_with("buttons-flipped"))
-        })
-        .ok_or("No usable textures in selected packs")?;
-        Ok(Some(Arc::new(pack)))
+        let mut base = None;
+        if self.hd {
+            let library = crate::packages::textures::Library::read(data)?;
+            if let Some(entry) = library.packs.iter().find(|p| p.enabled) {
+                base = entry.open_with(data, profile);
+                println!(
+                    "texture_pack={} selected={} indexed={}",
+                    entry.name,
+                    entry.selected(),
+                    base.as_ref().map_or(0, |p| p.counts().0)
+                );
+            } else {
+                let loose = zakuro_core::mods::textures(data, crate::iv::TITLE);
+                let mut rules = rules;
+                if let Some(r) = profile {
+                    rules.exclude.clone_from(&r.exclude);
+                }
+                base = Pack::open_with(&loose, &rules)
+                    .or_else(|| Pack::open_with(&Hd.path(data), &rules));
+            }
+        }
+        if self.buttons != Buttons::Default {
+            let overlay = if self.buttons == Buttons::Normal {
+                Normal
+            } else {
+                Flipped
+            };
+            let buttons = Pack::open_with(
+                &overlay.path(data),
+                &Rules {
+                    prewarm: true,
+                    ..Default::default()
+                },
+            )
+            .ok_or("Missing button artwork")?;
+            if let Some(ref mut p) = base {
+                p.overlay(buttons);
+            } else {
+                base = Some(buttons);
+            }
+        }
+        Ok(base.map(Arc::new))
     }
 }
 
@@ -352,4 +450,19 @@ mod tests {
         assert!(Selection::default().pack(d)?.is_none());
         Ok(())
     }
+}
+
+#[test]
+fn movie_policy_is_independent_of_voice_and_hd_is_opt_in() {
+    let data = Path::new("profile");
+    let mut p = Selection::default();
+    Hd.enable(&mut p);
+    assert!(!p.hd);
+    assert!(p.layers(data, "auto").is_empty());
+    assert!(p.layers(data, "ja")[0].ends_with("romfs/moflex"));
+    Japanese.enable(&mut p);
+    assert_eq!(p.layers(data, "auto").len(), 2);
+    let voice = p.layers(data, "en");
+    assert_eq!(voice.len(), 1);
+    assert!(voice[0].ends_with("romfs/snd"));
 }

@@ -120,7 +120,15 @@ fn unaligned_strings_use_only_the_requested_pages() {
 pub(crate) fn string(m: &Memory, p: u32, n: usize) -> Option<String> {
     let b = bytes(m, p, n)?;
     let b = b.split(|x| *x == 0).next()?;
-    Some(decode(b))
+    Some(decode_with(m, b))
+}
+pub(crate) fn decode_with(m: &Memory, b: &[u8]) -> String {
+    let text = decode(b);
+    if matches!(m.text_codec, zakuro_core::memory::TextCodec::ShiftJis) {
+        text
+    } else {
+        text.chars().map(|c| m.text_codec.character(c)).collect()
+    }
 }
 pub(crate) fn decode(b: &[u8]) -> String {
     let s = encoding_rs::SHIFT_JIS.decode_without_bom_handling(b).0;
@@ -1032,7 +1040,8 @@ pub(crate) fn choices(m: &Memory) -> Option<View> {
     if !(1..=2048).contains(&len) {
         return None;
     }
-    let rows = answer_lines(
+    let rows = decoded_answers(
+        |b| decode_with(m, b),
         count,
         (0..len).map(|i| m.plain_read32(chars + i * 32).map(|a| a as u16)),
     )?;
@@ -1113,7 +1122,15 @@ fn elevator_uses_the_live_list_including_basements_and_skipped_floors() {
     assert!(!elevator_choices(&["54F".into(), "No".into()]));
 }
 
+#[cfg(test)]
 fn answer_lines(count: usize, codes: impl Iterator<Item = Option<u16>>) -> Option<Vec<String>> {
+    decoded_answers(decode, count, codes)
+}
+fn decoded_answers(
+    decode: impl Fn(&[u8]) -> String,
+    count: usize,
+    codes: impl Iterator<Item = Option<u16>>,
+) -> Option<Vec<String>> {
     let mut lines = vec![Vec::new(); count];
     let mut n = 0;
     let mut speaker = false;

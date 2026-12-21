@@ -7,13 +7,18 @@ mod controls;
 mod damage;
 mod desktop;
 mod game;
+#[path = "../engine/src/i18n.rs"]
+#[allow(dead_code)] // The shared catalog also exports IV:A-only labels.
+mod i18n;
 mod iv;
 mod iv_art;
+mod manager;
 mod mapper;
 mod mido;
 mod mods;
 mod motion;
 mod options;
+mod packages;
 mod pages;
 mod play_log;
 mod projection;
@@ -73,23 +78,34 @@ fn run() -> Result<()> {
         let code = iv::verify(&o.game)?;
         (o, code)
     };
+    if o.verify {
+        packages::Active::load(&o)?;
+        return Ok(());
+    }
     // Keep the lock until guest archives and their remaining file handles close.
     let _session = saves::Session::acquire(&o.data)?;
-    while let Some(restore) = play(&o, &code)? {
+    while let Some(restart) = play(&o, &code)? {
         // The old guest, file handles, SDL window and renderer are now gone.
         // Keep the profile locked across the directory swap and next boot.
-        restore.commit(&o.data)?;
+        if let Restart::Restore(restore) = restart {
+            restore.commit(&o.data)?;
+        }
         let next = Options::parse(Some(o.game.clone()))?.ok_or("Missing launch options")?;
         if next.data != o.data || next.game != o.game {
             return Err("Profile or game changed during restart".into());
         }
         o = next;
+        o.manage_mods = false;
         println!("restarting");
     }
     Ok(())
 }
 
-fn play(o: &Options, code: &[u8]) -> Result<Option<saves::Prepared>> {
+enum Restart {
+    Restore(saves::Prepared),
+    Mods,
+}
+fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
     if !o.headless && o.replay.is_none() && !o.console {
         if let Some(id) = saves::backup(&o.data)? {
             println!("startup_backup={id}");
@@ -121,7 +137,7 @@ fn play_session(
     o: &Options,
     code: &[u8],
     desktop: &mut Option<desktop::Desktop>,
-) -> Result<Option<saves::Prepared>> {
+) -> Result<Option<Restart>> {
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
     let mut layer = None;
@@ -133,9 +149,18 @@ fn play_session(
     if !o.dump.is_empty() {
         fs::create_dir_all(&capture)?
     }
-    let pack = o.prefs.mods.pack(&o.data)?;
+    let mut active = packages::Active::load(o)?;
+    if let Some(e) = active.selection.failure() {
+        log::warn!("Mods skipped: {e}");
+    }
+    let pack = if o.safe_mode || active.selection.failure().is_some() {
+        None
+    } else {
+        o.prefs.mods.pack_with(&o.data, active.textures.as_ref())?
+    };
     let mut s = iv::boot(
         o,
+        &mut active,
         clock,
         code,
         desktop.as_ref().and_then(|d| d.shared.clone()),
@@ -167,6 +192,26 @@ fn play_session(
         pack.clone(),
     )?;
     s.gpu.set_texture_pack(pack.clone());
+    ui.localize(
+        o.prefs.ui_locale,
+        o.prefs.text_locale,
+        std::mem::take(&mut active.ui),
+        active.typeface.take(),
+    );
+    if let Some(d) = desktop.as_mut() {
+        d.open_settings |= o.manage_mods || active.selection.failure().is_some();
+        if let Some(pack) = pack.as_ref().filter(|_| o.prefs.mods.hd) {
+            if let Some(entry) = packages::textures::Library::read(&o.data)?
+                .packs
+                .iter()
+                .find(|e| e.enabled)
+            {
+                active.live_textures.bind(entry, pack);
+            }
+        }
+        d.live_textures = active.live_textures;
+        d.mod_selection = active.selection;
+    }
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;
@@ -207,8 +252,12 @@ fn play_session(
                 match d.pause_menu(&mut ui, o, &mut s)? {
                     settings::Exit::Resume => (),
                     settings::Exit::Quit => break,
+                    settings::Exit::Restart => {
+                        restart = Some(Restart::Mods);
+                        break;
+                    }
                     settings::Exit::Restore(name) => {
-                        restart = Some(name);
+                        restart = Some(Restart::Restore(name));
                         break;
                     }
                 }
@@ -507,7 +556,10 @@ fn play_session(
     }
     let stats = &s.recompiled.as_mut().unwrap().plugin_state().unwrap().0;
     println!("completed={} raw={} direct={} interpreted={} unmapped={} interpolated={between} cameras={} projections={} audio_samples={audio} pcm_sha256={}",completed,o.raw,s.recompiled_instructions,s.interpreted_instructions,s.memory.fault_summary().len(),stats[1],stats[2],if o.headless||o.trace{format!("{:x}",pcm.finalize())}else{"off".to_string()});
-    if s.recompiled_instructions == 0 && restart.is_none() {
+    if s.recompiled_instructions == 0
+        && restart.is_none()
+        && (o.headless || completed > scene.start)
+    {
         return Err("No direct execution".into());
     }
     Ok(restart)

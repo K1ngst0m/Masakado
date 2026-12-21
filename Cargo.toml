@@ -26,6 +26,13 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2"]
 sevenz-rust = { version = "0.6.1", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+png = "0.18"
+icu_normalizer = {version="2.4",default-features=false,features=["compiled_data"]}
+rhai = { version = "1.23", features = ["no_float", "no_module", "only_i64"] }
+
 [features]
 bundled-sdl = ["sdl3/build-from-source-static"]
 

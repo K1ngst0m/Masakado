@@ -25,6 +25,7 @@ def notices(tree, target):
     with (tree / "NOTICES.txt").open("w", encoding="utf-8") as out:
         print((ROOT / "engine/vendor/zakuro-gpu/shaders/NOTICES.txt").read_text(), file=out)
         print("Noto Sans SemiBold", file=out)
+        print((ROOT / "engine/vendor/LICENSE-menu-font").read_text(), file=out)
         print((ROOT / "assets/OFL.txt").read_text(), file=out)
         for pkg in sorted(cargo["packages"], key=lambda p: (p["name"], p["version"])):
             if not pkg["source"]:
@@ -98,7 +99,7 @@ def main():
             shutil.copyfile(ROOT / "engine/vendor/LICENSE-winpthreads", tree / "LICENSE-winpthreads")
         docs = tree / "docs"
         docs.mkdir()
-        for doc in ("controls.md", "diagnostics.md"):
+        for doc in ("controls.md", "diagnostics.md", "mods.md"):
             shutil.copyfile(ROOT / "docs" / doc, docs / doc)
         notices(tree, target)
         manifest(tree, exe.name)

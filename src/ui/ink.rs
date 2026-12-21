@@ -4,6 +4,7 @@ use super::{Box2, Ui};
 use crate::iv_art::{read, replacement, sheet_image};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
+use zakuro_core::memory::TextCodec;
 use zakuro_fs::Title;
 use zakuro_gpu::pack::Pack;
 use zakuro_gpu::texture::{sample_texel, TextureFormat};
@@ -57,7 +58,7 @@ impl Fonts {
             align,
         )
     }
-    pub(super) fn prepare(&mut self, t: &Title, pack: Option<&Pack>) {
+    pub(super) fn prepare(&mut self, t: &Title, pack: Option<&Pack>, codec: Option<&TextCodec>) {
         if self.ready {
             return;
         }
@@ -67,7 +68,7 @@ impl Fonts {
             (&mut self.text, "font/rodin_14_14.bcfnt"),
         ] {
             *face = read(t, path)
-                .and_then(|b| Face::rodin(&b, pack))
+                .and_then(|b| Face::rodin(&b, pack, codec))
                 .unwrap_or_default();
         }
         self.figures = Face::digits(t, pack).unwrap_or_default();
@@ -94,7 +95,7 @@ fn alpha(img: &Pixmap, x: usize, y: usize, w: usize, h: usize, s: usize) -> Vec<
     mask
 }
 impl Face {
-    fn rodin(d: &[u8], pack: Option<&Pack>) -> Option<Self> {
+    fn rodin(d: &[u8], pack: Option<&Pack>, codec: Option<&TextCodec>) -> Option<Self> {
         if d.get(..4)? != b"CFNT" || d.get(20..24)? != b"FINF" || *d.get(35)? != 2 {
             return None;
         }
@@ -130,7 +131,8 @@ impl Face {
             ..Self::default()
         };
         let mut next = word(d, 44)?;
-        // Only retain printable Latin UI glyphs. Other scripts use the host fallback.
+        // Only materialize Japanese pages for translated game text.
+        let end = if codec.is_some() { 0xeffc } else { 0x81fc };
         // One BCFNT may span many pages, with only a subset replaced.
         // Keep the original advances and bearings for mixed-resolution text.
         let mut sheets = HashMap::new();
@@ -140,13 +142,14 @@ impl Face {
             }
             let c = match code {
                 0x20..=0x7e => code as u8 as char,
-                0x8140..=0x81fc => {
+                0x8140..=0xeffc if code <= end => {
                     let buf = code.to_be_bytes();
                     let (v, bad) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(&buf);
                     if bad {
                         return Some(());
                     }
-                    v.chars().next()?
+                    let ch = v.chars().next()?;
+                    codec.map_or(ch, |t| t.character(ch))
                 }
                 _ => return Some(()),
             };
@@ -195,7 +198,7 @@ impl Face {
             let (a, b, kind) = (half(map, 0)?, half(map, 2)?, half(map, 4)?);
             match kind {
                 0 | 1 => {
-                    for code in a..=b.min(0x81fc) {
+                    for code in a..=b.min(end) {
                         if code > 126 && code < 0x8140 {
                             continue;
                         }
@@ -329,6 +332,12 @@ impl Ui {
         }
     }
     pub(super) fn iv_text(&mut self, b: Box2, c: u32, s: &str, align: f32) {
+        let translated = self
+            .strings
+            .as_ref()
+            .filter(|_| self.translate || s.contains('\x1f'))
+            .map(|t| t.get(crate::i18n::binding(s)).into_owned());
+        let s = translated.as_deref().unwrap_or(s);
         if !self.iv_font.text.paint(&mut self.canvas, b, c, s, align) {
             self.fallback(b, c, b[3] as f32, s, align)
         }

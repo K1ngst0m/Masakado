@@ -206,7 +206,13 @@ fn rank_cost(
     Some(cost.max(1))
 }
 
+pub(crate) fn script_mp(id: u32, base: u32) -> u32 {
+    crate::packages::logic::cost(id as u16, base as i32) as u32
+}
 pub(crate) fn ranked_mp(m: &Memory, id: u32, base: u32, rank: u8) -> Option<u32> {
+    normal_mp(m, id, base, rank).map(|v| script_mp(id, v))
+}
+fn normal_mp(m: &Memory, id: u32, base: u32, rank: u8) -> Option<u32> {
     if rank == 0 || base == 0 || id > 400 {
         return Some(base);
     }
@@ -269,7 +275,7 @@ impl DemonCost {
             let rank = hero_rank(m, state, id);
             Some((rank, ranked_mp(m, id, base, rank)?))
         } else {
-            Some((0, self.apply(base)))
+            Some((0, script_mp(id, self.apply(base))))
         }
     }
     pub fn apply(self, base: u32) -> u32 {
@@ -589,7 +595,7 @@ pub(crate) fn revival_help(m: &Memory, s: u32, q: u32) -> Option<[String; 2]> {
         } else if actor == 0 {
             ranked_mp(m, id, base, hero_rank(m, s, id))?
         } else {
-            DemonCost::read(m, s)?.apply(base)
+            script_mp(id, DemonCost::read(m, s)?.apply(base))
         };
         let help = skill_help(m, id).unwrap_or_default();
         return Some([format!("{name}    {cost} MP"), help.replace('\n', "    ")]);

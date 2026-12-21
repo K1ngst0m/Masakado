@@ -36,6 +36,7 @@ pub fn verify(path: &Path) -> Result<Vec<u8>> {
 
 pub fn boot(
     o: &Options,
+    active: &mut crate::packages::Active,
     clock: Option<u64>,
     code: &[u8],
     shared: Option<Arc<zakuro_gpu::SharedDevice>>,
@@ -47,11 +48,17 @@ pub fn boot(
     } else {
         None
     };
+    let root = active.root();
     let mut s = loader::load(
         &o.game,
         Config {
             data_dir: Some(o.data.clone()),
-            mod_data_dir: o.prefs.mods.voice_root(&o.data),
+            mod_data_dir: root.clone(),
+            base_romfs: if o.safe_mode || active.selection.failure().is_some() {
+                vec![]
+            } else {
+                o.prefs.mods.layers(&o.data, o.prefs.movie_policy)
+            },
             clock,
             resolution: o.resolution,
             device,
@@ -69,15 +76,18 @@ pub fn boot(
         s.gpu.enable_anisotropy();
     }
     let t = s.title.as_ref().ok_or("Missing cartridge")?;
-    let root = o.prefs.mods.voice_root(&o.data);
-    if zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?.1 {
-        return Err("Code patches are unsupported for this revision".into());
+    s.memory.text_codec = active.codec.encoding();
+    let (patched, changed) = zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?;
+    if changed && patched.len() != code.len() {
+        return Err("IV code patches must preserve the original image size".into());
     }
-    let hooks = if o.aspect == projection::BASE {
-        &[][..]
-    } else {
-        projection::HOOKS
-    };
+    let code = if changed { &patched[..] } else { code };
+    let mut hooks = Vec::new();
+    if o.aspect != projection::BASE {
+        hooks.extend_from_slice(projection::HOOKS);
+    }
+    crate::packages::logic::install(std::mem::take(&mut active.logic), &mut hooks);
+    println!("patched={changed} modified={}", active.modified || changed);
     let pcs = hooks.iter().map(|h| h.0).collect::<Vec<_>>();
     let start = Instant::now();
     let hints = include_str!("usa.entries")
@@ -100,7 +110,7 @@ pub fn boot(
     let mut lib = Library::direct(
         image
             .into_loaded_exec()?
-            .with_overrides(hooks)
+            .with_overrides(&hooks)
             .with_plugin_state(projection::state(o.aspect)),
     );
     if lib.check(&mut s.memory) != 0 {

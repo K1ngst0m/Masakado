@@ -62,26 +62,31 @@ pub(crate) fn pick_file(
     use sdl3::dialog::{show_open_file_dialog, DialogError, DialogFileFilter};
     use std::sync::mpsc::{channel, RecvTimeoutError};
     let (tx, rx) = channel();
-    show_open_file_dialog(
-        &[
-            DialogFileFilter { name, pattern },
-            DialogFileFilter {
-                name: "All files",
-                pattern: "*",
-            },
-        ],
-        None::<PathBuf>,
-        false,
-        None,
-        Box::new(move |result, _| {
-            let _ = tx.send(match result {
-                Ok(paths) => Ok(paths.into_iter().find(|p| !p.as_os_str().is_empty())),
-                Err(DialogError::Canceled) => Ok(None),
-                Err(e) => Err(e.to_string()),
-            });
-        }),
-    )
-    .map_err(|e| e.to_string())?;
+    let callback: sdl3::dialog::DialogCallback = Box::new(move |result, _| {
+        let _ = tx.send(match result {
+            Ok(paths) => Ok(paths.into_iter().find(|p| !p.as_os_str().is_empty())),
+            Err(DialogError::Canceled) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        });
+    });
+    if pattern.is_empty() {
+        sdl3::dialog::show_open_folder_dialog(None::<PathBuf>, false, None, callback);
+    } else {
+        show_open_file_dialog(
+            &[
+                DialogFileFilter { name, pattern },
+                DialogFileFilter {
+                    name: "All files",
+                    pattern: "*",
+                },
+            ],
+            None::<PathBuf>,
+            false,
+            None,
+            callback,
+        )
+        .map_err(|e| e.to_string())?;
+    }
     loop {
         events.pump_events();
         match rx.recv_timeout(std::time::Duration::from_millis(25)) {
@@ -121,6 +126,8 @@ fn select(
 
 pub fn prepare() -> Result<()> {
     let (mut game, mut data) = (None, None);
+    let mut optional = Vec::new();
+    let mut extras = Vec::new();
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let text = arg.to_str().ok_or("Invalid setup option")?;
@@ -133,6 +140,14 @@ pub fn prepare() -> Result<()> {
         };
         match key {
             "--game" => game = Some(path),
+            "--mod" | "--textures" | "--undub" | "--buttons" => {
+                if !path.as_os_str().is_empty() {
+                    optional.push((key[2..].to_string(), path));
+                }
+            }
+            "--add-example" if !path.as_os_str().is_empty() => {
+                extras.push(path.to_string_lossy().into_owned())
+            }
             "--data" if !path.as_os_str().is_empty() => data = Some(path),
             _ => return Err(format!("Unknown or incomplete setup option {key}").into()),
         }
@@ -151,6 +166,34 @@ pub fn prepare() -> Result<()> {
         return Err(line.into());
     }
     let data = data.map_or_else(default_data, Ok)?;
+    if !optional.is_empty() || !extras.is_empty() {
+        let _lock = crate::saves::Session::acquire(&data)?;
+        let old = crate::settings::Settings::load(&data)?;
+        let mut next = old;
+        for (key, path) in optional {
+            println!("progress 0.40 Reading {key}");
+            let result = match key.as_str() {
+                "textures" => crate::packages::textures::install_pack(&data, &path).map(|_| None),
+                "mod" => crate::packages::install(&data, Some(&path), &[]).map(|_| None),
+                _ => crate::mods::install_known(&data, &path, &key).map(Some),
+            };
+            match result {
+                Ok(Some(addon)) => addon.enable(&mut next.mods),
+                Ok(None) => {}
+                Err(e) => {
+                    println!(
+                        "wrong-input {key} {}",
+                        e.to_string().replace(['\r', '\n'], " ")
+                    );
+                    return Err(e);
+                }
+            }
+        }
+        if !extras.is_empty() {
+            crate::packages::install(&data, None, &extras)?;
+        }
+        next.save_changes(old, &data)?;
+    }
     let receipt = format!(
         "{{\"version\":\"{}\",\"usa\":\"{}\"}}\n",
         env!("CARGO_PKG_VERSION"),

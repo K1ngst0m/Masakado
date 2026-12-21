@@ -54,6 +54,7 @@ fn lines(m: &Memory, at: u32) -> Option<Vec<Vec<(String, bool)>>> {
         let decoded = encoding_rs::SHIFT_JIS.decode_without_bom_handling(bytes).0;
         let text = decoded
             .chars()
+            .map(|c| m.text_codec.character(c))
             .map(|c| match c {
                 '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap(),
                 '　' => ' ',
