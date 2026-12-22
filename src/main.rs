@@ -31,9 +31,9 @@ mod targets;
 mod town;
 mod ui;
 mod unite;
-use dagda_host::{i18n, scene};
 use options::Options;
 use sha2::{Digest, Sha256};
+use smt4_core::{i18n, scene};
 use std::{
     fs,
     io::{BufWriter, Write},
@@ -107,7 +107,7 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
             println!("startup_backup={id}");
         }
     }
-    dagda_host::presenter::run(|share, startup| {
+    smt4_core::presenter::run(|share, startup| {
         let mut desktop = (!o.headless)
             .then(|| desktop::Desktop::new(o, share))
             .transpose()?;
@@ -120,7 +120,7 @@ fn play_session(
     o: &Options,
     code: &[u8],
     desktop: &mut Option<desktop::Desktop>,
-    startup: &mut dagda_host::presenter::Startup,
+    startup: &mut smt4_core::presenter::Startup,
 ) -> Result<Option<Restart>> {
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();

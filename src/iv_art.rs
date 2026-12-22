@@ -12,7 +12,7 @@ fn word(d: &[u8], i: usize) -> u32 {
 fn half(d: &[u8], i: usize) -> u16 {
     u16::from_le_bytes(d[i..i + 2].try_into().unwrap())
 }
-pub use dagda_host::art::decompress;
+pub use smt4_core::art::decompress;
 pub(crate) fn read(title: &Title, path: &str) -> Option<Vec<u8>> {
     if let Some((_, replacement)) = title
         .layered
@@ -232,8 +232,8 @@ pub(crate) fn tint(mut img: Pixmap, tone: [u8; 3]) -> Pixmap {
     img
 }
 #[cfg(target_arch = "x86_64")]
-use dagda_host::art::sample_pairs;
-use dagda_host::art::{over, taps, UNIT};
+use smt4_core::art::sample_pairs;
+use smt4_core::art::{over, taps, UNIT};
 // The same clamped bilinear taps and nearest-even rounding as Dagda scaled.rs.
 // Small command tiles do not need a raster pipeline or a transformed path.
 fn scaled(

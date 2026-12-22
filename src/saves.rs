@@ -1,8 +1,8 @@
 //! IV stores both slots on the cartridge.
 pub mod browser;
 use crate::Result;
-pub use dagda_host::saves::{backup, Prepared, Session};
-use dagda_host::saves::{check, list, restore};
+pub use smt4_core::saves::{backup, Prepared, Session};
+use smt4_core::saves::{check, list, restore};
 use std::{fs::File, path::Path};
 
 pub enum Operation {

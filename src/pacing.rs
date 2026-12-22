@@ -1,4 +1,4 @@
-use dagda_host::pacing::prebuffer_surplus as spare_time;
+use smt4_core::pacing::prebuffer_surplus as spare_time;
 impl Desktop {
     pub fn configure_pacing(&mut self, unpaced: bool) {
         self.unpaced = unpaced;

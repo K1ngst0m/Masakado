@@ -719,23 +719,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dagda-host"
-version = "0.1.0"
-dependencies = [
- "ab_glyph",
- "encoding_rs",
- "icu_normalizer",
- "log",
- "sdl3",
- "serde",
- "sha2",
- "tempfile",
- "zakuro-core",
- "zakuro-fs",
- "zakuro-gpu",
-]
-
-[[package]]
 name = "defmt"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1333,7 +1316,6 @@ version = "0.1.3-preview"
 dependencies = [
  "ab_glyph",
  "chrono",
- "dagda-host",
  "encoding_rs",
  "env_logger",
  "icu_normalizer",
@@ -1346,6 +1328,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust",
  "sha2",
+ "smt4-core",
  "tempfile",
  "tiny-skia",
  "toml",
@@ -2029,6 +2012,23 @@ dependencies = [
  "autocfg",
  "static_assertions",
  "version_check",
+]
+
+[[package]]
+name = "smt4-core"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "encoding_rs",
+ "icu_normalizer",
+ "log",
+ "sdl3",
+ "serde",
+ "sha2",
+ "tempfile",
+ "zakuro-core",
+ "zakuro-fs",
+ "zakuro-gpu",
 ]
 
 [[package]]
