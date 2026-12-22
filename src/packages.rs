@@ -1,4 +1,4 @@
-//! The IV resource and call-site bindings for the shared Dagda package loader.
+//! The IV resource and call-site bindings for the Mido package loader.
 use crate::iv::{CODE as CODE_SHA, TITLE};
 const TITLE_NAME: &str = "Masakado USA";
 const ARCHIVE: bool = false;
@@ -67,9 +67,9 @@ pub mod textures {
     const PREWARM_BY_DEFAULT: bool = true;
     use super::TITLE;
     use crate::{i18n as text, Result};
-    include!("../engine/smt/smt4-core/adapters/textures/library.rs");
+    include!("../engine/adapters/textures/library.rs");
 }
-include!("../engine/smt/smt4-core/adapters/framework.rs");
+include!("../engine/adapters/framework.rs");
 
 fn example_manifest(name: &str) -> Result<&'static str> {
     Ok(match name {

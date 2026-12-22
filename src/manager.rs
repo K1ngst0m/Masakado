@@ -28,7 +28,7 @@ pub mod packs {
         i18n as t,
         packages::textures::{self, Library, Live, Staged},
     };
-    include!("../engine/smt/smt4-core/adapters/pack_menu.rs");
+    include!("../engine/adapters/pack_menu.rs");
 }
 #[derive(Default)]
 pub struct Menu {

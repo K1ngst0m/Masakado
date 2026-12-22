@@ -1,13 +1,14 @@
 use crate::{Options, Result};
 pub mod bindings;
 mod menu;
-use smt4_core::presenter;
+use mido::presenter;
 #[derive(Default)]
 pub struct Pictures<'a> {
     details_revision: u64,
     details: Layer<'a>,
     composed: Option<presenter::FrameTexture<'a>>,
 }
+use mido::pacing::*;
 use sdl3::{
     audio::{AudioFormat, AudioSpec, AudioStreamOwner},
     event::Event,
@@ -17,7 +18,6 @@ use sdl3::{
     render::{FRect, Texture, TextureCreator, WindowCanvas},
     video::WindowContext,
 };
-use smt4_core::pacing::*;
 use std::time::{Duration, Instant};
 use zakuro_core::{
     services::hid::{InputState, PadState as Pad},

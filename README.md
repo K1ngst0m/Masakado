@@ -10,7 +10,7 @@ https://github.com/user-attachments/assets/20f82ba8-b629-4dd1-b60a-d34fb0ec13e3
 
 [Download the preview](https://github.com/K1ngst0m/Masakado/releases) · [Controls and save backups](docs/controls.md) · [Report a problem](https://github.com/K1ngst0m/Masakado/issues)
 
-Masakado brings exploration, battles, negotiation and demon fusion onto one widescreen display. It shares the Rust and Vulkan engine used by [Dagda](https://github.com/K1ngst0m/Dagda), with a separate interface and game profile for *Shin Megami Tensei IV*.
+Masakado brings exploration, battles, negotiation and demon fusion onto one widescreen display. It shares [Mido](https://github.com/K1ngst0m/Mido) with [Dagda](https://github.com/K1ngst0m/Dagda), with a separate interface and game profile for *Shin Megami Tensei IV*.
 
 > **Bring your own game.** You need a decrypted USA cartridge dump of *Shin Megami Tensei IV* in `.3ds` or `.cci` format. The product code is `CTR-P-AMXE` and the title ID is `00040000000E5C00`. No game files are included. *Shin Megami Tensei IV: Apocalypse* requires Dagda.
 
@@ -105,7 +105,7 @@ cd Masakado
 ./target/release/masakado --verify --game "$ROM"
 ```
 
-For an existing checkout, run `git submodule update --init` first. GitHub’s automatic source archives omit the engine submodule.
+For an existing checkout, run `git submodule sync -- engine` followed by `git submodule update --init`. GitHub’s automatic source archives omit the engine submodule.
 
 - `./scripts/build-linux.sh` builds the portable x86-64 executable with Podman and stable Rust against Ubuntu 22.04.
 - `./scripts/build-windows.sh` cross-compiles with MinGW-w64, the Rust `x86_64-pc-windows-gnu` target and static winpthreads.

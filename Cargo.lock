@@ -1320,6 +1320,7 @@ dependencies = [
  "env_logger",
  "icu_normalizer",
  "log",
+ "mido",
  "png",
  "recomp-abi",
  "rhai",
@@ -1328,7 +1329,6 @@ dependencies = [
  "serde_json",
  "sevenz-rust",
  "sha2",
- "smt4-core",
  "tempfile",
  "tiny-skia",
  "toml",
@@ -1354,6 +1354,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "mido"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "encoding_rs",
+ "icu_normalizer",
+ "log",
+ "sdl3",
+ "serde",
+ "sha2",
+ "tempfile",
+ "zakuro-core",
+ "zakuro-fs",
+ "zakuro-gpu",
 ]
 
 [[package]]
@@ -2012,23 +2029,6 @@ dependencies = [
  "autocfg",
  "static_assertions",
  "version_check",
-]
-
-[[package]]
-name = "smt4-core"
-version = "0.1.0"
-dependencies = [
- "ab_glyph",
- "encoding_rs",
- "icu_normalizer",
- "log",
- "sdl3",
- "serde",
- "sha2",
- "tempfile",
- "zakuro-core",
- "zakuro-fs",
- "zakuro-gpu",
 ]
 
 [[package]]

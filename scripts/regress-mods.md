@@ -5,12 +5,12 @@ Build the original and candidate executables separately. Use a private directory
 ```sh
 python3 scripts/regress-mods.py \
   --iv "$IV_BEFORE" target/release/masakado "$IV_ROM" "$IV_FIXTURE" \
-  --iva "$IVA_BEFORE" engine/target/release/dagda "$IVA_ROM" "$IVA_FIXTURE"
+  --iva "$IVA_BEFORE" "$DAGDA/target/release/dagda" "$IVA_ROM" "$IVA_FIXTURE"
 ```
 
-Run again with `--native --iva-profile engine/examples/mods/training.toml` to compare single-screen presentation and Dagda's original Training behavior. The runner checks progress, unmapped reads, audio, captures, all savedata and extdata files, and whether the source fixture changed. It deletes temporary copies on exit.
+Run again with `--native --iva-profile "$DAGDA/examples/mods/training.toml"` to compare single-screen presentation and Dagda's original Training behavior. The runner checks progress, unmapped reads, audio, captures, all savedata and extdata files, and whether the source fixture changed. It deletes temporary copies on exit.
 
-For SDL and Vulkan changes use `--desktop` on an isolated display. See [the shared test guide](../engine/scripts/regress-pair.md) for coverage and limits.
+For SDL and Vulkan changes use `--desktop` on an isolated display. Run `python3 scripts/regress-mods.py --help` for options.
 
 ## With packages enabled
 

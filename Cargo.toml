@@ -7,7 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-smt4-core = { path = "engine/smt/smt4-core" }
+mido = { path = "engine" }
 zakuro-common = { path = "engine/vendor/zakuro-common" }
 zakuro-fs = { path = "engine/vendor/zakuro-fs" }
 zakuro-core = { path = "engine/vendor/zakuro-core" }
