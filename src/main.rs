@@ -1,6 +1,7 @@
 mod addons;
 mod battle;
 mod book;
+mod camera;
 mod camp;
 mod change;
 mod chart;
@@ -210,6 +211,7 @@ fn play_session(
         .flatten();
     let mut controls = controls::Controls::default();
     let mut camera = controls::Camera::default();
+    let mut stick = camera::Stick::default();
     let mut mapper = mapper::Mapper::default();
     let mut last_audio = None;
     let mut metrics = ::mido::metrics::Trace::open(
@@ -296,7 +298,17 @@ fn play_session(
             let (dx, attack) = gesture
                 .filter(|_| !mapped)
                 .map_or((0., false), |d| (d.look, d.clicked));
-            camera.apply(&view, &mut input, dx, attack);
+            // The pause menu can change the mode during the session. The
+            // Russian build has no hooks for it and keeps Turn only.
+            let free = !game::russian_tables(&s.memory)
+                && desktop
+                    .as_ref()
+                    .map_or(o.prefs.free_camera, desktop::Desktop::free_camera);
+            let field = controls::Camera::field(&view) && input.touch.is_none();
+            stick.update(free, field, input.c_stick_x, input.c_stick_y);
+            // It replaces L and R from the stick. The mouse still uses them.
+            let turn = if free { 0. } else { input.c_stick_x };
+            camera.apply(&view, &mut input, turn, dx, attack);
         }
         if !o.console {
             s.gpu.immediate_transform = match &view {

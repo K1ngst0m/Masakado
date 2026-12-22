@@ -11,7 +11,7 @@ masakado --prepare --game FILE [--update CIA] [--dlc CIA] [--data DIR] [--mod ZI
 masakado --game FILE [--update CIA] [--dlc CIA] [--verify] [--data DIR] [--console]
     [--safe-mode | --manage-mods] [--profile FILE]
     [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
-    [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation]
+    [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation] [--free-camera]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
 masakado --data DIR [--backup | --list-backups | --restore ID]";
@@ -60,6 +60,7 @@ impl Options {
         let mut resolution = None;
         let mut aspect = None;
         let mut interpolate = true;
+        let mut free_camera = false;
         let mut verify = false;
         let mut trace = false;
         let mut fullscreen = false;
@@ -155,6 +156,7 @@ impl Options {
                     );
                 }
                 Some("--no-interpolation") => interpolate = false,
+                Some("--free-camera") => free_camera = true,
                 Some("--dump") => {
                     for s in value()?.to_string_lossy().split(',') {
                         dump.insert(s.parse()?);
@@ -248,6 +250,7 @@ impl Options {
             profile = None;
             manage_mods = false;
         }
+        prefs.free_camera |= free_camera;
         prefs.mods.check(&data)?;
         if prefs.movie_policy == "ja" && !crate::mods::Addon::Japanese.installed(&data) {
             return Err("Japanese movies require the Undub archive.".into());

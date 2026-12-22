@@ -112,6 +112,15 @@ impl Ui {
                 ),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
+                Row::Camera => (
+                    "Right stick camera",
+                    if p.free_camera {
+                        "Turn and tilt"
+                    } else {
+                        "Turn only"
+                    }
+                    .to_owned(),
+                ),
                 Row::Controls => ("Control bindings", String::new()),
                 Row::Backups => ("Save backups", String::new()),
                 Row::Quit => ("Quit game", String::new()),
@@ -255,6 +264,9 @@ impl Ui {
                 }
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
+                Row::Camera => {
+                    "Turn and tilt moves freely. Turn only matches the shoulder buttons."
+                }
                 Row::Controls => "Change the keyboard and controller buttons used in game.",
                 Row::Backups => "Back up both slots and ExtData or restore a previous backup.",
                 Row::Quit => "Return to the desktop. Save in the game first to keep your progress.",

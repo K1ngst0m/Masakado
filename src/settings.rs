@@ -46,6 +46,7 @@ pub struct Settings {
     pub resolution: u32,
     pub aspect: usize,
     pub interpolation: bool,
+    pub free_camera: bool,
     pub volume: u8,
     pub mute: bool,
 }
@@ -61,6 +62,7 @@ impl Default for Settings {
             resolution: 2,
             aspect: 0,
             interpolation: true,
+            free_camera: false,
             volume: 100,
             mute: false,
         }
@@ -104,6 +106,7 @@ impl Settings {
             }
         }
         p.interpolation = flag("interpolation").unwrap_or(true);
+        p.free_camera = flag("free_camera").unwrap_or(false);
         if let Some(s) = d.get("ui_locale").and_then(|v| v.as_str()) {
             p.ui_locale = language(UI_LANGUAGES, s)?;
         }
@@ -176,6 +179,9 @@ impl Settings {
         if old.interpolation != self.interpolation {
             d["interpolation"] = value(self.interpolation);
         }
+        if old.free_camera != self.free_camera {
+            d["free_camera"] = value(self.free_camera);
+        }
         if old.volume != self.volume {
             d["volume"] = value(self.volume as i64);
         }
@@ -224,6 +230,7 @@ pub enum Row {
     Interpolation,
     Volume,
     Mute,
+    Camera,
     Controls,
     Backups,
     Mods,
@@ -240,7 +247,7 @@ pub enum Row {
     Packs,
     Quit,
 }
-pub const ROWS: [Row; 11] = [
+pub const ROWS: [Row; 12] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
@@ -248,6 +255,7 @@ pub const ROWS: [Row; 11] = [
     Row::Interpolation,
     Row::Volume,
     Row::Mute,
+    Row::Camera,
     Row::Controls,
     Row::Backups,
     Row::Mods,
@@ -475,6 +483,7 @@ impl Menu {
             }
             Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
             Row::Mute => p.mute = !p.mute,
+            Row::Camera => p.free_camera = !p.free_camera,
             _ => (),
         }
         None
@@ -486,7 +495,7 @@ fn cycle(list: &[&'static str], current: &str, delta: i32) -> &'static str {
     list[(i as i32 + delta).rem_euclid(list.len() as i32) as usize]
 }
 pub const TOP: i32 = 117;
-pub const STEP: i32 = 43;
+pub const STEP: i32 = 40;
 pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {
     if modal {
         return match (x, y) {
@@ -547,6 +556,7 @@ mod tests {
         let edited = Settings {
             volume: 45,
             mute: true,
+            free_camera: true,
             ..session
         };
         edited.save_changes(session, data)?;
@@ -557,6 +567,7 @@ mod tests {
             Settings {
                 volume: 45,
                 mute: true,
+                free_camera: true,
                 ..start
             }
         );
@@ -589,7 +600,7 @@ mod tests {
         assert!(menu.apply(Confirm).is_none());
         assert!(menu.confirm);
         // Pick the underlying row outside the modal button bounds.
-        assert!(click(442, TOP + STEP * 8, true).is_none());
+        assert!(click(442, TOP + STEP * 9, true).is_none());
         assert!(menu.apply(Confirm).is_none());
         assert!(!menu.confirm);
         menu.apply(Confirm);
