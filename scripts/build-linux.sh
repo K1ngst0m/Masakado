@@ -14,7 +14,7 @@ cargo +stable fetch --locked --target x86_64-unknown-linux-gnu
 image=localhost/masakado-build:22.04
 podman build -t "$image" -f engine/scripts/Containerfile engine/scripts
 mounts=()
-for src in Cargo.lock Cargo.toml src scripts engine profiles build.rs assets; do
+for src in Cargo.lock Cargo.toml src scripts engine profiles build.rs assets examples; do
     if [[ -e $src ]]; then mounts+=(-v "$PWD/$src:/src/$src:ro"); fi
 done
 podman run --rm --network=none "${mounts[@]}" -v "$out:/out:rw" -v "$toolchain:/toolchain:ro" \
