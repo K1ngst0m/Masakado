@@ -397,17 +397,15 @@ mod tests {
     }
     #[test]
     fn intentional_pause_rearms_the_buffer_without_counting_a_starvation() {
-        let mut p = Playback {
-            playing: true,
-            starved: 1,
-            callback_frames: 850,
-            low: true,
-            ratio_ppm: 5000,
-            lead: STEP,
-            adjustment: 0.005,
-            ..Default::default()
-        };
+        let mut p = Playback::default();
+        p.playing = true;
+        p.starved = 1;
+        p.callback_frames = 850;
+        p.low = true;
+        p.ratio_ppm = 5000;
+        p.lead = STEP;
         let target = p.target();
+        assert!(p.ratio(target * 2) > 1.);
         p.suspend();
         assert_eq!(p.target(), target);
         assert_eq!(p.starved, 1);

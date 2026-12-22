@@ -1,14 +1,14 @@
 use crate::{Options, Result};
 pub mod bindings;
 mod menu;
-#[path = "../engine/src/desktop/presenter.rs"]
-mod presenter;
+use dagda_host::presenter;
 #[derive(Default)]
 pub struct Pictures<'a> {
     details_revision: u64,
     details: Layer<'a>,
     composed: Option<presenter::FrameTexture<'a>>,
 }
+use dagda_host::pacing::*;
 use sdl3::{
     audio::{AudioFormat, AudioSpec, AudioStreamOwner},
     event::Event,
@@ -20,9 +20,8 @@ use sdl3::{
 };
 use std::time::{Duration, Instant};
 use zakuro_core::{
-    kernel::thread::CPU_CLOCK_HZ,
     services::hid::{InputState, PadState as Pad},
-    AUDIO_SAMPLE_RATE, CYCLES_PER_FRAME,
+    AUDIO_SAMPLE_RATE,
 };
 include!("pacing.rs");
 fn sound(sdl: &sdl3::Sdl, playback: &mut Playback) -> Result<AudioStreamOwner> {
@@ -47,7 +46,6 @@ pub struct Desktop {
     pub canvas: WindowCanvas,
     // Keep the Vulkan queue alive until the SDL renderer is gone.
     pub shared: Option<std::sync::Arc<zakuro_gpu::SharedDevice>>,
-    pub starting: bool,
     pub live_textures: crate::packages::textures::Live,
     texture_drop: Option<std::path::PathBuf>,
     pub mod_selection: crate::packages::Selection,
@@ -87,33 +85,7 @@ pub struct Desktop {
     _sdl: sdl3::Sdl,
 }
 pub type Layer<'a> = Option<Texture<'a>>;
-// SDL can report this from either texture creation or staging an upload.
-// Match the allocator failure only, never device loss or a guest error.
-fn allocation_failed(error: &str) -> bool {
-    error.contains("vkAllocateMemory()") && error.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY")
-}
-
-#[test]
-fn only_retry_sdl_device_memory_failures() {
-    assert!(allocation_failed(
-        "SDL error: vkAllocateMemory(): VK_ERROR_OUT_OF_DEVICE_MEMORY"
-    ));
-    assert!(!allocation_failed(
-        "vkAllocateMemory(): VK_ERROR_OUT_OF_HOST_MEMORY"
-    ));
-    assert!(!allocation_failed(
-        "vkAllocateMemory(): VK_ERROR_DEVICE_LOST"
-    ));
-    assert!(!allocation_failed(
-        "pipeline: VK_ERROR_OUT_OF_DEVICE_MEMORY"
-    ));
-}
-
 impl Desktop {
-    pub fn retry_upload(&self, error: &str) -> bool {
-        self.starting && self.shared.is_some() && allocation_failed(error)
-    }
-
     pub fn new(o: &Options, allow_shared: bool) -> Result<Self> {
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
@@ -141,29 +113,11 @@ impl Desktop {
             }
             Ok(win)
         };
-        let use_direct = allow_shared
-            && !o.console
-            && matches!(video.current_video_driver(), "windows" | "wayland" | "x11")
-            && std::env::var_os("SDL_RENDER_DRIVER").is_none()
-            && crate::developer_env("READBACK").is_none();
-        let device = use_direct
-            .then(|| {
-                window(true)
-                    .and_then(presenter::open)
-                    .map_err(|e| log::warn!("Vulkan presentation unavailable: {e}"))
-                    .ok()
-            })
-            .flatten();
-        let (canvas, shared) = match device {
-            Some((canvas, d)) => {
-                println!("presentation=shared-vulkan");
-                (canvas, Some(d))
-            }
-            None => {
-                println!("presentation=sdl-upload");
-                (window(false)?.into_canvas(), None)
-            }
-        };
+        let (canvas, shared) = presenter::canvas(
+            video.current_video_driver(),
+            allow_shared && !o.console && crate::developer_env("READBACK").is_none(),
+            window,
+        )?;
         let events = sdl.event_pump()?;
         let pads = sdl.gamepad().ok();
         let mut playback = Playback::default();
@@ -182,7 +136,6 @@ impl Desktop {
             await_release: false,
             canvas,
             shared,
-            starting: true,
             mod_selection: Default::default(),
             live_textures: Default::default(),
             texture_drop: None,
@@ -366,16 +319,6 @@ impl Desktop {
         }
         Ok(())
     }
-    fn make_surface<'a>(
-        &self,
-        creator: &'a TextureCreator<WindowContext>,
-        w: u32,
-        h: u32,
-    ) -> Result<presenter::FrameTexture<'a>> {
-        let mut picture = creator.create_texture_streaming(PixelFormat::RGBA32, w, h)?;
-        picture.set_scale_mode(sdl3::render::ScaleMode::Linear);
-        Ok(presenter::FrameTexture::new(picture, self.shared.clone()))
-    }
     pub fn compose<'a>(
         &mut self,
         s: &mut zakuro_core::System,
@@ -393,7 +336,13 @@ impl Desktop {
         let begin = self.stages.map(|_| Instant::now());
         let pixels = {
             let ui = if !regions.is_empty() { None } else { ui };
-            let target = self.target(creator, pictures, (w, h))?;
+            let target = presenter::target(
+                &mut self.canvas,
+                &self.shared,
+                creator,
+                &mut pictures.composed,
+                (w, h),
+            )?;
             let [cw, ch] = ui.map_or([0, 0], |v| [v.layer().width(), v.layer().height()]);
             let params = zakuro_gpu::DisplayParams {
                 target,

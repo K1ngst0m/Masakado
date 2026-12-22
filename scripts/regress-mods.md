@@ -1,6 +1,6 @@
 # Shared mod regression
 
-Build the original and candidate executables separately. Use a private directory for each game's replay fixture containing an unmodified `user/` copy and `inputs.txt` with the recorded clock. For IV use the 5,250-frame early dungeon route through camp and Bufu. For Apocalypse use the 5,100-frame short route.
+Build the original and candidate executables separately. Use a private directory for each game's replay fixture containing an unmodified `user/` copy and `inputs.txt` with the recorded clock. For IV use the 5,250-frame early dungeon route through camp and Bufu. For Apocalypse use a 5,100-frame field route with its own 000400000019A200 cartridge save. The IV fixture needs a 00040000000E5C00 cartridge save.
 
 ```sh
 python3 scripts/regress-mods.py \
@@ -9,6 +9,8 @@ python3 scripts/regress-mods.py \
 ```
 
 Run again with `--native --iva-profile engine/examples/mods/training.toml` to compare single-screen presentation and Dagda's original Training behavior. The runner checks progress, unmapped reads, audio, captures, all savedata and extdata files, and whether the source fixture changed. It deletes temporary copies on exit.
+
+For SDL and Vulkan changes use `--desktop` on an isolated display. See [the shared test guide](../engine/scripts/regress-pair.md) for coverage and limits.
 
 ## With packages enabled
 

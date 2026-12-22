@@ -1,6 +1,0 @@
-#!/bin/sh
-set -eu
-if [ -f "${1:-}/src/render/vulkan/SDL_render_vulkan.c" ]; then
-    set -- "$@" -DSDL_SHARED=OFF "-DCMAKE_PROJECT_SDL3_INCLUDE=$(dirname "$0")/sdl.cmake"
-fi
-exec cmake "$@"

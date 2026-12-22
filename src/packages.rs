@@ -67,9 +67,9 @@ pub mod textures {
     const PREWARM_BY_DEFAULT: bool = true;
     use super::TITLE;
     use crate::{i18n as text, Result};
-    include!("../engine/src/mods/textures/library.rs");
+    include!("../engine/vendor/dagda-host/adapters/textures/library.rs");
 }
-include!("../engine/src/mods/framework.rs");
+include!("../engine/vendor/dagda-host/adapters/framework.rs");
 
 fn example_manifest(name: &str) -> Result<&'static str> {
     Ok(match name {

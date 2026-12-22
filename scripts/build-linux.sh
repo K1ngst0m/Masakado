@@ -2,7 +2,7 @@
 # Build against Ubuntu 22.04 on x86-64. Mount only the source tree and local Rust caches.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ -f engine/scripts/Containerfile && -f engine/scripts/sdl-present.cmake ]] || {
+[[ -f engine/scripts/Containerfile && -x engine/scripts/cmake-sdl && -f engine/scripts/sdl.cmake ]] || {
     echo 'Run git submodule update --init before building.' >&2
     exit 1
 }
@@ -19,5 +19,5 @@ for src in Cargo.lock Cargo.toml src scripts engine profiles build.rs assets exa
 done
 podman run --rm --network=none "${mounts[@]}" -v "$out:/out:rw" -v "$toolchain:/toolchain:ro" \
     -v "$cache/registry:/root/.cargo/registry:ro" -e CARGO_TARGET_DIR=/out \
-    -e CMAKE=/src/scripts/cmake-sdl -e CARGO_BUILD_JOBS -e RAYON_NUM_THREADS \
+    -e CMAKE=/src/engine/scripts/cmake-sdl -e CARGO_BUILD_JOBS -e RAYON_NUM_THREADS \
     "$image" "$@"

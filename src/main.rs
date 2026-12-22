@@ -7,9 +7,6 @@ mod controls;
 mod damage;
 mod desktop;
 mod game;
-#[path = "../engine/src/i18n.rs"]
-#[allow(dead_code)] // The shared catalog also exports IV:A-only labels.
-mod i18n;
 mod iv;
 mod iv_art;
 mod manager;
@@ -24,8 +21,6 @@ mod play_log;
 mod projection;
 mod quest;
 mod saves;
-#[path = "../engine/src/scene.rs"]
-mod scene;
 mod settings;
 mod setup;
 mod shop;
@@ -36,6 +31,7 @@ mod targets;
 mod town;
 mod ui;
 mod unite;
+use dagda_host::{i18n, scene};
 use options::Options;
 use sha2::{Digest, Sha256};
 use std::{
@@ -111,32 +107,20 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
             println!("startup_backup={id}");
         }
     }
-    let mut desktop = if o.headless {
-        None
-    } else {
-        Some(desktop::Desktop::new(o, true)?)
-    };
-    let result = play_session(o, code, &mut desktop);
-    if let Err(error) = &result {
-        if desktop
-            .as_ref()
-            .is_some_and(|d| d.retry_upload(&error.to_string()))
-        {
-            // Drop every resource on the failed device before creating a
-            // new window. Keep the original session lock and startup backup.
-            log::warn!("Shared Vulkan startup failed ({error}). Retrying with SDL upload.");
-            drop(desktop);
-            let mut upload = Some(desktop::Desktop::new(o, false)?);
-            return play_session(o, code, &mut upload);
-        }
-    }
-    result
+    dagda_host::presenter::run(|share, startup| {
+        let mut desktop = (!o.headless)
+            .then(|| desktop::Desktop::new(o, share))
+            .transpose()?;
+        startup.opened(desktop.as_ref().is_some_and(|d| d.shared.is_some()));
+        play_session(o, code, &mut desktop, startup)
+    })
 }
 
 fn play_session(
     o: &Options,
     code: &[u8],
     desktop: &mut Option<desktop::Desktop>,
+    startup: &mut dagda_host::presenter::Startup,
 ) -> Result<Option<Restart>> {
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
@@ -165,7 +149,7 @@ fn play_session(
         code,
         desktop.as_ref().and_then(|d| d.shared.clone()),
     )?;
-    let scene = scene::Scene::begin(o, &mut s)?;
+    let scene = scene::Scene::begin(o.headless && o.replay.is_some(), developer_env, &mut s)?;
     let mut pcm = Sha256::new();
     let mut audio = 0;
     let mut between = 0;
@@ -243,12 +227,13 @@ fn play_session(
         let mut started = std::time::Instant::now();
         let live = if let Some(d) = desktop.as_mut() {
             // Only the non-interactive boot sequence may be retried.
-            d.starting &= frame <= 120;
+            startup.frame(frame);
             if let Some(t) = &mut d.stages {
                 *t = [0; 4];
             }
             let Some(mut i) = d.poll(layout)? else { break };
             if std::mem::take(&mut d.open_settings) && replay.is_none() && !o.console {
+                startup.interactive();
                 match d.pause_menu(&mut ui, o, &mut s)? {
                     settings::Exit::Resume => (),
                     settings::Exit::Quit => break,
@@ -486,7 +471,7 @@ fn play_session(
                 )?;
             }
         }
-        scene.finish_frame(o, &mut s, frame)?;
+        scene.finish_frame(&o.data, &mut s, frame)?;
         if let Some(d) = desktop.as_mut() {
             if let Some(f) = &mut timing {
                 let (work, submit, reserve, starved, skipped) = d.timing();
