@@ -496,7 +496,12 @@ impl Ui {
         for (i, label) in labels.iter().enumerate() {
             let active = i == selected;
             let x = left + step * i as i32;
-            let lift = self.motion.lift(i);
+            // The guest leaves an empty Relic command focused. Depress it on
+            // confirm without moving the hit box or opening a synthetic page.
+            let empty =
+                label == "Relic" && matches!(&self.previous, View::Camp(c) if c.relics_empty);
+            let pressed = empty && self.hints.relic_press > 0;
+            let lift = if pressed { 0. } else { self.motion.lift(i) };
             let side = 74 + (20. * lift).round() as i32;
             let floor = y + 112;
             let top = floor - side;
@@ -507,8 +512,9 @@ impl Ui {
             } else {
                 ("commandmenu", 34)
             };
+            let opacity = if empty { 0.6 } else { 1. };
             self.art
-                .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, 1.);
+                .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, opacity);
             let size = 50 + (6. * lift).round() as i32;
             self.art.command(
                 &mut self.canvas,

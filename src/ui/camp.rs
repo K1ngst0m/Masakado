@@ -229,7 +229,9 @@ impl Ui {
         if let Some(row) = c.stock.sort {
             self.stock_sort(c, row);
         } else {
-            let help = if c.parent == "Burroughs"
+            let help = if c.empty_relic_selected() {
+                "You have no relics."
+            } else if c.parent == "Burroughs"
                 && c.labels.get(c.row).is_some_and(|s| s == "StreetPass")
             {
                 "StreetPass is offline. DDS cannot be enabled here.\nNintendo 3DS settings do not apply to this version."
@@ -452,6 +454,7 @@ mod tests {
 
     fn menu_fixture() -> Camp {
         Camp {
+            relics_empty: false,
             members: vec![],
             escort: None,
             reserves: vec![],
@@ -478,6 +481,34 @@ mod tests {
                 phase: 1,
             },
         }
+    }
+
+    #[test]
+    fn empty_relic_press_preserves_focus_and_expires_without_another_input() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut menu = menu_fixture();
+        menu.parent = "Item";
+        menu.labels = ["Expendable", "Relic", "Valuable"]
+            .map(String::from)
+            .to_vec();
+        menu.row = 1;
+        menu.relics_empty = true;
+        let view = View::Camp(menu.clone());
+        for frame in 1..=14 {
+            let buttons = if frame == 2 { Pad::A } else { Pad::empty() };
+            ui.inspect(frame, &view, false, buttons);
+            ui.update(&view, frame, None);
+            assert_eq!(ui.hints.relic_press > 0, (2..12).contains(&frame));
+            assert_eq!(ui.hit((0.5, 560. / 720.), false), Some(Intent::Camp(1)));
+        }
+        ui.inspect(15, &view, false, Pad::A);
+        menu.row = 2;
+        ui.inspect(16, &View::Camp(menu.clone()), false, Pad::empty());
+        assert_eq!(ui.hints.relic_press, 0);
+        menu.row = 1;
+        menu.relics_empty = false;
+        ui.inspect(17, &View::Camp(menu), false, Pad::A);
+        assert_eq!(ui.hints.relic_press, 0);
     }
 
     #[test]

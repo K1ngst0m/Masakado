@@ -15,6 +15,7 @@ pub struct Camp {
     pub members: Vec<(usize, Hero)>,
     pub escort: Option<crate::battle::Partner>,
     pub stock: Stock,
+    pub relics_empty: bool,
     pub loadout: Vec<Option<crate::shop::Item>>,
     pub reserves: Vec<Option<Hero>>,
     pub labels: Vec<String>,
@@ -78,7 +79,20 @@ fn commands(
         _ => return None,
     })
 }
+// The guest rejects A without opening a list when this bank is empty.
+// The list cursor and its count are only refreshed after a successful open.
+const RELIC_QTY: u32 = 0x9fe0;
+const RELIC_CAPACITY: u32 = 200;
+fn relics_empty(mut read: impl FnMut(u32) -> Option<u32>) -> bool {
+    // Each word covers two u16 quantities. Unknown memory must not disable a command.
+    (0..RELIC_CAPACITY / 2).all(|i| read(RELIC_QTY + 4 * i) == Some(0))
+}
+
 impl Camp {
+    pub fn empty_relic_selected(&self) -> bool {
+        self.relics_empty && self.labels.get(self.row).is_some_and(|s| s == "Relic")
+    }
+
     pub fn targeting(&self) -> bool {
         matches!(self.parent, "Use skill" | "Use item")
     }
@@ -230,7 +244,9 @@ impl Camp {
                 )
             });
         }
+        let relics_empty = parent == "Item" && relics_empty(|offset| m.plain_read32(s + offset));
         Some(View::Camp(Self {
+            relics_empty,
             members,
             escort: crate::battle::Partner::escort(m, s),
             stock,
@@ -255,6 +271,19 @@ impl Camp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_relic_hint_requires_the_entire_quantity_bank() {
+        assert!(relics_empty(|offset| (0x9fe0..0xa170)
+            .contains(&offset)
+            .then_some(0)));
+        for (offset, value) in [(0x9fe0, Some(1)), (0xa16c, Some(1 << 16)), (0xa000, None)] {
+            assert!(!relics_empty(|at| if at == offset {
+                value
+            } else {
+                Some(0)
+            }));
+        }
+    }
     #[test]
     fn field_skill_scroll_reaches_the_last_record_and_wraps() {
         let window = |values: [u32; 4]| {
@@ -535,7 +564,16 @@ impl Inventory {
         // The three lists have independent cursors, order and quantity banks.
         let (title, cursor, order, section, stride, first, qty, capacity) = match kind {
             10 => ("Expendables", 0xb0, 0x147c, 1, 128, 1, 0x9964, 60),
-            12 => ("Relics", 0x114, 0x14f4, 3, 60, 951, 0x9fe0, 200),
+            12 => (
+                "Relics",
+                0x114,
+                0x14f4,
+                3,
+                60,
+                951,
+                RELIC_QTY,
+                RELIC_CAPACITY,
+            ),
             13 => ("Key Items", 0x178, 0x1cc4, 0, 88, 831, 0x9874, 120),
             _ => return None,
         };

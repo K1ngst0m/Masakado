@@ -9,6 +9,7 @@ pub(super) struct Hints {
     alpha: u8,
     fast: bool,
     clear_ticks: u8,
+    pub(super) relic_press: u8,
 }
 
 fn secondary(label: &str) -> bool {
@@ -52,6 +53,18 @@ impl Ui {
         let elapsed = h.last.map_or(FADE, |t| frame.saturating_sub(t));
         h.alpha = (FADE.saturating_sub(elapsed) * 255 / FADE) as u8;
         h.fast = view.fast_forward(buttons);
+        // A click emits a single tick of A. Keep the press visible across skipped presents.
+        h.relic_press = match view {
+            View::Camp(c) if c.empty_relic_selected() && c.stock.phase != 0 => {
+                if buttons.contains(Pad::A) {
+                    10
+                } else {
+                    h.relic_press.saturating_sub(1)
+                }
+            }
+            _ => 0,
+        };
+        self.animation[0] |= (h.relic_press > 0) != (self.hints.relic_press > 0);
         self.hints_changed |=
             (h.held, h.alpha, h.fast) != (self.hints.held, self.hints.alpha, self.hints.fast);
         self.hints = h;
