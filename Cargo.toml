@@ -33,6 +33,7 @@ toml = "1"
 png = "0.18"
 icu_normalizer = {version="2.4",default-features=false,features=["compiled_data"]}
 rhai = { version = "1.23", features = ["no_float", "no_module", "only_i64"] }
+discord-rich-presence = "1.2.0"
 
 [features]
 bundled-sdl = ["sdl3/build-from-source-static"]

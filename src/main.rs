@@ -18,6 +18,7 @@ mod options;
 mod packages;
 mod pages;
 mod play_log;
+mod presence;
 mod projection;
 mod quest;
 mod saves;
@@ -195,6 +196,10 @@ fn play_session(
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;
+    // Only for someone actually playing, never for replays or headless jobs.
+    let mut presence = (desktop.is_some() && replay.is_none() && !o.console)
+        .then(presence::Presence::from_env)
+        .flatten();
     let mut controls = controls::Controls::default();
     let mut camera = controls::Camera::default();
     let mut mapper = mapper::Mapper::default();
@@ -328,6 +333,9 @@ fn play_session(
         if !o.console || o.trace {
             view.refresh(&s.memory, &mut file_menu);
             mapper.sync(&mut view);
+            if let Some(p) = &mut presence {
+                p.update(&view);
+            }
             layout = layout_for(&view, &s.memory);
             if !o.console {
                 ui.inspect(
