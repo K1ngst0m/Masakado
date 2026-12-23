@@ -6,7 +6,9 @@ Use **F6 / L3 → Mods** during play. Save before restarting. Each profile has i
 
 RecompLauncher Easy Setup accepts your USA game, an optional Undub archive, PlayStation prompts, an API 1 mod ZIP and a texture ZIP or folder. Payout and Training are optional examples. Under **Startup**, choose **Manage mods** to review packages before playing or **Safe mode** to bypass overrides for one session. Return to **Play** for normal startup.
 
-For standalone use, choose **Install mod** or run these commands with the game closed.
+Open **Mod packages → Install, update or remove → Browse with controller** to pick a ZIP. A matching ID updates its installed copy. **Uninstall mod** removes a managed package. Review pending changes and choose **Apply and restart**. If two packages conflict, your previous setup stays in place. Switch one off and retry.
+
+You can also choose **Install mod** or run these commands with the game closed.
 
 ```sh
 ./masakado --install-mod undub.7z --install-mod playstation_buttons_normal_d3260.zip
@@ -16,7 +18,7 @@ For standalone use, choose **Install mod** or run these commands with the game c
 ./masakado --game game.3ds --safe-mode
 ```
 
-Add `--data DIR` to every command for a portable profile. Installing an API 1 ZIP with the same ID updates its catalog entry. A package from a manually maintained profile keeps its own directory. To disable packages, open **Mod packages**, change the switches and confirm **Apply and restart**. A failed startup offers a chance to correct the selection or start without mods.
+Add `--data DIR` to every command for a portable profile. Packages in a manually maintained profile keep their own directories. A failed startup offers a chance to correct the selection or start without mods.
 
 ## Languages
 
@@ -31,7 +33,7 @@ Available text codes are `en`, `ja`, `zh-Hans`, `ko`, `fr`, `de`, `es`, `it`, `p
 
 ## Textures
 
-HD textures start **off**. Enable the master switch or use `--hd` for one launch. Use `--no-hd` to bypass the library. Choose **Texture Packs** to add a pack from a ZIP or folder, replace it, change categories or remove its installed copy. Keep numbered Google Drive ZIPs together and choose one part. Files must use Citra/Azahar PNG names or mappings in `pack.json`. The IV title ID is `00040000000E5C00`.
+HD textures start **off**. Enable them while applying a pack, turn on the master switch later, or use `--hd` for one launch. Use `--no-hd` to bypass the library. Choose **Texture Packs** to add a pack from a ZIP or folder, replace it, change categories or remove its installed copy. Keep numbered Google Drive ZIPs together and choose one part. Files must use Citra/Azahar PNG names or mappings in `pack.json`. The IV title ID is `00040000000E5C00`.
 
 Only one managed pack is active at a time. With HD enabled and no active pack, Masakado looks in `mods/00040000000E5C00/textures` and falls back to the legacy HD installation. Install a legacy archive again through Texture Packs to get category switches. The importer skips the optional **Digital Haze Filter Removal** directory in 3.1. **Load on first draw** waits for the replacement to decode. Turning this off can briefly show original artwork.
 

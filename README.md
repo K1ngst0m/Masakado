@@ -56,9 +56,9 @@ The archives include a `recomplauncher.json` manifest. RecompLauncher can check 
 Open **F6 / L3 → Mods**. Save your game before applying changes that restart it.
 
 - **Languages** — Choose the PC interface and game text separately. The USA game includes English text. Other game text requires a community translation. Install the original `undub.7z` for Japanese voices and cutscenes. Movies can follow voices or use their own language.
-- **HD textures** — Drop a Citra or Azahar ZIP or folder onto the window, or open **Texture Packs**. Pick the artwork categories you want and turn on **HD textures** separately. The importer supports SMT IV HD 1.2 and 3.1.
+- **HD textures** — Drop a Citra or Azahar ZIP or folder onto the window, or open **Texture Packs**. Choose categories and enable **HD textures** when you’re ready. HD starts off. The importer supports SMT IV HD 1.2 and 3.1.
 - **Button prompts** — Install `playstation_buttons_normal_d3260.zip` for Circle to confirm or `playstation_buttons_flipped_aff36.zip` for Cross. Both work without HD textures. Your custom bindings take priority.
-- **Mod packages** — Use **Install mod** for an API 1 ZIP. Toggle individual packages under **Mod packages**, then choose **Apply and restart**. RecompLauncher also offers these inputs during Easy Setup.
+- **Mod packages** — Open **Mod packages → Install, update or remove** to manage ZIPs with a controller. **In use** shows what loaded. Choose **Apply and restart** to save changes.
 
 See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files, command-line options and safe mode. Third-party packs are separate downloads.
 
