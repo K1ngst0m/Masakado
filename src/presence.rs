@@ -47,7 +47,8 @@ impl Status {
                 next.area = Some(chart.title.clone());
             }
             View::Battle(_) | View::Choice { battle: true, .. } => next.doing = "In battle",
-            View::Mido(_) | View::Scan(_) | View::Book(_) => next.doing = "Fusing demons",
+            View::Mido(_) | View::Scan(_) => next.doing = "Fusing demons",
+            View::Book(_) => next.doing = "Checking the Compendium",
             View::Shop(_) => next.doing = "Shopping",
             _ => (),
         }
@@ -140,8 +141,11 @@ fn publish(client: &mut DiscordIpcClient, status: &Status, since: i64) -> bool {
     if let Some(area) = status.area.as_deref().filter(|a| a.chars().count() >= 2) {
         payload = payload.state(area.chars().take(128).collect::<String>());
     }
-    // Read the reply so responses don't pile up in the socket.
-    client.set_activity(payload).is_ok() && client.recv().is_ok()
+    if client.set_activity(payload).is_err() {
+        return false;
+    }
+    // A rejection also arrives as a readable reply, marked as an error.
+    matches!(client.recv(), Ok((1, reply)) if reply["evt"] != "ERROR")
 }
 
 #[cfg(test)]
@@ -223,5 +227,16 @@ mod tests {
         let again = frame(&mut socket);
         reply(&mut socket);
         assert!(again.contains("Naraku"), "{again}");
+
+        // A rejected activity is not a success: reconnect and send it again.
+        frame(&mut socket);
+        let error = br#"{"evt":"ERROR"}"#;
+        socket.write_all(&1u32.to_le_bytes()).unwrap();
+        socket
+            .write_all(&(error.len() as u32).to_le_bytes())
+            .unwrap();
+        socket.write_all(error).unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
+        assert!(frame(&mut socket).contains("123"));
     }
 }
