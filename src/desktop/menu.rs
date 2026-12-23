@@ -79,10 +79,11 @@ impl Desktop {
         menu.scan_mods(&o.data);
         menu.manager.data = o.data.clone();
         menu.manager.safe = o.safe_mode;
+        menu.manager.load_addons();
         menu.manager.textures.live = self.live_textures.clone();
         menu.manager.mods = self.mod_selection.clone();
         if let Some(path) = self.texture_drop.take() {
-            menu.mods_page = menu.manager.accept_texture_drop(path);
+            menu.mods_page = menu.manager.choose(path);
             if menu.mods_page {
                 menu.index = menu.rows().len() - 1;
             }
@@ -154,64 +155,51 @@ impl Desktop {
                 self.canvas.present();
                 shown = Some(size);
             }
-            if menu.installing {
-                menu.installing = false;
-                menu.notice =
-                    match crate::setup::pick_file(&mut self.events, "Masakado mods", "zip;7z") {
-                        Ok(None) => None,
-                        Ok(Some(path)) => {
-                            menu.notice = Some("Installing mod. Please wait...");
-                            ui.pause_page(&mut pix, &menu, o, self.gamepad());
-                            tex.update(None, pix.data(), 1280 * 4)?;
-                            self.canvas.copy(
-                                &tex,
-                                None,
-                                viewport(size, crate::projection::WIDE),
-                            )?;
-                            self.canvas.present();
-                            let result = std::thread::scope(|scope| {
-                                let job = scope.spawn(|| {
-                                    crate::mods::install(o, &path).map_err(|e| e.to_string())
-                                });
-                                while !job.is_finished() {
-                                    self.events.pump_events();
-                                    std::thread::sleep(std::time::Duration::from_millis(35));
-                                }
-                                job.join()
-                                    .unwrap_or_else(|_| Err("Installer failed".into()))
-                            });
-                            match result {
-                                Ok(m) => {
-                                    if let Some(addon) = m {
-                                        addon.enable(&mut menu.prefs.mods);
-                                    } else {
-                                        let profile = o
-                                            .profile
-                                            .clone()
-                                            .unwrap_or_else(|| o.data.join("profile.toml"));
-                                        if let Ok(selection) =
-                                            crate::packages::Selection::reload(&o.data, &profile)
-                                        {
-                                            menu.manager.mods = selection.clone();
-                                            self.mod_selection = selection;
-                                        }
-                                    }
-                                    menu.scan_mods(&o.data);
-                                    Some("Installed. Resume to save, then restart the game.")
-                                }
-                                Err(e) => {
-                                    log::warn!("Mod installation failed: {e}");
-                                    Some(
-                                        "Install failed. Check the archive version and free space.",
-                                    )
-                                }
-                            }
+            if std::mem::take(&mut menu.manager.picker) {
+                match crate::setup::pick_file(&mut self.events, "Masakado mods", "zip;7z") {
+                    Ok(Some(path)) => {
+                        menu.manager.choose(path);
+                    }
+                    Ok(None) => (),
+                    Err(e) => menu.manager.notice = e.to_string(),
+                }
+                dirty = true;
+                continue;
+            }
+            if let Some(path) = menu.manager.source.take() {
+                menu.manager.notice = "Installing mod. Please wait...".into();
+                ui.pause_page(&mut pix, &menu, o, self.gamepad());
+                tex.update(None, pix.data(), 1280 * 4)?;
+                self.canvas
+                    .copy(&tex, None, viewport(size, crate::projection::WIDE))?;
+                self.canvas.present();
+                let result = std::thread::scope(|scope| {
+                    let job = scope
+                        .spawn(|| crate::mods::legacy(&o.data, &path).map_err(|e| e.to_string()));
+                    while !job.is_finished() {
+                        self.events.pump_events();
+                        std::thread::sleep(std::time::Duration::from_millis(35));
+                    }
+                    job.join()
+                        .unwrap_or_else(|_| Err("Installer failed".into()))
+                });
+                menu.manager.notice.clear();
+                match result {
+                    Ok(Some(addon)) => {
+                        addon.enable(&mut menu.prefs.mods);
+                        menu.scan_mods(&o.data);
+                        menu.manager.load_addons();
+                        menu.manager.page = crate::manager::Page::Mods;
+                        menu.notice = Some("Installed. Resume to save, then restart the game.");
+                    }
+                    Ok(None) => {
+                        menu.manager.page = crate::manager::Page::Mods;
+                        if menu.manager.open_textures() {
+                            menu.manager.import_textures(path);
                         }
-                        Err(e) => {
-                            log::warn!("Mod picker failed: {e}");
-                            Some("Could not open the file picker. Use --install-mod.")
-                        }
-                    };
+                    }
+                    Err(e) => menu.manager.notice = e,
+                }
                 dirty = true;
                 continue;
             }
@@ -242,7 +230,7 @@ impl Desktop {
                 Event::DropFile { filename, .. }
                     if menu.editor.is_none() && menu.backups.is_none() && !menu.confirm =>
                 {
-                    if menu.manager.accept_texture_drop(filename.into()) {
+                    if menu.manager.choose(filename.into()) {
                         menu.mods_page = true;
                         menu.index = menu.rows().len() - 1;
                     }
@@ -307,6 +295,16 @@ impl Desktop {
                 }
             } else {
                 let mut exit = menu.apply(cmd);
+                if let Some(addon) = menu.manager.remove.take() {
+                    match addon.uninstall(&o.data, menu.prefs, self.prefs) {
+                        Ok(()) => return Ok(Exit::Restart),
+                        Err(e) => {
+                            menu.manager.notice = e.to_string();
+                            menu.manager.row = 0;
+                            continue;
+                        }
+                    }
+                }
                 if std::mem::take(&mut menu.manager.apply_packages) {
                     let mut proposed = o.clone();
                     proposed.prefs = menu.prefs;

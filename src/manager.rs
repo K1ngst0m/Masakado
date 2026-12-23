@@ -1,6 +1,11 @@
 //! IV adapter for the shared asynchronous pack manager.
 use crate::settings::{Command, Exit};
-use crate::{i18n as t, packages::Selection};
+use crate::{
+    i18n as t,
+    mods::Addon,
+    packages::{PackageAction, Selection},
+};
+use std::path::PathBuf;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Picker {
     Textures,
@@ -20,6 +25,8 @@ pub enum Page {
     Recovery,
     Packages,
     Apply,
+    Addons,
+    Remove(Addon),
     Textures(packs::Screen),
 }
 pub mod packs {
@@ -41,6 +48,10 @@ pub struct Menu {
     pub notice: String,
     pub dirty: bool,
     pub apply_packages: bool,
+    pub picker: bool,
+    pub source: Option<PathBuf>,
+    pub remove: Option<Addon>,
+    pub addons: Vec<Addon>,
     pub restart: bool,
 }
 impl Menu {
@@ -68,10 +79,69 @@ impl Menu {
         self.page = Page::Packages;
         self.notice = self.mods.failure().unwrap_or_default().into();
     }
+    pub fn load_addons(&mut self) {
+        use Addon::*;
+        self.addons = [Japanese, Normal, Flipped, Hd]
+            .into_iter()
+            .filter(|a| a.installed(&self.data))
+            .collect();
+    }
+
+    fn package_result(&mut self, result: crate::Result<PackageAction>) {
+        self.dirty = true;
+        match result {
+            Ok(PackageAction::Back) => {
+                self.mods.reset();
+                self.page = Page::Mods;
+                self.row = 0;
+            }
+            Ok(PackageAction::Apply) => {
+                self.page = Page::Apply;
+                self.row = 0;
+            }
+            Ok(PackageAction::Picker) => self.picker = true,
+            Ok(PackageAction::Focus(i)) => {
+                self.page = Page::Packages;
+                self.row = i;
+            }
+            Ok(PackageAction::Other(path)) if !self.mods.changed() => self.source = Some(path),
+            Ok(PackageAction::Other(_)) => self.notice = t::PACK_PENDING.into(),
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+
+    pub fn choose(&mut self, path: PathBuf) -> bool {
+        if self.safe || self.mods.failure().is_some() {
+            return false;
+        }
+        if matches!(self.page, Page::Textures(_)) {
+            return self.accept_texture_drop(path);
+        }
+        if !matches!(self.page, Page::Main | Page::Mods | Page::Packages) {
+            return false;
+        }
+        if self.page != Page::Packages {
+            self.packages();
+        }
+        let result = self.mods.import_file(path);
+        self.package_result(result);
+        true
+    }
+
     pub fn rows(&self) -> Vec<(String, String)> {
         match self.page {
             Page::Textures(s) => self.textures.rows(s),
             Page::Packages => self.mods.rows(),
+            Page::Addons => self
+                .addons
+                .iter()
+                .map(|a| (a.label().into(), String::new()))
+                .chain([(t::GO_BACK.into(), String::new())])
+                .collect(),
+            Page::Remove(a) => vec![
+                (t::GO_BACK.into(), String::new()),
+                (t::PACK_REMOVE_RESTART.into(), a.label().into()),
+            ],
             Page::Recovery => vec![
                 ("Mod packages".into(), String::new()),
                 (t::START_WITHOUT_MODS.into(), String::new()),
@@ -89,7 +159,8 @@ impl Menu {
             Page::Textures(s) => self.textures.heading(s),
             Page::Recovery => t::COULD_NOT_LOAD_MODS.into(),
             Page::Apply => t::APPLY_MODS_PROMPT.into(),
-            _ => "Mod packages".into(),
+            Page::Addons | Page::Remove(_) => t::MOD_DELETE.into(),
+            _ => self.mods.title().into(),
         }
     }
     pub fn hint(&self) -> &str {
@@ -103,7 +174,9 @@ impl Menu {
         }
         match self.page {
             Page::Textures(s) => self.textures.hint(s, self.row),
-            Page::Apply => t::RESTARTING_DISCARDS_UNSAVED_PROGRESS,
+            Page::Apply | Page::Remove(_) => t::RESTARTING_DISCARDS_UNSAVED_PROGRESS,
+            Page::Addons => t::MOD_REMOVE_HINT,
+            Page::Packages => self.mods.hint(self.row),
             _ if !self.mods.editable() => t::NO_PACKAGES,
             _ => "Turn packages on or off. Apply to restart.",
         }
@@ -141,16 +214,33 @@ impl Menu {
                 1 => return Some(Exit::Resume),
                 _ => return Some(Exit::Quit),
             },
-            Page::Packages if action == Direction::Back => {
-                self.mods.reset();
+            Page::Packages => {
+                let result = self.mods.command(
+                    &self.data,
+                    self.row,
+                    action == Direction::Back,
+                    action == Direction::Accept,
+                );
+                self.package_result(result);
+            }
+            Page::Addons
+                if action == Direction::Back
+                    || (self.row == self.addons.len() && action == Direction::Accept) =>
+            {
                 self.page = Page::Mods;
+                self.row = 0;
             }
-            Page::Packages if self.row == 0 => {
-                if action == Direction::Accept && self.mods.changed() {
-                    self.page = Page::Apply;
-                }
+            Page::Addons if action == Direction::Accept => {
+                self.page = Page::Remove(self.addons[self.row]);
+                self.row = 0;
             }
-            Page::Packages => self.row = self.mods.toggle(self.row),
+            Page::Remove(_)
+                if action == Direction::Back || (self.row == 0 && action == Direction::Accept) =>
+            {
+                self.page = Page::Addons;
+                self.row = 0;
+            }
+            Page::Remove(a) if action == Direction::Accept => self.remove = Some(a),
             Page::Apply if action == Direction::Back || self.row == 0 => {
                 self.page = Page::Packages;
                 self.row = 0;

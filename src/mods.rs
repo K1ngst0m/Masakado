@@ -75,6 +75,44 @@ impl Addon {
         fs::read_to_string(self.path(data).join("installed.sha256"))
             .is_ok_and(|s| s == self.digest())
     }
+    pub fn label(self) -> &'static str {
+        match self {
+            Japanese => "Undub",
+            Normal => "PS normal",
+            Flipped => "PS flipped",
+            Hd => "HD textures",
+        }
+    }
+
+    pub fn uninstall(self, data: &Path, prefs: Settings, old: Settings) -> Result<()> {
+        let path = self.path(data);
+        if !path.symlink_metadata()?.is_dir() || !self.installed(data) {
+            return Err("The installed add-on changed. Reopen the game first.".into());
+        }
+        let mut batch = Batch::default();
+        batch.protect(&data.join("settings.toml"))?;
+        let mut next = prefs;
+        match self {
+            Japanese => {
+                next.mods.japanese = false;
+                if next.movie_policy == "ja" {
+                    next.movie_policy = "auto";
+                }
+            }
+            Normal if next.mods.buttons == Buttons::Normal => next.mods.buttons = Buttons::Default,
+            Flipped if next.mods.buttons == Buttons::Flipped => {
+                next.mods.buttons = Buttons::Default
+            }
+            Hd => next.mods.hd = false,
+            _ => (),
+        }
+        next.save_changes(old, data)?;
+        let trash = tempfile::tempdir_in(path.parent().ok_or("No add-on directory")?)?;
+        fs::rename(&path, trash.path().join("removed"))?;
+        batch.finish();
+        Ok(())
+    }
+
     pub fn enable(self, p: &mut Selection) {
         match self {
             Japanese => p.japanese = true,
@@ -149,14 +187,26 @@ fn extract_png(file: File, stage: &Path) -> Result<()> {
 
 // Keep exact legacy recognition for the two glyph layouts and Undub.
 // All other texture archives are validated and staged by the shared importer.
-pub fn install(options: &Options, source: &Path) -> Result<Option<Addon>> {
-    if options.safe_mode || options.profile.is_some() {
-        return Err("Open the default mod profile to install packages.".into());
+// Other archives are sent to the shared texture review screen. Never
+// replace an active pack from the generic file picker without review.
+pub fn legacy(data: &Path, source: &Path) -> Result<Option<Addon>> {
+    if source.is_dir() {
+        return Ok(None);
     }
+    if source
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        && zip::ZipArchive::new(File::open(source)?)?.len() > 128
+    {
+        return Ok(None);
+    }
+    let Some((file, addon)) = known(source)? else {
+        return Ok(None);
+    };
     let mut batch = Batch::default();
-    let addon = install_into(&options.data, Some(options), source, &mut batch)?;
+    stage_known(data, file, addon, &mut batch)?;
     batch.finish();
-    Ok(addon)
+    Ok(Some(addon))
 }
 
 fn install_into(

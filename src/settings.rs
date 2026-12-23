@@ -229,6 +229,7 @@ pub enum Row {
     Textures,
     Buttons,
     Install,
+    Remove,
     Interface,
     Text,
     Packages,
@@ -248,7 +249,7 @@ pub const ROWS: [Row; 11] = [
     Row::Mods,
     Row::Quit,
 ];
-const MOD_ROWS: [Row; 10] = [
+const MOD_ROWS: [Row; 11] = [
     Row::Return,
     Row::Voice,
     Row::Textures,
@@ -258,12 +259,12 @@ const MOD_ROWS: [Row; 10] = [
     Row::Interface,
     Row::Text,
     Row::Packages,
+    Row::Remove,
     Row::Packs,
 ];
 pub struct Menu {
     pub manager: crate::manager::Menu,
     pub mods_page: bool,
-    pub installing: bool,
     pub notice: Option<&'static str>,
     pub installed: [bool; 4],
     pub backups: Option<crate::saves::browser::Browser>,
@@ -316,7 +317,6 @@ impl Menu {
             prefs,
             manager: Default::default(),
             mods_page: false,
-            installing: false,
             notice: None,
             installed: [false; 4],
             backups: None,
@@ -400,7 +400,14 @@ impl Menu {
                 self.manager.row = 0;
             }
             Row::Return if accept => self.close_mods(),
-            Row::Install if accept && !self.manager.safe => self.installing = true,
+            Row::Install if accept && !self.manager.safe => {
+                self.manager.packages();
+                self.manager.mods.manage();
+            }
+            Row::Remove if accept && !self.manager.safe => {
+                self.manager.row = 0;
+                self.manager.page = crate::manager::Page::Addons;
+            }
             Row::Packs if accept => {
                 self.manager.open_textures();
             }

@@ -84,6 +84,7 @@ impl Ui {
                     .to_owned(),
                 ),
                 Row::Install => ("Install mod", String::new()),
+                Row::Remove => (crate::i18n::PACK_REMOVE, crate::i18n::ADD_ON_CONTENT.into()),
                 Row::Resume => ("Resume", String::new()),
                 Row::Window => (
                     "Display",
@@ -139,23 +140,6 @@ impl Ui {
                 }
             }
         }
-        if menu.mods_page {
-            self.rect([47, 555, 706, 55], 0, 210);
-            for (i, name) in ["Undub", "HD textures", "PS normal", "PS flipped"]
-                .iter()
-                .enumerate()
-            {
-                let x = 59 + 171 * (i % 2) as i32 * 2;
-                let y = 556 + 26 * (i / 2) as i32;
-                self.iv_text([x, y, 166, 24], 0xffffff, name, 0.);
-                let (msg, color) = if menu.installed[i] {
-                    ("Installed", 0xadff3b)
-                } else {
-                    ("Not installed", 0xc4c4c4)
-                };
-                self.iv_text([x + 163, y, 166, 24], color, msg, 1.);
-            }
-        }
         let ratio = ASPECTS.iter().find(|v| v.1 == o.aspect).map_or("", |a| a.0);
         self.rect([784, 110, 447, 478], 0, 222);
         self.rect([784, 110, 447, 43], 0xffa300, 255);
@@ -196,7 +180,34 @@ impl Ui {
             ("Mapper", key(Pad::ZL)),
             ("Settings", if pad.is_some() { "L3" } else { "F6" }),
         ];
-        for (i, (name, button)) in actions.into_iter().enumerate() {
+        if menu.mods_page {
+            let active = [
+                o.prefs.mods.japanese || o.prefs.movie_policy == "ja",
+                o.prefs.mods.hd && menu.manager.textures.live.mounted().is_some(),
+                o.prefs.mods.buttons == crate::mods::Buttons::Normal,
+                o.prefs.mods.buttons == crate::mods::Buttons::Flipped,
+            ];
+            for (i, name) in ["Undub", "HD textures", "PS normal", "PS flipped"]
+                .into_iter()
+                .enumerate()
+            {
+                let y = 394 + 45 * i as i32;
+                self.iv_text([804, y, 207, 27], 0xffffff, name, 0.);
+                let (message, color) = if active[i] && menu.installed[i] {
+                    (crate::i18n::MOD_NOW, 0xadff3b)
+                } else if menu.installed[i] {
+                    (crate::i18n::IV_INSTALLED, 0xffffff)
+                } else {
+                    (crate::i18n::IV_NOT_INSTALLED, 0xc4c4c4)
+                };
+                self.iv_text([1004, y, 205, 27], color, message, 1.);
+            }
+        }
+        for (i, (name, button)) in actions
+            .into_iter()
+            .take(if menu.mods_page { 2 } else { 6 })
+            .enumerate()
+        {
             let y = 283 + 49 * i as i32;
             self.iv_text([804, y + 6, 262, 30], 0xffffff, name, 0.);
             self.art
@@ -223,6 +234,7 @@ impl Ui {
                     "Normal confirms with Circle, flipped with Cross. Restart to apply."
                 }
                 Row::Install => "Choose a mod ZIP, Undub or PlayStation button archive.",
+                Row::Remove => crate::i18n::MOD_REMOVE_HINT,
                 Row::Resume => "Save settings and return to the game.",
                 Row::Window => "Follow launcher opens fullscreen in Big Picture mode.",
                 Row::Resolution => {
@@ -301,6 +313,18 @@ impl Ui {
         let mut title = "Mod packages".to_owned();
         let mut detail = m.mods.summary();
         let mut info = String::new();
+        if let Some((left, right)) = m.mods.review() {
+            title = crate::i18n::MOD_REVIEW.into();
+            detail = left;
+            info = right;
+        }
+        if matches!(
+            m.page,
+            crate::manager::Page::Addons | crate::manager::Page::Remove(_)
+        ) {
+            title = crate::i18n::ADD_ON_CONTENT.into();
+            detail = crate::i18n::PACK_REMOVE.into();
+        }
         if let crate::manager::Page::Textures(screen) = m.page {
             title = format!(
                 "{}    {}",
