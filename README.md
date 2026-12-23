@@ -1,14 +1,12 @@
 # <img src="scripts/masakado.svg" width="40" height="40" alt=""> Masakado
 
-> 🚧 **WIP** — Single-screen adaptation and performance optimization are ongoing.
-
 Native PC port of *Shin Megami Tensei IV* (真・女神転生IV) for Linux, Steam Deck and Windows.
 
 https://github.com/user-attachments/assets/20f82ba8-b629-4dd1-b60a-d34fb0ec13e3
 
 *The teaser uses the optional SMTIV HD 3.1 pack. [HD textures](#optional-mods) are off by default.*
 
-[Download the preview](https://github.com/K1ngst0m/Masakado/releases) · [Controls and save backups](docs/controls.md) · [Report a problem](https://github.com/K1ngst0m/Masakado/issues)
+[Download Masakado](https://github.com/K1ngst0m/Masakado/releases/latest) · [Controls and save backups](docs/controls.md) · [Report a problem](https://github.com/K1ngst0m/Masakado/issues)
 
 Masakado brings exploration, battles, negotiation and demon fusion onto one widescreen display. It shares [Mido](https://github.com/K1ngst0m/Mido) with [Dagda](https://github.com/K1ngst0m/Dagda), with a separate interface and game profile for *Shin Megami Tensei IV*.
 
@@ -92,7 +90,7 @@ Save clear data to the other slot if you want to keep your pre-ending save. Afte
 
 The Law route has been played from a new game through the final battle, ending movie, credits and clear-data save in recorded chapters on Linux. Both New Game Plus restart types have been checked on separate copies. The other endings and all optional quests have yet to receive the same coverage.
 
-This is an early preview. Heavy areas of Tokyo can still miss frames. If you encounter a crash or get stuck, include the build, platform, location, active quest and steps that led there in your issue. Please keep game files and personal saves out of public reports.
+Busy areas of Tokyo can still drop frames. If you encounter a crash or get stuck, include the build, platform, location, active quest and steps that led there in your issue. Please keep game files and personal saves out of public reports.
 
 ## Building from source
 
