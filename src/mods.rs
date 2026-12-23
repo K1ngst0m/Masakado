@@ -381,13 +381,14 @@ impl Selection {
     }
     #[cfg(test)]
     pub fn pack(self, data: &Path) -> Result<Option<Arc<Pack>>> {
-        self.pack_with(data, None, &mut Default::default())
+        self.pack_with(data, None, &mut Default::default(), None)
     }
     pub fn pack_with(
         self,
         data: &Path,
         profile: Option<&Rules>,
         live: &mut crate::packages::textures::Live,
+        scale: Option<u32>,
     ) -> Result<Option<Arc<Pack>>> {
         println!(
             "voice={} hd={} buttons={}",
@@ -446,12 +447,47 @@ impl Selection {
                 base = Some(buttons);
             }
         }
+        if let (Some(pack), Some(scale)) = (&mut base, scale) {
+            anticipate(data, pack, scale);
+        }
         let pack = base.map(Arc::new);
         if let Some(pack) = pack.as_ref().filter(|_| mounted) {
             live.bind(data, managed.as_ref(), pack);
         }
         Ok(pack)
     }
+}
+
+// Logos, title, Load, recurring prompts and the Tokyo atlas. Later
+// sessions also use the player's actual route and party.
+fn anticipate(data: &Path, pack: &mut Pack, scale: u32) {
+    const START: &[u64] = &[
+        0x3F50DBDF0E8A6268,
+        0xE4CCB90ECAA6A03F,
+        0x32349FEA846AE5B5,
+        0xE9A0F9E08602FC26,
+        0x4E36E9D242B0CB21,
+        0x817F586EDE98CEB9,
+        0xDA35C4FCC6600A06,
+        0x8939FB739EB027F7,
+        0x1E0791643C2EC4B4,
+        0x9A8D2A27F72B5FF3,
+        0xE2FED9056FF2573F,
+        0x18B03949EF535153,
+        0xFD2241EBB6D8FE3A,
+        0x77F5CE479475184E,
+        0x128D257EA47849FA,
+        0xD5924893AE93A3DB,
+        0xBAFBF4434CCFA97F,
+        0x762B725D4DD8528B,
+        0xAFEC12EB81DF244B,
+        0xE2196B9B086BD9E0,
+        0x39EE2DF1631E1B5A,
+        0xC9D75D30CF927706,
+        0x3662119B59A576C4,
+        0x266B19B92B31D2BF,
+    ];
+    mido::mods::prewarm::anticipate(data, pack, scale, START.iter().copied());
 }
 
 #[cfg(test)]

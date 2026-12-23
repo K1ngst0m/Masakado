@@ -139,8 +139,7 @@ pub(crate) fn replacement(
     max_scale: u32,
 ) -> Option<SheetImage> {
     let material = pack.find(pixels, fmt, w, h, &mut Vec::new())?;
-    let image = material.picture(2048)?;
-    material.release();
+    let image = pack.ui_picture(&material, 2048)?;
     let level = image.levels.iter().find(|l| l.width <= w * max_scale)?;
     let scale = level.width.checked_div(w)?;
     if scale == 0 || level.width != w * scale || level.height != h * scale {

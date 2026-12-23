@@ -140,9 +140,12 @@ fn play_session(
     let pack = if o.safe_mode || active.selection.failure().is_some() {
         None
     } else {
-        o.prefs
-            .mods
-            .pack_with(&o.data, active.textures.as_ref(), &mut active.live_textures)?
+        o.prefs.mods.pack_with(
+            &o.data,
+            active.textures.as_ref(),
+            &mut active.live_textures,
+            Some(o.resolution),
+        )?
     };
     let mut s = iv::boot(
         o,
