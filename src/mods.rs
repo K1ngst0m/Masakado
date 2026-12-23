@@ -359,9 +359,14 @@ impl Selection {
     }
     #[cfg(test)]
     pub fn pack(self, data: &Path) -> Result<Option<Arc<Pack>>> {
-        self.pack_with(data, None)
+        self.pack_with(data, None, &mut Default::default())
     }
-    pub fn pack_with(self, data: &Path, profile: Option<&Rules>) -> Result<Option<Arc<Pack>>> {
+    pub fn pack_with(
+        self,
+        data: &Path,
+        profile: Option<&Rules>,
+        live: &mut crate::packages::textures::Live,
+    ) -> Result<Option<Arc<Pack>>> {
         println!(
             "voice={} hd={} buttons={}",
             if self.japanese { "ja" } else { "en" },
@@ -376,9 +381,10 @@ impl Selection {
             ..Default::default()
         };
         let mut base = None;
+        let mut managed = None;
         if self.hd {
             let library = crate::packages::textures::Library::read(data)?;
-            if let Some(entry) = library.packs.iter().find(|p| p.enabled) {
+            if let Some(entry) = library.packs.into_iter().find(|p| p.enabled) {
                 base = entry.open_with(data, profile);
                 println!(
                     "texture_pack={} selected={} indexed={}",
@@ -386,6 +392,7 @@ impl Selection {
                     entry.selected(),
                     base.as_ref().map_or(0, |p| p.counts().0)
                 );
+                managed = Some(entry);
             } else {
                 let loose = zakuro_core::mods::textures(data, crate::iv::TITLE);
                 let mut rules = rules;
@@ -396,6 +403,7 @@ impl Selection {
                     .or_else(|| Pack::open_with(&Hd.path(data), &rules));
             }
         }
+        let mounted = base.is_some();
         if self.buttons != Buttons::Default {
             let overlay = if self.buttons == Buttons::Normal {
                 Normal
@@ -416,7 +424,11 @@ impl Selection {
                 base = Some(buttons);
             }
         }
-        Ok(base.map(Arc::new))
+        let pack = base.map(Arc::new);
+        if let Some(pack) = pack.as_ref().filter(|_| mounted) {
+            live.bind(data, managed.as_ref(), pack);
+        }
+        Ok(pack)
     }
 }
 

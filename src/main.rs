@@ -140,7 +140,9 @@ fn play_session(
     let pack = if o.safe_mode || active.selection.failure().is_some() {
         None
     } else {
-        o.prefs.mods.pack_with(&o.data, active.textures.as_ref())?
+        o.prefs
+            .mods
+            .pack_with(&o.data, active.textures.as_ref(), &mut active.live_textures)?
     };
     let mut s = iv::boot(
         o,
@@ -184,15 +186,6 @@ fn play_session(
     );
     if let Some(d) = desktop.as_mut() {
         d.open_settings |= o.manage_mods || active.selection.failure().is_some();
-        if let Some(pack) = pack.as_ref().filter(|_| o.prefs.mods.hd) {
-            if let Some(entry) = packages::textures::Library::read(&o.data)?
-                .packs
-                .iter()
-                .find(|e| e.enabled)
-            {
-                active.live_textures.bind(entry, pack);
-            }
-        }
         d.live_textures = active.live_textures;
         d.mod_selection = active.selection;
     }
