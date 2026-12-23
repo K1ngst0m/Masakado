@@ -177,6 +177,7 @@ impl Desktop {
                 }
             }
             let work = ready.duration_since(started);
+            self.playback.last_present = Some(done);
             self.playback.measured = (work.as_micros(), done.duration_since(submit).as_micros());
             self.work_time += work;
             self.present_time += done.duration_since(submit);

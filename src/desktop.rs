@@ -60,7 +60,7 @@ pub struct Desktop {
     keyboard_active: bool,
     pads: Option<sdl3::GamepadSubsystem>,
     audio: Option<AudioStreamOwner>,
-    playback: Playback,
+    pub(crate) playback: Playback,
     deadline: Instant,
     fifo: bool,
     cadence: Cadence,

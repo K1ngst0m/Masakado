@@ -203,6 +203,10 @@ fn play_session(
     let mut camera = controls::Camera::default();
     let mut mapper = mapper::Mapper::default();
     let mut last_audio = None;
+    let mut metrics = ::mido::metrics::Trace::open(
+        &o.data,
+        desktop.is_some() && replay.is_some() && o.frames != u64::MAX,
+    )?;
     let mut timing = if desktop.is_some() && developer_env("TIMING").is_some() {
         let mut f = BufWriter::new(fs::File::create(o.data.join("timing.tsv"))?);
         writeln!(f,"frame\tpage\tbetween\tdump\tguest_us\tview_audio_us\tui_us\twork_us\tpresent_us\treserve_ms\tstarved\tskipped\tlate\tinput_us\tcompose_us\tsdl_copy_us\textra\tui_revision\taudio_gap_us\taudio_frames\tavailable_bytes\tratio_ppm\tmidpoint")?;
@@ -473,6 +477,33 @@ fn play_session(
         }
         scene.finish_frame(&o.data, &mut s, frame)?;
         if let Some(d) = desktop.as_mut() {
+            if let Some(trace) = &mut metrics {
+                use ::mido::metrics::{Scene, Tick};
+                use game::View;
+                let scene = match &view {
+                    _ if game::movie(&s.memory) => Scene::Movie,
+                    View::Field(chart, _) if chart.city() => Scene::World,
+                    View::Field(..) => Scene::Field,
+                    View::Battle(_) | View::Choice { battle: true, .. } => Scene::Combat,
+                    View::Mido(_) | View::Scan(_) | View::Book(_) => Scene::Fusion,
+                    View::Title { .. } | View::Files { saving: false, .. } => Scene::Boot,
+                    View::Actions(_) | View::Choice { .. } => Scene::Dialogue,
+                    View::Hidden => Scene::Other,
+                    _ => Scene::Menu,
+                };
+                trace.record(
+                    Tick {
+                        frame,
+                        scene,
+                        between: s.shows_between(),
+                        dump,
+                        start: started,
+                        guest_end,
+                    },
+                    &d.playback,
+                    d.presented,
+                )?;
+            }
             if let Some(f) = &mut timing {
                 let (work, submit, reserve, starved, skipped) = d.timing();
                 let [compose, copy, extra, revision] = d.stages.unwrap_or_default();
@@ -522,6 +553,9 @@ fn play_session(
                 (!dump).then_some(audio_end - started),
             )
         }
+    }
+    if let Some(trace) = metrics {
+        trace.finish()?;
     }
     if let Some(t) = &mut timing {
         t.flush()?
