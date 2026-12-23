@@ -291,15 +291,14 @@ fn stage_known(data: &Path, mut file: File, addon: Addon, batch: &mut Batch) -> 
     let dest = addon.path(data);
     let root = data.join("add-ons");
     fs::create_dir_all(dest.parent().unwrap())?;
-    let stage = tempfile::tempdir_in(root)?;
+    let stage = mido::mods::transaction::Staging::new(&root)?;
     if addon == Japanese {
         extract_voice(file, stage.path())?
     } else {
         extract_png(file, stage.path())?
     }
     fs::write(stage.path().join("installed.sha256"), hash)?;
-    fs::rename(stage.path(), &dest)?;
-    batch.created(dest, hash.into())?;
+    batch.promote(stage.path(), &dest, hash.into())?;
     Ok(addon)
 }
 fn install_textures(data: &Path, source: &Path, batch: &mut Batch) -> Result<Option<Addon>> {
