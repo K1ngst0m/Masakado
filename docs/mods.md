@@ -6,7 +6,7 @@ Use **F6 / L3 → Mods** during play. Save before restarting. Each profile has i
 
 RecompLauncher Easy Setup accepts your USA game, an optional Undub archive, PlayStation prompts, an API 1 mod ZIP and a texture ZIP or folder. Payout and Training are optional examples. Under **Startup**, choose **Manage mods** to review packages before playing or **Safe mode** to bypass overrides for one session. Return to **Play** for normal startup.
 
-Open **Mod packages → Install, update or remove → Browse with controller** to pick a ZIP. A matching ID updates its installed copy. **Uninstall mod** removes a managed package. Review pending changes and choose **Apply and restart**. If two packages conflict, your previous setup stays in place. Switch one off and retry.
+Open **Mod packages → Manage mods → Browse with controller** to pick a ZIP. A matching ID updates its installed copy. **Uninstall mod** removes a managed package. Review pending changes and choose **Apply and restart**. If two packages conflict, your previous setup stays in place. Switch one off and retry. For a missing dependency, enable it first. In **Manage mods → Change load order**, select the required package and move it above the one that needs it.
 
 You can also choose **Install mod** or run these commands with the game closed.
 
