@@ -330,16 +330,20 @@ impl Desktop {
                 }
                 continue;
             };
-            let pending = menu.manager.pending.take();
+            let mut pending = menu.manager.pending.take();
             if !dismiss_error && !o.safe_mode {
                 let mut next = menu.prefs;
                 if pending.is_some() && menu.manager.textures.confirmed_hd {
                     next.mods.hd = true;
                 }
-                if let Err(e) = next.save_changes(self.prefs, &o.data) {
+                let mods_changed = pending.is_some();
+                let saved = next
+                    .save_in(self.prefs, &o.data, pending.as_mut())
+                    .and_then(|_| pending.take().map_or(Ok(()), |batch| batch.finish()));
+                if let Err(e) = saved {
                     log::warn!("Settings were not saved: {e}");
                     menu.backups = None;
-                    if pending.is_some() {
+                    if mods_changed {
                         drop(pending);
                         // Preserve the staged package selection for a retry. A
                         // failed texture import must reopen the old library.
@@ -359,9 +363,6 @@ impl Desktop {
                 }
             } else {
                 menu.prefs = self.prefs;
-            }
-            if let Some(batch) = pending {
-                batch.finish();
             }
             menu.manager.close_textures();
             if !matches!(exit, Exit::Resume) {

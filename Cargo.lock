@@ -1366,6 +1366,7 @@ dependencies = [
  "log",
  "sdl3",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "zakuro-core",

@@ -29,13 +29,12 @@ pub fn default_data() -> Result<PathBuf> {
     Ok(root.ok_or("Supply --data")?.join("masakado"))
 }
 
-fn write(data: &Path, name: &str, contents: &str) -> Result<()> {
+fn stage(data: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
     fs::create_dir_all(data)?;
     let mut tmp = tempfile::NamedTempFile::new_in(data)?;
     tmp.write_all(contents.as_bytes())?;
     tmp.as_file().sync_all()?;
-    tmp.persist(data.join(name))?;
-    Ok(())
+    Ok(tmp)
 }
 
 pub(crate) fn recalled(data: &Path) -> Option<PathBuf> {
@@ -120,7 +119,7 @@ fn select(
     })?;
     let mut doc = DocumentMut::new();
     doc["path"] = value(path.to_str().ok_or("Invalid game filename")?);
-    write(data, "game.toml", &doc.to_string())?;
+    stage(data, &doc.to_string())?.persist(data.join("game.toml"))?;
     Ok(Some((path, code)))
 }
 
@@ -167,7 +166,7 @@ pub fn prepare() -> Result<()> {
     }
     let data = data.map_or_else(default_data, Ok)?;
     let _lock = crate::saves::Session::lock(&data)?;
-    let mut batch = ::mido::mods::transaction::Batch::default();
+    let mut batch = ::mido::mods::transaction::Batch::new(&data);
     if !optional.is_empty() || !extras.is_empty() {
         let old = crate::settings::Settings::load(&data)?;
         let mut next = old;
@@ -220,8 +219,7 @@ pub fn prepare() -> Result<()> {
             }
         }
         if old != next {
-            batch.protect(&data.join("settings.toml"))?;
-            next.save_changes(old, &data)?;
+            next.save_in(old, &data, Some(&mut batch))?;
         }
     }
     let receipt = format!(
@@ -229,9 +227,8 @@ pub fn prepare() -> Result<()> {
         env!("CARGO_PKG_VERSION"),
         iv::CODE
     );
-    batch.protect(&data.join("setup.json"))?;
-    write(&data, "setup.json", &receipt)?;
-    batch.finish();
+    batch.publish(&data.join("setup.json"), stage(&data, &receipt)?)?;
+    batch.finish()?;
     println!("progress 1 Ready");
     Ok(())
 }

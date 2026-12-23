@@ -89,8 +89,7 @@ impl Addon {
         if !path.symlink_metadata()?.is_dir() || !self.installed(data) {
             return Err("The installed add-on changed. Reopen the game first.".into());
         }
-        let mut batch = Batch::default();
-        batch.protect(&data.join("settings.toml"))?;
+        let mut batch = Batch::new(data);
         let mut next = prefs;
         match self {
             Japanese => {
@@ -106,10 +105,9 @@ impl Addon {
             Hd => next.mods.hd = false,
             _ => (),
         }
-        next.save_changes(old, data)?;
-        let trash = tempfile::tempdir_in(path.parent().ok_or("No add-on directory")?)?;
-        fs::rename(&path, trash.path().join("removed"))?;
-        batch.finish();
+        next.save_in(old, data, Some(&mut batch))?;
+        batch.retire(path, self.digest().into())?;
+        batch.finish()?;
         Ok(())
     }
 
@@ -222,11 +220,11 @@ pub fn inspect_extra(
 
 impl VerifiedAddon {
     pub fn apply(&self, data: &Path, mut prefs: Settings, old: Settings) -> Result<()> {
-        let mut batch = Batch::default();
+        let mut batch = Batch::new(data);
         stage_known(data, self.file.try_clone()?, self.kind, &mut batch)?;
         self.kind.enable(&mut prefs.mods);
-        prefs.save_changes(old, data)?;
-        batch.finish();
+        prefs.save_in(old, data, Some(&mut batch))?;
+        batch.finish()?;
         Ok(())
     }
 }
@@ -301,7 +299,7 @@ fn stage_known(data: &Path, mut file: File, addon: Addon, batch: &mut Batch) -> 
     }
     fs::write(stage.path().join("installed.sha256"), hash)?;
     fs::rename(stage.path(), &dest)?;
-    batch.created(dest, "installed.sha256", hash.into());
+    batch.created(dest, hash.into())?;
     Ok(addon)
 }
 fn install_textures(data: &Path, source: &Path, batch: &mut Batch) -> Result<Option<Addon>> {
@@ -312,7 +310,7 @@ pub fn import(data: &Path, files: &[PathBuf]) -> Result<()> {
     let _lock = crate::saves::Session::acquire(data)?;
     let old = Settings::load(data)?;
     let mut prefs = old;
-    let mut batch = Batch::default();
+    let mut batch = Batch::new(data);
     let game = crate::setup::recalled(data);
     for file in files {
         let options = game.as_ref().map(|p| Options {
@@ -328,10 +326,9 @@ pub fn import(data: &Path, files: &[PathBuf]) -> Result<()> {
         }
     }
     if prefs != old {
-        batch.protect(&data.join("settings.toml"))?;
-        prefs.save_changes(old, data)?;
+        prefs.save_in(old, data, Some(&mut batch))?;
     }
-    batch.finish();
+    batch.finish()?;
     Ok(())
 }
 

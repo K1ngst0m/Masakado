@@ -129,7 +129,16 @@ impl Settings {
         Ok(p)
     }
 
+    #[cfg(test)]
     pub fn save_changes(self, old: Self, data: &Path) -> Result<()> {
+        self.save_in(old, data, None)
+    }
+    pub fn save_in(
+        self,
+        old: Self,
+        data: &Path,
+        batch: Option<&mut ::mido::mods::transaction::Batch>,
+    ) -> Result<()> {
         if self == old {
             return Ok(());
         }
@@ -176,7 +185,11 @@ impl Settings {
         let mut tmp = tempfile::NamedTempFile::new_in(data)?;
         tmp.write_all(d.to_string().as_bytes())?;
         tmp.as_file().sync_all()?;
-        tmp.persist(data.join("settings.toml"))?;
+        if let Some(batch) = batch {
+            batch.publish(&data.join("settings.toml"), tmp)?;
+        } else {
+            tmp.persist(data.join("settings.toml"))?;
+        }
         Ok(())
     }
 

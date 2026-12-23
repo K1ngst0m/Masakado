@@ -197,6 +197,9 @@ impl Options {
             return Ok(None);
         }
         let data = data.map_or_else(crate::setup::default_data, Ok)?;
+        if !verify {
+            crate::saves::Session::recover_mods(&data)?;
+        }
         let interactive = !headless && !console && replay.is_none() && !safe_mode && !verify;
         let mut prefs = if interactive {
             Settings::load(&data).unwrap_or_else(|e| {
