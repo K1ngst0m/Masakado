@@ -55,42 +55,9 @@ impl Desktop {
         let Some(stream) = &self.audio else {
             return Ok(());
         };
-        if samples.is_empty() {
-            return Ok(());
-        }
-        // Keep the reserve and drift controller in units of wall time.
-        let speed = if self.fast { 2 } else { 1 };
-        let queued = stream.queued_bytes()? as usize / STEREO_BYTES / speed;
-        self.playback.low = self.playback.playing && queued < PREBUFFER / 2;
-        self.playback.reserve = self
-            .playback
-            .playing
-            .then(|| Duration::from_secs_f64(queued as f64 / AUDIO_SAMPLE_RATE as f64));
-        // The resampler retains a handful of input samples even when the
-        // device has run out of playable output.
-        if self.stages.is_some() || (self.playback.playing && queued < PREBUFFER) {
-            self.playback.available = stream.available_bytes()?;
-        }
-        if self.playback.playing && queued < PREBUFFER && self.playback.available == 0 {
-            self.playback.starved += 1;
-            log::debug!("Playback starved after {} pictures", self.presented);
-            stream.pause()?;
-            self.playback.playing = false;
-        }
-        if self.playback.playing {
-            let ratio = self.playback.ratio(queued);
-            self.playback.ratio_ppm = ((ratio - 1.) * 1e6).round() as i32;
-            set_frequency(stream, ratio * speed as f32)?;
-        }
-        if queued < MAX_BUFFER {
-            stream.put_data_i16(samples.as_flattened())?;
-        } else {
-            self.playback.discarded += samples.len() as u64;
-        }
-        if !self.playback.playing && queued + samples.len() / speed >= self.playback.target() {
-            stream.resume()?;
-            self.playback.playing = true;
-        }
+        let speed = if self.fast { 2. } else { 1. };
+        self.playback
+            .push_audio(stream, samples, speed, 0, self.stages.is_some())?;
         Ok(())
     }
 

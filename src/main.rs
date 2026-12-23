@@ -565,10 +565,7 @@ fn play_session(
     if let Some(d) = desktop.as_ref() {
         d.summary();
     }
-    if let Some(pack) = pack {
-        let (indexed, decoded) = pack.counts();
-        println!("texture_keys={indexed} decoded={decoded}");
-    }
+    ::mido::metrics::texture_summary(pack.as_deref());
     let stats = &s.recompiled.as_mut().unwrap().plugin_state().unwrap().0;
     println!("completed={} raw={} direct={} interpreted={} unmapped={} interpolated={between} cameras={} projections={} audio_samples={audio} pcm_sha256={}",completed,o.raw,s.recompiled_instructions,s.interpreted_instructions,s.memory.fault_summary().len(),stats[1],stats[2],if o.headless||o.trace{format!("{:x}",pcm.finalize())}else{"off".to_string()});
     if s.recompiled_instructions == 0
