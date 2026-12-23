@@ -193,7 +193,11 @@ impl Ui {
             {
                 let y = 394 + 45 * i as i32;
                 self.iv_text([804, y, 207, 27], 0xffffff, name, 0.);
-                let (message, color) = if active[i] && menu.installed[i] {
+                let (message, color) = if active[i]
+                    && menu.installed[i]
+                    && !menu.manager.safe
+                    && menu.manager.mods.failure().is_none()
+                {
                     (crate::i18n::MOD_NOW, 0xadff3b)
                 } else if menu.installed[i] {
                     (crate::i18n::IV_INSTALLED, 0xffffff)
@@ -324,6 +328,11 @@ impl Ui {
         ) {
             title = crate::i18n::ADD_ON_CONTENT.into();
             detail = crate::i18n::PACK_REMOVE.into();
+        }
+        if let crate::manager::Page::Install(addon) = m.page {
+            title = crate::i18n::MOD_REVIEW.into();
+            detail = addon.label().into();
+            info = format!("{}   {}", crate::i18n::MOD_NEXT, crate::i18n::ON);
         }
         if let crate::manager::Page::Textures(screen) = m.page {
             title = format!(

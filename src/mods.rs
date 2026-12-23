@@ -185,28 +185,66 @@ fn extract_png(file: File, stage: &Path) -> Result<()> {
     Ok(())
 }
 
-// Keep exact legacy recognition for the two glyph layouts and Undub.
-// All other texture archives are validated and staged by the shared importer.
-// Other archives are sent to the shared texture review screen. Never
-// replace an active pack from the generic file picker without review.
-pub fn legacy(data: &Path, source: &Path) -> Result<Option<Addon>> {
-    if source.is_dir() {
-        return Ok(None);
-    }
-    if source
+// Identify the three legacy releases by digest, never filename. Their
+// lengths let ordinary texture ZIPs bypass the staging copy entirely.
+pub struct VerifiedAddon {
+    pub kind: Addon,
+    file: File,
+}
+
+pub fn inspect_extra(
+    data: &Path,
+    source: &Path,
+    mut file: File,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<VerifiedAddon>> {
+    use std::io::{Read, Write};
+    let seven = source
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-        && zip::ZipArchive::new(File::open(source)?)?.len() > 128
-    {
-        return Ok(None);
+        .is_some_and(|s| s.eq_ignore_ascii_case("7z"));
+    let len = file.metadata()?.len();
+    if matches!(len, 515_810 | 520_276 | 540_773_265) {
+        file.rewind()?;
+        let mut input = file.take(len + 1);
+        // No user-visible path. Cancellation, Back, and a failed write all
+        // drop the private copy. Apply uses exactly the bytes we reviewed.
+        let mut staged = tempfile::tempfile_in(data)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            if cancel() {
+                return Err("Cancelled".into());
+            }
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            staged.write_all(&buf[..n])?;
+        }
+        let digest = format!("{:x}", hash.finalize());
+        if let Some(kind) = [Japanese, Normal, Flipped]
+            .into_iter()
+            .find(|a| a.digest() == digest)
+        {
+            return Ok(Some(VerifiedAddon { kind, file: staged }));
+        }
     }
-    let Some((file, addon)) = known(source)? else {
-        return Ok(None);
-    };
-    let mut batch = Batch::default();
-    stage_known(data, file, addon, &mut batch)?;
-    batch.finish();
-    Ok(Some(addon))
+    if seven {
+        return Err("Unsupported or incomplete Undub archive".into());
+    }
+    Ok(None)
+}
+
+impl VerifiedAddon {
+    pub fn apply(&self, data: &Path, mut prefs: Settings, old: Settings) -> Result<()> {
+        let mut batch = Batch::default();
+        stage_known(data, self.file.try_clone()?, self.kind, &mut batch)?;
+        self.kind.enable(&mut prefs.mods);
+        prefs.save_changes(old, data)?;
+        batch.finish();
+        Ok(())
+    }
 }
 
 fn install_into(

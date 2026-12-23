@@ -26,6 +26,7 @@ pub enum Page {
     Packages,
     Apply,
     Addons,
+    Install(Addon),
     Remove(Addon),
     Textures(packs::Screen),
 }
@@ -49,7 +50,8 @@ pub struct Menu {
     pub dirty: bool,
     pub apply_packages: bool,
     pub picker: bool,
-    pub source: Option<PathBuf>,
+    pub apply_extra: bool,
+    pub archive: Option<crate::mods::VerifiedAddon>,
     pub remove: Option<Addon>,
     pub addons: Vec<Addon>,
     pub pending: Option<::mido::mods::transaction::Batch>,
@@ -105,9 +107,29 @@ impl Menu {
                 self.page = Page::Packages;
                 self.row = i;
             }
-            Ok(PackageAction::Other(path)) if !self.mods.changed() => self.source = Some(path),
-            Ok(PackageAction::Other(_)) => self.notice = t::PACK_PENDING.into(),
+            Ok(PackageAction::Other(path)) if !self.mods.changed() => {
+                self.page = Page::Mods;
+                if self.open_textures() {
+                    self.import_textures(path);
+                }
+            }
+            Ok(PackageAction::Extra(archive)) if !self.mods.changed() => {
+                self.page = Page::Install(archive.kind);
+                self.row = 0;
+                self.archive = Some(archive);
+            }
+            Ok(PackageAction::Other(_) | PackageAction::Extra(_)) => {
+                self.notice = t::PACK_PENDING.into()
+            }
             Err(e) => self.notice = e.to_string(),
+        }
+    }
+
+    pub fn poll_file(&mut self) {
+        if self.page == Page::Packages {
+            if let Some(result) = self.mods.poll_file() {
+                self.package_result(result);
+            }
         }
     }
 
@@ -124,7 +146,7 @@ impl Menu {
         if self.page != Page::Packages {
             self.packages();
         }
-        let result = self.mods.import_file(path);
+        let result = self.mods.import_file(&self.data, path);
         self.package_result(result);
         true
     }
@@ -139,6 +161,10 @@ impl Menu {
                 .map(|a| (a.label().into(), String::new()))
                 .chain([(t::GO_BACK.into(), String::new())])
                 .collect(),
+            Page::Install(a) => vec![
+                (t::GO_BACK.into(), String::new()),
+                (t::APPLY_AND_RESTART.into(), a.label().into()),
+            ],
             Page::Remove(a) => vec![
                 (t::GO_BACK.into(), String::new()),
                 (t::PACK_REMOVE_RESTART.into(), a.label().into()),
@@ -160,6 +186,7 @@ impl Menu {
             Page::Textures(s) => self.textures.heading(s),
             Page::Recovery => t::COULD_NOT_LOAD_MODS.into(),
             Page::Apply => t::APPLY_MODS_PROMPT.into(),
+            Page::Install(_) => t::MOD_REVIEW.into(),
             Page::Addons | Page::Remove(_) => t::MOD_DELETE.into(),
             _ => self.mods.title().into(),
         }
@@ -175,7 +202,9 @@ impl Menu {
         }
         match self.page {
             Page::Textures(s) => self.textures.hint(s, self.row),
-            Page::Apply | Page::Remove(_) => t::RESTARTING_DISCARDS_UNSAVED_PROGRESS,
+            Page::Apply | Page::Install(_) | Page::Remove(_) => {
+                t::RESTARTING_DISCARDS_UNSAVED_PROGRESS
+            }
             Page::Addons => t::MOD_REMOVE_HINT,
             Page::Packages => self.mods.hint(self.row),
             _ if !self.mods.editable() => t::NO_PACKAGES,
@@ -234,6 +263,17 @@ impl Menu {
             Page::Addons if action == Direction::Accept => {
                 self.page = Page::Remove(self.addons[self.row]);
                 self.row = 0;
+            }
+            Page::Install(_)
+                if action == Direction::Back || (self.row == 0 && action == Direction::Accept) =>
+            {
+                self.archive = None;
+                self.page = Page::Packages;
+                self.mods.manage();
+                self.row = 0;
+            }
+            Page::Install(_) if action == Direction::Accept => {
+                self.apply_extra = self.archive.is_some();
             }
             Page::Remove(_)
                 if action == Direction::Back || (self.row == 0 && action == Direction::Accept) =>

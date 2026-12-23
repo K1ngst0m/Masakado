@@ -104,6 +104,7 @@ impl Desktop {
         let mut shown = None;
         log::debug!("Settings opened");
         loop {
+            menu.manager.poll_file();
             menu.manager.poll_textures();
             if let Some(kind) = menu.manager.textures.picker.take() {
                 let pattern = if kind == crate::manager::Picker::Folder {
@@ -166,16 +167,20 @@ impl Desktop {
                 dirty = true;
                 continue;
             }
-            if let Some(path) = menu.manager.source.take() {
-                menu.manager.notice = "Installing mod. Please wait...".into();
+            if std::mem::take(&mut menu.manager.apply_extra) {
+                let archive = menu.manager.archive.as_ref().ok_or("Missing add-on")?;
+                menu.manager.notice = crate::i18n::READING.into();
                 ui.pause_page(&mut pix, &menu, o, self.gamepad());
                 tex.update(None, pix.data(), 1280 * 4)?;
                 self.canvas
                     .copy(&tex, None, viewport(size, crate::projection::WIDE))?;
                 self.canvas.present();
                 let result = std::thread::scope(|scope| {
+                    let prefs = menu.prefs;
+                    let old = self.prefs;
+                    let dir = &o.data;
                     let job = scope
-                        .spawn(|| crate::mods::legacy(&o.data, &path).map_err(|e| e.to_string()));
+                        .spawn(move || archive.apply(dir, prefs, old).map_err(|e| e.to_string()));
                     while !job.is_finished() {
                         self.events.pump_events();
                         std::thread::sleep(std::time::Duration::from_millis(35));
@@ -185,20 +190,11 @@ impl Desktop {
                 });
                 menu.manager.notice.clear();
                 match result {
-                    Ok(Some(addon)) => {
-                        addon.enable(&mut menu.prefs.mods);
-                        menu.scan_mods(&o.data);
-                        menu.manager.load_addons();
-                        menu.manager.page = crate::manager::Page::Mods;
-                        menu.notice = Some("Installed. Resume to save, then restart the game.");
+                    Ok(()) => return Ok(Exit::Restart),
+                    Err(e) => {
+                        menu.manager.notice = e;
+                        menu.manager.row = 0;
                     }
-                    Ok(None) => {
-                        menu.manager.page = crate::manager::Page::Mods;
-                        if menu.manager.open_textures() {
-                            menu.manager.import_textures(path);
-                        }
-                    }
-                    Err(e) => menu.manager.notice = e,
                 }
                 dirty = true;
                 continue;

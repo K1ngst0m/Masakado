@@ -2,6 +2,8 @@
 use crate::iv::{CODE as CODE_SHA, TITLE};
 const TITLE_NAME: &str = "Masakado USA";
 const ARCHIVE: bool = false;
+const EXTRA_EXTENSIONS: &[&str] = &["7z"];
+use crate::mods::{inspect_extra, VerifiedAddon as Extra};
 const FONTS: &[&str] = &[
     "gmaru_9_9",
     "rodin_12_12",
