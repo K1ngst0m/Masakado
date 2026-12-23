@@ -354,8 +354,11 @@ impl Ui {
             );
             (detail, info) = m.textures.summary(screen).unwrap_or_default();
         }
-        if m.page == crate::manager::Page::Packages && m.mods.changed() && !m.notice.is_empty() {
-            info = crate::i18n::MOD_NO_CHANGE.into();
+        if m.page == crate::manager::Page::Packages {
+            if let Some(action) = m.mods.retry_hint(&m.notice) {
+                detail = crate::i18n::MOD_NO_CHANGE.into();
+                info = action.into();
+            }
         }
         self.iv_text([795, 128, 420, 33], 0xffae00, &title, 0.);
         self.iv_text([795, 183, 420, 30], 0xffffff, &detail, 0.);
