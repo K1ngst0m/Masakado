@@ -39,15 +39,7 @@ impl Desktop {
     }
 
     pub fn request_sample(&mut self, gpu: &mut zakuro_gpu::Gpu) {
-        if self.fast {
-            gpu.display_phase(None, Some(false));
-            return;
-        }
-        let paced = self.cadence.period.is_some();
-        let request =
-            (!paced || self.cadence.pending == 0).then(|| paced && self.cadence.request());
-        let phase = self.cadence.sample_phase();
-        gpu.display_phase(phase, request);
+        self.cadence.request_sample(gpu, self.fast);
     }
 
     pub fn midpoint(&self) -> bool {

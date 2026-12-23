@@ -66,16 +66,7 @@ impl Default for Settings {
         }
     }
 }
-pub(crate) fn steam_deck() -> bool {
-    if std::env::var("SteamDeck").as_deref() == Ok("1") {
-        return true;
-    }
-    // Desktop launches outside Steam may have no SteamDeck environment flag.
-    cfg!(target_os = "linux")
-        && fs::read_to_string("/sys/class/dmi/id/product_name")
-            .is_ok_and(|s| matches!(s.trim(), "Jupiter" | "Galileo"))
-        && fs::read_to_string("/sys/class/dmi/id/sys_vendor").is_ok_and(|s| s.trim() == "Valve")
-}
+pub(crate) use ::mido::pacing::steam_deck;
 
 fn document(data: &Path) -> Result<DocumentMut> {
     let path = data.join("settings.toml");
