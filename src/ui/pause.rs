@@ -28,8 +28,13 @@ impl Ui {
         self.rect([0, 0, 1280, 720], 0, 118);
         self.rect([0, 17, 1280, 60], 0, 247);
         self.rect([0, 77, 1280, 3], 0xffa300, 255);
+        // Host menus keep their physical bindings when gameplay is remapped.
+        // Show the current button preset until the confirmed restart.
+        let navigation =
+            crate::desktop::bindings::Bindings::default().with_buttons(o.prefs.mods.buttons.name());
+        let keys = [Pad::A, Pad::B].map(|p| navigation.legend(p, pad));
         if menu.manager.active() {
-            self.mod_manager(&menu.manager, menu.prefs.mods.hd);
+            self.mod_manager(&menu.manager, menu.prefs.mods.hd, keys);
             return;
         }
         self.iv_text(
@@ -155,8 +160,8 @@ impl Ui {
         let p_bindings = menu.prefs.bindings;
         let key = |p| p_bindings.legend(p, pad);
         let actions = [
-            ("Confirm", key(Pad::A)),
-            ("Back", key(Pad::B)),
+            ("Confirm", keys[0]),
+            ("Back", keys[1]),
             (
                 "Show controls",
                 if pad.is_none() {
@@ -213,12 +218,7 @@ impl Ui {
             .enumerate()
         {
             let y = 283 + 49 * i as i32;
-            self.iv_text([804, y + 6, 262, 30], 0xffffff, name, 0.);
-            self.art
-                .sprite(&mut self.canvas, "buttonhelp", 0, 2, [1094, y, 112, 41], 1.);
-            if !self.button_glyph(button, [1099, y + 2, 102, 37], 0, false) {
-                self.iv_text([1099, y + 6, 102, 29], 0, button, 0.5);
-            }
+            self.menu_key(y, name, button);
         }
         let help = if let Some(message) = menu.notice {
             message
@@ -229,7 +229,7 @@ impl Ui {
                 Row::Interface => "Choose the interface language. Restart to apply.",
                 Row::Text => "Other languages require a matching game text package.",
                 Row::Packages => "Turn packages on or off. Apply to restart.",
-                Row::Packs => "Install and manage packs here. Enable HD textures separately.",
+                Row::Packs => crate::i18n::IV_INSTALL_AND_MANAGE_PACKS_HERE,
                 Row::Mods => "Install mods or choose voices, textures and button icons.",
                 Row::Return => "Changes take effect on the next launch.",
                 Row::Movies | Row::Voice => "Japanese voices and movies require Undub.",
@@ -287,7 +287,15 @@ impl Ui {
 }
 
 impl Ui {
-    fn mod_manager(&mut self, m: &crate::manager::Menu, hd: bool) {
+    fn menu_key(&mut self, y: i32, name: &str, button: &str) {
+        self.iv_text([804, y + 6, 262, 30], 0xffffff, name, 0.);
+        self.art
+            .sprite(&mut self.canvas, "buttonhelp", 0, 2, [1094, y, 112, 41], 1.);
+        if !self.button_glyph(button, [1099, y + 2, 102, 37], 0, false) {
+            self.iv_text([1099, y + 6, 102, 29], 0, button, 0.5);
+        }
+    }
+    fn mod_manager(&mut self, m: &crate::manager::Menu, hd: bool, keys: [&str; 2]) {
         self.iv_text([48, 27, 1080, 40], 0xffae00, &m.heading(), 0.);
         let rows = m.rows();
         self.silver_paper([47, TOP - 7, 706, STEP * rows.len() as i32 + 14]);
@@ -314,11 +322,11 @@ impl Ui {
             }
         }
         self.rect([784, 110, 447, 206], 0, 225);
-        let mut title = "Mod packages".to_owned();
+        let mut title = crate::i18n::IV_MOD_PACKAGES.to_owned();
         let mut detail = m.mods.summary();
         let mut info = String::new();
         if let Some((left, right)) = m.mods.review() {
-            title = crate::i18n::MOD_REVIEW.into();
+            title = m.mods.title().into();
             detail = left;
             info = right;
         }
@@ -337,7 +345,7 @@ impl Ui {
         if let crate::manager::Page::Textures(screen) = m.page {
             title = format!(
                 "{}    {}",
-                crate::i18n::TEXTURE_PACKS,
+                crate::i18n::IV_HD_TEXTURES,
                 if hd {
                     crate::i18n::ON
                 } else {
@@ -346,15 +354,19 @@ impl Ui {
             );
             (detail, info) = m.textures.summary(screen).unwrap_or_default();
         }
+        if m.page == crate::manager::Page::Packages && m.mods.changed() && !m.notice.is_empty() {
+            info = crate::i18n::MOD_NO_CHANGE.into();
+        }
         self.iv_text([795, 128, 420, 33], 0xffae00, &title, 0.);
         self.iv_text([795, 183, 420, 30], 0xffffff, &detail, 0.);
         self.iv_text([795, 233, 420, 30], 0xffffff, &info, 0.);
+        self.rect([784, 329, 447, 119], 0, 225);
+        self.menu_key(342, crate::i18n::SELECT, keys[0]);
+        if m.page != crate::manager::Page::Recovery {
+            self.menu_key(393, crate::i18n::BACK, keys[1]);
+        }
         self.silver_paper([47, 613, 1184, 72]);
-        let hint = match m.hint() {
-            crate::i18n::ENTER_SELECT_F1_RESUME => "Enter   Select      Esc   Back",
-            text => text,
-        };
-        self.iv_text([68, 631, 1143, 32], 0, hint, 0.);
+        self.iv_text([68, 631, 1143, 32], 0, m.hint(), 0.);
     }
     fn bind_page(
         &mut self,

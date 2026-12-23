@@ -196,33 +196,17 @@ pub fn inspect_extra(
     data: &Path,
     source: &Path,
     mut file: File,
-    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(u8) -> bool,
 ) -> Result<Option<VerifiedAddon>> {
-    use std::io::{Read, Write};
     let seven = source
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("7z"));
     let len = file.metadata()?.len();
     if matches!(len, 515_810 | 520_276 | 540_773_265) {
-        file.rewind()?;
-        let mut input = file.take(len + 1);
         // No user-visible path. Cancellation, Back, and a failed write all
         // drop the private copy. Apply uses exactly the bytes we reviewed.
         let mut staged = tempfile::tempfile_in(data)?;
-        let mut hash = Sha256::new();
-        let mut buf = vec![0u8; 256 * 1024];
-        loop {
-            if cancel() {
-                return Err("Cancelled".into());
-            }
-            let n = input.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-            staged.write_all(&buf[..n])?;
-        }
-        let digest = format!("{:x}", hash.finalize());
+        let digest = ::mido::mods::browser::read_archive(&mut file, len, &mut staged, progress)?;
         if let Some(kind) = [Japanese, Normal, Flipped]
             .into_iter()
             .find(|a| a.digest() == digest)

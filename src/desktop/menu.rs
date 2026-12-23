@@ -104,6 +104,7 @@ impl Desktop {
         let mut shown = None;
         log::debug!("Settings opened");
         loop {
+            menu.manager.textures.hd_off = !menu.prefs.mods.hd;
             menu.manager.poll_file();
             menu.manager.poll_textures();
             if let Some(kind) = menu.manager.textures.picker.take() {
@@ -312,6 +313,7 @@ impl Desktop {
                         Err(e) => {
                             menu.manager.notice = e.to_string();
                             menu.manager.page = crate::manager::Page::Packages;
+                            menu.manager.row = 0;
                         }
                     }
                 }
@@ -330,7 +332,11 @@ impl Desktop {
             };
             let pending = menu.manager.pending.take();
             if !dismiss_error && !o.safe_mode {
-                if let Err(e) = menu.prefs.save_changes(self.prefs, &o.data) {
+                let mut next = menu.prefs;
+                if pending.is_some() && menu.manager.textures.confirmed_hd {
+                    next.mods.hd = true;
+                }
+                if let Err(e) = next.save_changes(self.prefs, &o.data) {
                     log::warn!("Settings were not saved: {e}");
                     menu.backups = None;
                     if pending.is_some() {
