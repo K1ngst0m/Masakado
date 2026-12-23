@@ -52,7 +52,7 @@ pub struct Menu {
     pub source: Option<PathBuf>,
     pub remove: Option<Addon>,
     pub addons: Vec<Addon>,
-    pub restart: bool,
+    pub pending: Option<::mido::mods::transaction::Batch>,
 }
 impl Menu {
     fn can_manage_packs(&self) -> bool {
@@ -64,8 +64,9 @@ impl Menu {
     fn pack_row(&self) -> usize {
         0
     }
-    fn finish_packs(&mut self) {
-        self.restart = true;
+    fn finish_packs(&mut self, batch: ::mido::mods::transaction::Batch) -> crate::Result<()> {
+        self.pending = Some(batch);
+        Ok(())
     }
     fn touch(&mut self) {
         self.dirty = true;
@@ -248,7 +249,7 @@ impl Menu {
             Page::Apply if action == Direction::Accept => self.apply_packages = true,
             _ => (),
         }
-        self.restart.then_some(Exit::Restart)
+        self.pending.is_some().then_some(Exit::Restart)
     }
 }
 

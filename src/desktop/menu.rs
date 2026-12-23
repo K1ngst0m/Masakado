@@ -309,7 +309,10 @@ impl Desktop {
                     let mut proposed = o.clone();
                     proposed.prefs = menu.prefs;
                     match menu.manager.mods.apply(&proposed) {
-                        Ok(()) => exit = Some(Exit::Restart),
+                        Ok(batch) => {
+                            menu.manager.pending = Some(batch);
+                            exit = Some(Exit::Restart);
+                        }
                         Err(e) => {
                             menu.manager.notice = e.to_string();
                             menu.manager.page = crate::manager::Page::Packages;
@@ -329,15 +332,34 @@ impl Desktop {
                 }
                 continue;
             };
+            let pending = menu.manager.pending.take();
             if !dismiss_error && !o.safe_mode {
                 if let Err(e) = menu.prefs.save_changes(self.prefs, &o.data) {
                     log::warn!("Settings were not saved: {e}");
                     menu.backups = None;
-                    menu.error = true;
+                    if pending.is_some() {
+                        drop(pending);
+                        // Preserve the staged package selection for a retry. A
+                        // failed texture import must reopen the old library.
+                        if matches!(menu.manager.page, crate::manager::Page::Textures(_)) {
+                            menu.manager.close_textures();
+                            menu.manager.page = crate::manager::Page::Mods;
+                            menu.manager.open_textures();
+                        } else {
+                            menu.manager.page = crate::manager::Page::Packages;
+                            menu.manager.row = 0;
+                        }
+                        menu.manager.notice = crate::i18n::COULD_NOT_WRITE_SETTINGS.into();
+                    } else {
+                        menu.error = true;
+                    }
                     continue;
                 }
             } else {
                 menu.prefs = self.prefs;
+            }
+            if let Some(batch) = pending {
+                batch.finish();
             }
             menu.manager.close_textures();
             if !matches!(exit, Exit::Resume) {
