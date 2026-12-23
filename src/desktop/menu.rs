@@ -171,7 +171,7 @@ impl Desktop {
                             self.canvas.present();
                             let result = std::thread::scope(|scope| {
                                 let job = scope.spawn(|| {
-                                    crate::mods::install(&o.data, &path).map_err(|e| e.to_string())
+                                    crate::mods::install(o, &path).map_err(|e| e.to_string())
                                 });
                                 while !job.is_finished() {
                                     self.events.pump_events();

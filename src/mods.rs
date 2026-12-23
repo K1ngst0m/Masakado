@@ -1,6 +1,7 @@
 //! Supported add-ons are installed per profile. Archives are identified by
 //! contents. API 1 manifests and texture libraries use the shared installers.
-use crate::{settings::Settings, Result};
+use crate::{settings::Settings, Options, Result};
+use ::mido::mods::transaction::Batch;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -148,9 +149,24 @@ fn extract_png(file: File, stage: &Path) -> Result<()> {
 
 // Keep exact legacy recognition for the two glyph layouts and Undub.
 // All other texture archives are validated and staged by the shared importer.
-pub fn install(data: &Path, source: &Path) -> Result<Option<Addon>> {
+pub fn install(options: &Options, source: &Path) -> Result<Option<Addon>> {
+    if options.safe_mode || options.profile.is_some() {
+        return Err("Open the default mod profile to install packages.".into());
+    }
+    let mut batch = Batch::default();
+    let addon = install_into(&options.data, Some(options), source, &mut batch)?;
+    batch.finish();
+    Ok(addon)
+}
+
+fn install_into(
+    data: &Path,
+    options: Option<&Options>,
+    source: &Path,
+    batch: &mut Batch,
+) -> Result<Option<Addon>> {
     if source.is_dir() {
-        return install_textures(data, source);
+        return install_textures(data, source, batch);
     }
     let meta = fs::metadata(source)?;
     if !meta.is_file() {
@@ -166,17 +182,17 @@ pub fn install(data: &Path, source: &Path) -> Result<Option<Addon>> {
             .flatten()
             .any(|n| n.rsplit('/').next() == Some("mod.toml"))
         {
-            crate::packages::install(data, Some(source), &[])?;
+            crate::packages::install_into(data, options, Some(source), &[], batch)?;
             return Ok(None);
         }
         if zip.len() > 128 {
-            return install_textures(data, source);
+            return install_textures(data, source, batch);
         }
     }
 
     match known(source)? {
-        Some((file, addon)) => stage_known(data, file, addon).map(Some),
-        None => install_textures(data, source),
+        Some((file, addon)) => stage_known(data, file, addon, batch).map(Some),
+        None => install_textures(data, source, batch),
     }
 }
 fn known(source: &Path) -> Result<Option<(File, Addon)>> {
@@ -189,14 +205,14 @@ fn known(source: &Path) -> Result<Option<(File, Addon)>> {
         .find(|p| p.digest() == digest)
         .map(|addon| (file, addon)))
 }
-pub fn install_known(data: &Path, source: &Path, key: &str) -> Result<Addon> {
+pub fn install_known(data: &Path, source: &Path, key: &str, batch: &mut Batch) -> Result<Addon> {
     let (file, addon) = known(source)?.ok_or("Unsupported or incomplete mod archive")?;
     if (key == "undub" && addon != Japanese) || (key == "buttons" && addon == Japanese) {
         return Err(format!("Incorrect {key} archive").into());
     }
-    stage_known(data, file, addon)
+    stage_known(data, file, addon, batch)
 }
-fn stage_known(data: &Path, mut file: File, addon: Addon) -> Result<Addon> {
+fn stage_known(data: &Path, mut file: File, addon: Addon, batch: &mut Batch) -> Result<Addon> {
     let hash = addon.digest();
     if addon.installed(data) {
         return Ok(addon);
@@ -212,24 +228,39 @@ fn stage_known(data: &Path, mut file: File, addon: Addon) -> Result<Addon> {
         extract_png(file, stage.path())?
     }
     fs::write(stage.path().join("installed.sha256"), hash)?;
-    fs::rename(stage.path(), dest)?;
+    fs::rename(stage.path(), &dest)?;
+    batch.created(dest, "installed.sha256", hash.into());
     Ok(addon)
 }
-fn install_textures(data: &Path, source: &Path) -> Result<Option<Addon>> {
-    crate::packages::textures::install_pack(data, source)?;
+fn install_textures(data: &Path, source: &Path, batch: &mut Batch) -> Result<Option<Addon>> {
+    crate::packages::textures::install_into(data, source, batch)?;
     Ok(Some(Hd))
 }
 pub fn import(data: &Path, files: &[PathBuf]) -> Result<()> {
     let _lock = crate::saves::Session::acquire(data)?;
     let old = Settings::load(data)?;
     let mut prefs = old;
+    let mut batch = Batch::default();
+    let game = crate::setup::recalled(data);
     for file in files {
-        if let Some(addon) = install(data, file)? {
+        let options = game.as_ref().map(|p| Options {
+            game: p.clone(),
+            data: data.to_owned(),
+            prefs,
+            verify: true,
+            ..Default::default()
+        });
+        if let Some(addon) = install_into(data, options.as_ref(), file, &mut batch)? {
             addon.enable(&mut prefs.mods);
             println!("installed={addon:?}");
         }
     }
-    prefs.save_changes(old, data)
+    if prefs != old {
+        batch.protect(&data.join("settings.toml"))?;
+        prefs.save_changes(old, data)?;
+    }
+    batch.finish();
+    Ok(())
 }
 
 impl Selection {

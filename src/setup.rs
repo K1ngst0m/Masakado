@@ -38,7 +38,7 @@ fn write(data: &Path, name: &str, contents: &str) -> Result<()> {
     Ok(())
 }
 
-fn recalled(data: &Path) -> Option<PathBuf> {
+pub(crate) fn recalled(data: &Path) -> Option<PathBuf> {
     let raw = fs::read_to_string(data.join("game.toml")).ok()?;
     let doc = raw.parse::<DocumentMut>().ok()?;
     let game = PathBuf::from(doc.get("path")?.as_str()?);
@@ -166,16 +166,24 @@ pub fn prepare() -> Result<()> {
         return Err(line.into());
     }
     let data = data.map_or_else(default_data, Ok)?;
+    let _lock = crate::saves::Session::lock(&data)?;
+    let mut batch = ::mido::mods::transaction::Batch::default();
     if !optional.is_empty() || !extras.is_empty() {
-        let _lock = crate::saves::Session::acquire(&data)?;
         let old = crate::settings::Settings::load(&data)?;
         let mut next = old;
+        let mut archive = None;
         for (key, path) in optional {
             println!("progress 0.40 Reading {key}");
             let result = match key.as_str() {
-                "textures" => crate::packages::textures::install_pack(&data, &path).map(|_| None),
-                "mod" => crate::packages::install(&data, Some(&path), &[]).map(|_| None),
-                _ => crate::mods::install_known(&data, &path, &key).map(Some),
+                "textures" => {
+                    crate::packages::textures::install_into(&data, &path, &mut batch).map(|_| None)
+                }
+                "mod" if archive.is_none() => {
+                    archive = Some(path);
+                    continue;
+                }
+                "mod" => Err("Choose one mod ZIP per setup.".into()),
+                _ => crate::mods::install_known(&data, &path, &key, &mut batch).map(Some),
             };
             match result {
                 Ok(Some(addon)) => addon.enable(&mut next.mods),
@@ -189,17 +197,41 @@ pub fn prepare() -> Result<()> {
                 }
             }
         }
-        if !extras.is_empty() {
-            crate::packages::install(&data, None, &extras)?;
+        if archive.is_some() || !extras.is_empty() {
+            let options = crate::Options {
+                prefs: next,
+                game: game.ok_or("Missing game")?,
+                data: data.clone(),
+                verify: true,
+                ..Default::default()
+            };
+            if let Err(e) = crate::packages::install_into(
+                &data,
+                Some(&options),
+                archive.as_deref(),
+                &extras,
+                &mut batch,
+            ) {
+                println!(
+                    "wrong-input mod {}",
+                    e.to_string().replace(['\r', '\n'], " ")
+                );
+                return Err(e);
+            }
         }
-        next.save_changes(old, &data)?;
+        if old != next {
+            batch.protect(&data.join("settings.toml"))?;
+            next.save_changes(old, &data)?;
+        }
     }
     let receipt = format!(
         "{{\"version\":\"{}\",\"usa\":\"{}\"}}\n",
         env!("CARGO_PKG_VERSION"),
         iv::CODE
     );
+    batch.protect(&data.join("setup.json"))?;
     write(&data, "setup.json", &receipt)?;
+    batch.finish();
     println!("progress 1 Ready");
     Ok(())
 }

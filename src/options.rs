@@ -15,7 +15,7 @@ masakado --game FILE [--verify] [--data DIR] [--console]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
 masakado --data DIR [--backup | --list-backups | --restore ID]";
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Options {
     pub profile: Option<PathBuf>,
     pub verify: bool,
