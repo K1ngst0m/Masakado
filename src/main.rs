@@ -436,6 +436,7 @@ fn play_session(
         {
             let peek = desktop.as_ref().is_some_and(|d| d.peek);
             if !peek && !o.console {
+                ui.impact_frame(&view, &mut s);
                 ui.update(
                     &view,
                     frame,

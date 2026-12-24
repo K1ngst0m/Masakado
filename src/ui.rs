@@ -68,6 +68,7 @@ pub struct Ui {
     clearance: combat::Clearance,
     glow: [u8; 3],
     feedback: crate::battle::FeedbackQueue,
+    impacts: cards::Impacts,
     conditions: roster::Conditions,
     award: growth::Award,
     reserve: reserve::Reserve,
@@ -122,6 +123,7 @@ impl Ui {
             clearance: Default::default(),
             glow: [0; 3],
             feedback: Default::default(),
+            impacts: Default::default(),
             conditions: Default::default(),
             award: Default::default(),
             reserve: Default::default(),
@@ -654,6 +656,7 @@ impl Ui {
             crate::targets::Targets::glow(frame.saturating_sub(start))
         });
         let pop_changed = self.feedback.latch()
+            | std::mem::take(&mut self.impacts.changed)
             | std::mem::take(&mut self.hints_changed)
             | (old_glow != self.glow && matches!(view, View::Battle(b) if b.target.is_some()));
         if !pop_changed && moving && self.previous == *view && self.gamepad == pad {

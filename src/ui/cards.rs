@@ -108,6 +108,78 @@ impl Departing {
     }
 }
 
+// The guest draws spell particles and hit flashes directly over its
+// portraits, several ticks before publishing damage. Keep the desktop
+// vitals, names and input, but sample that part of the live lower screen
+// for enemy actions. Never read it for ordinary traversal or menus.
+#[derive(Default)]
+pub(super) struct Impacts {
+    source: Option<zakuro_gpu::ScreenRef>,
+    surface: Option<zakuro_core::Screen>,
+    pub(super) changed: bool,
+}
+
+impl Ui {
+    pub fn impact_frame(&mut self, view: &View, system: &mut zakuro_core::System) {
+        use zakuro_common::Screen::Bottom;
+        let fx = &mut self.impacts;
+        if !matches!(view, View::Battle(b) if b.mode == 30 && !b.members.is_empty()) {
+            fx.source = None;
+            fx.changed |= fx.surface.take().is_some();
+            return;
+        }
+        let key = system.direct_source(Bottom).map(|(source, _)| source);
+        if key.is_some() && fx.source == key {
+            return;
+        }
+        fx.source = key;
+        fx.surface = Some(
+            system
+                .upright_screen(Bottom, false)
+                .unwrap_or_else(|| system.read_screen_scaled(Bottom)),
+        );
+        fx.changed = true;
+    }
+
+    fn impact_portrait(&mut self, slot: usize, [x, y, w, h]: Box2) -> bool {
+        let Some((pixels, width, height)) = &self.impacts.surface else {
+            return false;
+        };
+        let Some(pixmap) = PixmapRef::from_bytes(pixels, *width, *height) else {
+            return false;
+        };
+        let scale = *width as f32 / 320.;
+        // The upper 39 guest rows belong to the stat panel. Match the
+        // existing 77x89 face crop. The damage caption extends right
+        // through our level inset, so keep the whole hit together.
+        let sy = y + 56;
+        let sx = w as f32 / (77. * scale);
+        let transform = Transform::from_row(
+            sx,
+            0.,
+            0.,
+            sx,
+            x as f32 - (3 + slot * 79) as f32 * scale * sx,
+            sy as f32 - 41. * scale * sx,
+        );
+        let paint = Paint {
+            shader: tiny_skia::Pattern::new(
+                pixmap,
+                tiny_skia::SpreadMode::Pad,
+                FilterQuality::Bilinear,
+                1.,
+                transform,
+            ),
+            anti_alias: false,
+            ..Paint::default()
+        };
+        let rect = Rect::from_xywh(x as f32, sy as f32, w as f32, (h - 56) as f32).unwrap();
+        self.canvas
+            .fill_rect(rect, &paint, Transform::identity(), None);
+        true
+    }
+}
+
 fn meter(value: u16, max: u16) -> i32 {
     64 * i32::from(value.min(max)) / i32::from(max.max(1))
 }
@@ -312,9 +384,14 @@ impl Ui {
                 }
                 _ => {}
             }
+            // Native hit text is already composited with the effect.
+            // Multi-hit results use the extended two-row layout instead.
             let anchor = x + (w - 128) / 2;
             let split = self.feedback.visible.labels[i + 4].is_some()
                 || self.feedback.visible.damage[i + 4].amount != 0;
+            if !split && self.impact_portrait(i, area) {
+                continue;
+            }
             for slot in [i, i + 4] {
                 let label = self.feedback.visible.labels[slot];
                 let damage = self.feedback.visible.damage[slot];
