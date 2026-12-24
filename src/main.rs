@@ -186,6 +186,9 @@ fn play_session(
         o.aspect,
         pack.clone(),
     )?;
+    if pack.is_some() && o.prefs.text_locale == "en" {
+        s.gpu.set_dialogue_sheets(mods::DIALOGUE);
+    }
     s.gpu.set_texture_pack(pack.clone());
     ui.localize(
         o.prefs.ui_locale,
