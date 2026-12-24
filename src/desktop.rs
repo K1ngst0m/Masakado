@@ -1,7 +1,7 @@
 use crate::{Options, Result};
 pub mod bindings;
 mod menu;
-use mido::presenter;
+use mido::presenter::{self, viewport};
 #[derive(Default)]
 pub struct Pictures<'a> {
     details_revision: u64,
@@ -58,6 +58,9 @@ pub struct Desktop {
     pub inspect: bool,
     pub pointer: Option<(f32, f32)>,
     pub clicked: bool,
+    pub look: f32,
+    mouse_look: mido::camera::Capture,
+    pub motion: mido::camera::Motion,
     pub mapper: bool,
     pub mouse_held: bool,
     pub presented: u64,
@@ -67,7 +70,10 @@ pub struct Desktop {
 }
 pub type Layer<'a> = Option<Texture<'a>>;
 impl Desktop {
-    pub fn new(o: &Options, allow_shared: bool) -> Result<Self> {
+    pub fn free_camera(&self) -> bool {
+        self.prefs.camera.free_camera
+    }
+    pub fn new(o: &Options, renderer: presenter::Renderer) -> Result<Self> {
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
         let window = |vulkan: bool| -> Result<_> {
@@ -94,9 +100,9 @@ impl Desktop {
             }
             Ok(win)
         };
-        let (canvas, shared) = presenter::canvas(
+        let (canvas, shared) = renderer.canvas(
             video.current_video_driver(),
-            allow_shared && !o.console && crate::developer_env("READBACK").is_none(),
+            !o.console && crate::developer_env("READBACK").is_none(),
             window,
         )?;
         let events = sdl.event_pump()?;
@@ -112,7 +118,7 @@ impl Desktop {
         let mut host = Self {
             open_settings: false,
             prefs: crate::settings::Settings {
-                interpolation: o.interpolate,
+                interpolation: renderer != presenter::Renderer::Software && o.interpolate,
                 ..o.prefs
             },
             await_release: false,
@@ -144,6 +150,9 @@ impl Desktop {
             inspect: false,
             pointer: None,
             clicked: false,
+            look: 0.,
+            mouse_look: Default::default(),
+            motion: Default::default(),
             mapper: false,
             mouse_held: false,
             presented: 0,
@@ -172,11 +181,19 @@ impl Desktop {
                 .find_map(|id| p.open(id).ok())
         });
     }
-    pub fn poll(&mut self, aspect: f32) -> Result<Option<InputState>> {
+    pub fn poll(&mut self, aspect: f32, field: bool, attack: bool) -> Result<Option<InputState>> {
         let mut reconnect = false;
         self.clicked = false;
+        self.look = 0.;
+        let interact = field
+            && self.prefs.camera.free_camera
+            && self.prefs.bindings.field_interact()
+            && !self.await_release;
         for event in self.events.poll_iter() {
             self.keyboard_active = keyboard_active(&event, self.keyboard_active);
+            if self.mouse_look.event(&event, interact) {
+                continue;
+            }
             match event {
                 Event::Quit { .. }
                 | Event::KeyDown {
@@ -205,6 +222,11 @@ impl Desktop {
                     button: Button::LeftStick,
                     ..
                 } => self.open_settings = true,
+                Event::MouseMotion {
+                    mousestate, xrel, ..
+                } if mousestate.right() => {
+                    self.look += xrel;
+                }
                 Event::MouseButtonDown {
                     mouse_btn: sdl3::mouse::MouseButton::Left,
                     ..
@@ -218,10 +240,10 @@ impl Desktop {
         let keys = self.events.keyboard_state();
         let held = |key| keys.is_scancode_pressed(key);
         let mut input = InputState::default();
-        let (buttons, mapper, mut x, mut y) = self
-            .prefs
-            .bindings
-            .poll(held, |b| self.pad.as_ref().is_some_and(|p| p.button(b)));
+        let (buttons, mapper, mut x, mut y) = self.prefs.bindings.poll(
+            |k| held(k) && !(k == Key::E && self.mouse_look.owns_e()),
+            |b| self.pad.as_ref().is_some_and(|p| p.button(b)),
+        );
         input.buttons = buttons;
         self.mapper = mapper;
         let axis = |a| self.pad.as_ref().map_or(0., |p| p.axis(a) as f32 / 32768.);
@@ -237,11 +259,17 @@ impl Desktop {
         input.c_stick_x = axis(Axis::RightX);
         input.c_stick_y = -axis(Axis::RightY);
         self.inspect = held(Key::F1) || axis(Axis::TriggerRight) > 0.5;
-        self.peek = held(Key::Tab) || axis(Axis::TriggerLeft) > 0.5;
+        let alt = held(Key::LAlt) || held(Key::RAlt);
+        self.peek = (held(Key::Tab) && !alt) || axis(Axis::TriggerLeft) > 0.5;
         let mouse = self.events.mouse_state();
         self.mouse_held = mouse.left();
         let rect = viewport(self.canvas.window().size(), aspect);
         let (x, y) = ((mouse.x() - rect.x) / rect.w, (mouse.y() - rect.y) / rect.h);
+        self.look = if mouse.right() && self.canvas.window().has_input_focus() {
+            self.look * 1280. / rect.w
+        } else {
+            0.
+        };
         self.pointer = ((0.0..1.).contains(&x) && (0.0..1.).contains(&y)).then_some((x, y));
         if self.peek && (mouse.left() || self.clicked) {
             let area = viewport(self.canvas.window().size(), 4. / 3.);
@@ -250,6 +278,30 @@ impl Desktop {
             if (0.0..1.).contains(&x) && (0.0..1.).contains(&y) {
                 input.touch = Some(((x * 320.) as u16, (y * 240.) as u16))
             }
+        }
+        let available = field
+            && !self.await_release
+            && !self.open_settings
+            && !self.peek
+            && !self.inspect
+            && !mapper
+            && !buttons.contains(Pad::Y)
+            && !alt
+            && input.c_stick_x.hypot(input.c_stick_y) <= 0.18
+            && (self.pad.is_none() || self.keyboard_active);
+        let (motion, pressed) = self.mouse_look.finish(
+            self.canvas.window(),
+            &self._sdl.mouse(),
+            self.prefs.camera,
+            available,
+            attack,
+        );
+        self.motion = motion;
+        input.buttons |= pressed;
+        if motion.captured {
+            self.pointer = None;
+            self.clicked = false;
+            self.mouse_held = false;
         }
         if self.fifo
             && !self.await_release
@@ -267,6 +319,7 @@ impl Desktop {
                 || self.peek
                 || input.circle_x != 0.
                 || input.circle_y != 0.;
+            self.look = 0.;
             self.mouse_held = false;
             self.clicked = false;
             self.mapper = false;
@@ -313,11 +366,22 @@ impl Desktop {
         if self.shared.is_none() {
             return Ok(false);
         }
-        let (w, h) = crate::ui::extent(aspect);
+        let dst = viewport(self.canvas.output_size()?, aspect);
         let regions = ui.map(crate::ui::Ui::regions).unwrap_or_default();
+        // Keep a rearranged sheet in guest pixels until SDL places its
+        // individual regions. Otherwise compose straight to the drawable.
+        let (w, h) = if regions.is_empty() {
+            presenter::pixel_size(dst)
+        } else {
+            let scale = s.gpu.scale();
+            (400 * scale, 240 * scale)
+        };
+        // Only a 1:1 HUD can share the scene pass. Scale the premultiplied
+        // overlay separately at other sizes, retaining its logical hit areas.
+        let separate = !regions.is_empty() || (w, h) != crate::ui::extent(aspect);
         let begin = self.stages.map(|_| Instant::now());
         let pixels = {
-            let ui = if !regions.is_empty() { None } else { ui };
+            let ui = if separate { None } else { ui };
             let target = presenter::target(
                 &mut self.canvas,
                 &self.shared,
@@ -359,9 +423,8 @@ impl Desktop {
         }
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
-        let dst = viewport(self.canvas.output_size()?, aspect);
         self.draw_scene(&frame.texture, dst, &regions)?;
-        if let Some(ui) = ui.filter(|_| !regions.is_empty()) {
+        if let Some(ui) = ui.filter(|_| separate) {
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
             let res = self.draw_layer(creator, &mut pictures.details, ui, dst);
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
@@ -497,21 +560,11 @@ impl Desktop {
 fn keyboard_active(event: &Event, previous: bool) -> bool {
     match event {
         Event::KeyDown { repeat: false, .. } | Event::MouseButtonDown { .. } => true,
+        Event::MouseMotion { xrel, yrel, .. } if xrel.abs() + yrel.abs() > 2. => true,
         Event::GamepadButtonDown { .. } => false,
-        Event::GamepadAxisMotion { value, .. } if value.unsigned_abs() >= 17000 => false,
+        Event::GamepadAxisMotion { value, .. } if value.unsigned_abs() >= 8192 => false,
         _ => previous,
     }
-}
-
-fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
-    let height = (h as f32).min(w as f32 / aspect);
-    let width = height * aspect;
-    FRect::new(
-        (w as f32 - width) * 0.5,
-        (h as f32 - height) * 0.5,
-        width,
-        height,
-    )
 }
 
 // Dagda's positional bindings and physical button legends are independent.

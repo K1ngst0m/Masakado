@@ -40,12 +40,15 @@ impl Negotiator {
 // the active speaker. The centre hologram and small room characters
 // should not displace the answer list.
 thread_local! {
+    // The caption background starts a contiguous run through the last
+    // name glyph. Other pages reuse both font atlases at the same depths.
+    static CAPTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static NEGOTIATOR: std::cell::Cell<Option<Negotiator>> = const { std::cell::Cell::new(None) };
     static SPEAKERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static LIT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 pub(crate) fn observe_dialogue(
-    _: f32,
+    aspect: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
@@ -54,11 +57,33 @@ pub(crate) fn observe_dialogue(
     use zakuro_gpu::registers::{
         REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
     };
+    let caption = CAPTION.replace(false);
     if vertices.len() != 4 {
         return;
     }
     let [x, y, z, _] = vertices[0][0];
     let [right, bottom, ..] = vertices[3][0];
+    let sheet = regs[REG_TEXTURE0_DIMENSIONS];
+    let depth = z * 256.;
+    let frame =
+        sheet == 0x0200_0080 && depth == 245. && [x, y, right, bottom] == [-190., -43., 189., 42.];
+    let follows = caption
+        && matches!(
+            (sheet, depth),
+            (0x0200_0080, 245. | 237. | 235. | 205.) | (0x0080_0200, 0.)
+        );
+    if (frame || follows) && vs.float_uniforms[1][0] == -0.005 {
+        CAPTION.set(true);
+        if aspect != crate::projection::BASE {
+            ::mido::sprites::scale_about(
+                &vs.float_uniforms[..],
+                vertices,
+                [0.; 2],
+                [crate::projection::BASE / aspect, 1.],
+            );
+        }
+        return;
+    }
     // In the bar IV puts both busts in perspective. The speaker uses
     // full vertex colour while the listener is darkened to 127/255.
     let m = vs.float_uniforms[1];
@@ -503,6 +528,30 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_fit_stops_before_the_next_pages_text() {
+        use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+        let mut vs = zakuro_gpu::shader::ShaderUnit::new();
+        vs.float_uniforms[0] = [0., -1. / 120., 0., 1.];
+        vs.float_uniforms[1] = [-0.005, 0., 0., 0.];
+        vs.float_uniforms[3] = [0., 0., 0., 1.];
+        let draw = |sheet, depth: f32, x, y, r, b| {
+            let mut regs = [0; 256];
+            regs[REG_TEXTURE0_DIMENSIONS] = sheet;
+            let mut v = [[[0.; 4]; 16]; 4];
+            v[0][0] = [x, y, depth / 256., 1.];
+            v[3][0] = [r, b, depth / 256., 1.];
+            observe_dialogue(21. / 9., &regs, &vs, &mut v);
+            v[0][0][0]
+        };
+        let glyph = || draw(0x0080_0200, 0., 84., 0., 92., 16.);
+        assert_eq!(glyph(), 84.);
+        assert!((draw(0x0200_0080, 245., -190., -43., 189., 42.) + 190. * 5. / 7.).abs() < 0.001);
+        assert!((glyph() - 60.).abs() < 0.001);
+        draw(0x0100_0100, 17., 0., 0., 10., 10.);
+        assert_eq!(glyph(), 84.);
+    }
 
     #[test]
     fn high_three_way_replies_and_hits_stay_above_the_guard() {

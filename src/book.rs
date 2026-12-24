@@ -53,7 +53,13 @@ impl Book {
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, ptr(m, 0x43da10)? + 0x18)?;
         let w = |off| m.plain_read32(p + off);
-        if w(0)? != 0x422014 {
+        if w(0)?
+            != if crate::game::russian_tables(m) {
+                0x4223cc
+            } else {
+                0x422014
+            }
+        {
             return None;
         }
         let phase = w(0x14)?;

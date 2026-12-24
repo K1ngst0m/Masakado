@@ -6,6 +6,8 @@ pub const WIDE: f32 = 16. / 9.;
 pub const ULTRA: f32 = 21. / 9.;
 pub const HOOKS: &[(u32, OverrideFn)] = &[(0x2c1ffc, camera), (0x2b761c, perspective)];
 
+pub const RU_HOOKS: &[(u32, OverrideFn)] = &[(0x2c1e30, ru_camera), (0x2b72dc, ru_perspective)];
+
 pub fn state(aspect: f32) -> PluginState {
     PluginState([aspect.to_bits() as u64, 0, 0, 0])
 }
@@ -32,10 +34,16 @@ fn visibility_aspect(lr: u32, saved: u64) -> Option<u32> {
 
 /// The AOT entry expects the original PC, ARM state, and one live guest call.
 /// Do not retain a Rust borrow while the original can call another override.
-unsafe fn run(ec: *mut AotExecContext, body: *const u8, index: usize, s: usize) {
+unsafe fn run<const RU: bool>(ec: *mut AotExecContext, body: *const u8, index: usize, s: usize) {
     let context = &mut *ec;
     let cpu = &mut context.ctx;
-    cpu.r[15] = HOOKS[index].0;
+    cpu.r[15] = if RU { RU_HOOKS } else { HOOKS }[index].0;
+    let lr = match (RU, cpu.r[14]) {
+        (true, 0x2663ac) => 0x2665d8,
+        (true, 0x2c1e70) => 0x2c203c,
+        (true, _) => 0,
+        (false, lr) => lr,
+    };
     cpu.thumb = 0;
     if cpu.depth >= 2048 {
         cpu.exit = recomp_abi::EXIT_UNWIND;
@@ -45,9 +53,9 @@ unsafe fn run(ec: *mut AotExecContext, body: *const u8, index: usize, s: usize) 
     let previous = context.plugin_state.0[3];
     let original = *cpu.vfp.add(s);
     if index == 0 {
-        context.plugin_state.0[3] = map_frustum(cpu.r[14], aspect, original);
+        context.plugin_state.0[3] = map_frustum(lr, aspect, original);
     }
-    if let Some(bits) = visibility_aspect(cpu.r[14], previous).filter(|_| index == 1) {
+    if let Some(bits) = visibility_aspect(lr, previous).filter(|_| index == 1) {
         *cpu.vfp.add(s) = bits;
     } else if aspect != BASE && matches_top(f32::from_bits(original)) {
         *cpu.vfp.add(s) = aspect.to_bits();
@@ -62,19 +70,21 @@ unsafe fn run(ec: *mut AotExecContext, body: *const u8, index: usize, s: usize) 
     }
 }
 macro_rules! export {
-    ($name:ident,$i:expr,$s:expr) => {
+    ($name:ident,$i:expr,$s:expr,$ru:literal) => {
         #[cfg(target_arch = "x86_64")]
         unsafe extern "sysv64" fn $name(ec: *mut AotExecContext, body: *const u8) {
-            run(ec, body, $i, $s)
+            run::<$ru>(ec, body, $i, $s)
         }
         #[cfg(target_arch = "aarch64")]
         unsafe extern "C" fn $name(ec: *mut AotExecContext, body: *const u8) {
-            run(ec, body, $i, $s)
+            run::<$ru>(ec, body, $i, $s)
         }
     };
 }
-export!(camera, 0, 3);
-export!(perspective, 1, 1);
+export!(camera, 0, 3, false);
+export!(perspective, 1, 1, false);
+export!(ru_camera, 0, 3, true);
+export!(ru_perspective, 1, 1, true);
 
 #[cfg(test)]
 mod tests {
@@ -99,6 +109,57 @@ mod tests {
             assert!(!matches_top(x))
         }
     }
+}
+
+// The label animation scales about (95,13). Both placement and aspect
+// fitting have to recognize the entire label, including the entrance.
+pub fn action_matrix(vs: &zakuro_gpu::shader::ShaderUnit) -> bool {
+    let [sx, _, _, tx] = vs.float_uniforms[1];
+    let [_, sy, _, ty] = vs.float_uniforms[0];
+    (-0.0056..=-0.0043).contains(&sx)
+        && (tx + 95. * sx).abs() < 0.00001
+        && (ty + 13. * sy + 77. / 120.).abs() < 0.00001
+        && (sy * 120. - sx * 200.).abs() < 0.00001
+}
+
+// IV's turn ribbon is pinned to the upper right. It shares the guest
+// sprite basis with Apocalypse but has different artwork and UVs.
+pub fn sprites(
+    inverse: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use ::mido::sprites::{fit, scale_about};
+    use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT, REG_TEXTURE_CONFIG};
+    if vertices.len() != 4 || vs.float_uniforms[3] != [0., 0., 0., 1.] {
+        return;
+    }
+    let m = &vs.float_uniforms[..];
+    // observe_battle has already moved the title to x=272. Fit its
+    // fill, caps, skill icon and glyphs about the new centre.
+    if action_matrix(vs) {
+        scale_about(m, vertices, [-72. / 200., 0.], [inverse, 1.]);
+        return;
+    }
+    if regs[REG_TEXTURE_CONFIG] & 1 == 0 {
+        return;
+    }
+    let [x, y, z, _] = vertices[0][0];
+    let [r, b, ..] = vertices[3][0];
+    let sheet = regs[REG_TEXTURE0_DIMENSIONS];
+    let format = regs[REG_TEXTURE0_FORMAT] & 15;
+    let ribbon = z == 245. / 256. && [x, y, r, b] == [357., -8., 421., 56.];
+    let icon = z == 254. / 256. && x == -r && y == -b && x == y;
+    if format == 13
+        && ((sheet == 0x0100_0100 && (ribbon || (icon && matches!(x, -8. | -14. | -16.))))
+            || (sheet == 0x0080_0080 && icon && matches!(x, -21. | -32.)))
+    {
+        let kx = inverse.min(1.);
+        scale_about(m, vertices, [-1., 1.], [kx, kx / inverse]);
+        return;
+    }
+    fit(inverse, regs, vs, vertices);
 }
 
 // The status page draws its black navigation band, arrows and page dots

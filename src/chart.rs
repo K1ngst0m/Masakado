@@ -303,7 +303,15 @@ impl Chart {
             return Some(Self {
                 atlas,
                 failed: true,
-                title: string(m, 0x404cf0, 46)?,
+                title: string(
+                    m,
+                    if crate::game::russian_tables(m) {
+                        0x404c48
+                    } else {
+                        0x404cf0
+                    },
+                    46,
+                )?,
                 viewed: None,
                 category: atlas as u8,
                 player: None,

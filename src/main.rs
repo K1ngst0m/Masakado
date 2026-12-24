@@ -1,5 +1,7 @@
+mod addons;
 mod battle;
 mod book;
+mod camera;
 mod camp;
 mod change;
 mod chart;
@@ -18,6 +20,7 @@ mod options;
 mod packages;
 mod pages;
 mod play_log;
+mod presence;
 mod projection;
 mod quest;
 mod saves;
@@ -74,6 +77,7 @@ fn run() -> Result<()> {
         let code = iv::verify(&o.game)?;
         (o, code)
     };
+    o.addons.check(false)?;
     if o.verify {
         packages::Active::load(&o)?;
         return Ok(());
@@ -107,12 +111,12 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
             println!("startup_backup={id}");
         }
     }
-    presenter::run(|share, startup| {
+    presenter::run_with_software(|renderer, startup| {
         let mut desktop = (!o.headless)
-            .then(|| desktop::Desktop::new(o, share))
+            .then(|| desktop::Desktop::new(o, renderer))
             .transpose()?;
         startup.opened(desktop.as_ref().is_some_and(|d| d.shared.is_some()));
-        play_session(o, code, &mut desktop, startup)
+        play_session(o, code, &mut desktop, startup, renderer)
     })
 }
 
@@ -121,6 +125,7 @@ fn play_session(
     code: &[u8],
     desktop: &mut Option<desktop::Desktop>,
     startup: &mut presenter::Startup,
+    renderer: presenter::Renderer,
 ) -> Result<Option<Restart>> {
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
@@ -137,7 +142,8 @@ fn play_session(
     if let Some(e) = active.selection.failure() {
         log::warn!("Mods skipped: {e}");
     }
-    let pack = if o.safe_mode || active.selection.failure().is_some() {
+    let hardware = renderer != presenter::Renderer::Software;
+    let pack = if !hardware || o.safe_mode || active.selection.failure().is_some() {
         None
     } else {
         o.prefs.mods.pack_with(
@@ -153,6 +159,7 @@ fn play_session(
         clock,
         code,
         desktop.as_ref().and_then(|d| d.shared.clone()),
+        hardware,
     )?;
     let scene = scene::Scene::begin(o.headless && o.replay.is_some(), developer_env, &mut s)?;
     let mut pcm = Sha256::new();
@@ -172,7 +179,7 @@ fn play_session(
     // The desktop compositor samples the transfer in its native orientation.
     // Skip the extra full-size upright copies for both endpoints and screens.
     // Diagnostic and headless captures still need standalone images.
-    if desktop.is_some() && !o.console {
+    if hardware && desktop.is_some() && !o.console {
         s.gpu.compose_transfers();
     }
     let mut ui = ui::Ui::with_pack(
@@ -180,6 +187,12 @@ fn play_session(
         o.aspect,
         pack.clone(),
     )?;
+    if pack.is_some() && o.prefs.text_locale == "en" {
+        s.gpu.set_dialogue_sheets(mods::DIALOGUE);
+    }
+    if !o.console && o.aspect != projection::BASE {
+        s.gpu.sprite_transform = Some((projection::BASE / o.aspect, projection::sprites));
+    }
     s.gpu.set_texture_pack(pack.clone());
     ui.localize(
         o.prefs.ui_locale,
@@ -195,8 +208,13 @@ fn play_session(
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;
+    // Only for someone actually playing, never for replays or headless jobs.
+    let mut presence = (desktop.is_some() && replay.is_none() && !o.console)
+        .then(presence::Presence::from_env)
+        .flatten();
     let mut controls = controls::Controls::default();
     let mut camera = controls::Camera::default();
+    let mut orbit = ::mido::camera::Camera::new();
     let mut mapper = mapper::Mapper::default();
     let mut last_audio = None;
     let mut metrics = ::mido::metrics::Trace::open(
@@ -231,7 +249,10 @@ fn play_session(
             if let Some(t) = &mut d.stages {
                 *t = [0; 4];
             }
-            let Some(mut i) = d.poll(layout)? else { break };
+            let field = replay.is_none() && !o.console && controls::Camera::field(&view);
+            let Some(mut i) = d.poll(layout, field, controls::Camera::attack(&view))? else {
+                break;
+            };
             if std::mem::take(&mut d.open_settings) && replay.is_none() && !o.console {
                 startup.interactive();
                 match d.pause_menu(&mut ui, o, &mut s)? {
@@ -274,10 +295,28 @@ fn play_session(
                     .buttons
                     .insert(zakuro_core::services::hid::PadState::ZL);
             }
-            if !mapper.apply(&view, &mut input, click, drag) {
+            let gesture =
+                device.filter(|d| !d.inspect && !d.mapper && pointer.is_some() && click.is_none());
+            let mapped = mapper.apply(&view, &mut input, click, drag);
+            if !mapped {
                 controls.apply(&view, &mut input, click);
             }
-            camera.apply(&view, &mut input);
+            let (dx, attack) = gesture
+                .filter(|_| !mapped)
+                .map_or((0., false), |d| (d.look, d.clicked));
+            // The pause menu can change the mode during the session.
+            let free = desktop
+                .as_ref()
+                .map_or(o.prefs.camera.free_camera, desktop::Desktop::free_camera);
+            let field = !mapped && controls::Camera::field(&view) && input.touch.is_none();
+            let motion = device.map_or(Default::default(), |d| d.motion);
+            orbit.update(free, field, &input, motion);
+            if free {
+                camera = Default::default();
+            } else {
+                let turn = input.c_stick_x;
+                camera.apply(&view, &mut input, turn, dx, attack);
+            }
         }
         if !o.console {
             s.gpu.immediate_transform = match &view {
@@ -328,6 +367,9 @@ fn play_session(
         if !o.console || o.trace {
             view.refresh(&s.memory, &mut file_menu);
             mapper.sync(&mut view);
+            if let Some(p) = &mut presence {
+                p.update(&view);
+            }
             layout = layout_for(&view, &s.memory);
             if !o.console {
                 ui.inspect(

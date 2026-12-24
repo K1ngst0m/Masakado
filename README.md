@@ -10,7 +10,7 @@ https://github.com/user-attachments/assets/20f82ba8-b629-4dd1-b60a-d34fb0ec13e3
 
 Masakado brings exploration, battles, negotiation and demon fusion onto one widescreen display. It shares [Mido](https://github.com/K1ngst0m/Mido) with [Dagda](https://github.com/K1ngst0m/Dagda), with a separate interface and game profile for *Shin Megami Tensei IV*.
 
-> **Bring your own game.** You need a decrypted USA cartridge dump of *Shin Megami Tensei IV* in `.3ds` or `.cci` format. The product code is `CTR-P-AMXE` and the title ID is `00040000000E5C00`. No game files are included. *Shin Megami Tensei IV: Apocalypse* requires Dagda.
+> **Bring your own game.** You need a decrypted USA copy of *Shin Megami Tensei IV* in `.3ds`, `.cci` or `.cia` format. The cartridge product code is `CTR-P-AMXE` and the title ID is `00040000000E5C00`. No game files are included. *Shin Megami Tensei IV: Apocalypse* requires Dagda.
 
 ## Features
 
@@ -37,6 +37,8 @@ Single-screen captures from the recorded playthrough during development.
 2. Run `masakado` or `masakado.exe`. Pick your decrypted USA game file. Masakado remembers its location after verification. Keep that file in place.
 3. Start a new game. Press **L3** or **F6** to open settings, remap controls or quit. Save in the game before quitting.
 
+For optional decrypted USA add-ons, select the update and DLC in RecompLauncher or pass `--update FILE.cia` and `--dlc FILE.cia` at launch. Only the supported USA executable works. Translations that replace the executable with a different revision are unsupported.
+
 On **Steam Deck**, extract the Linux x64 archive in Desktop Mode. Run `masakado` once to pick your game, then add that same executable to Steam as a non-Steam game. Start with **2× at 16:10**. Leave Proton disabled for the Linux version. To set the shortcut icon, download [masakado.png](https://raw.githubusercontent.com/K1ngst0m/Masakado/main/scripts/masakado.png) and select it in the shortcut’s Properties in Steam.
 
 For the **AppImage**, allow execution in the file properties or run `chmod +x Masakado-x86_64.AppImage`. If your distribution cannot mount AppImages, use the Linux archive.
@@ -49,11 +51,22 @@ To supply the game path directly, run the following from the extracted folder.
 
 The archives include a `recomplauncher.json` manifest. RecompLauncher can check your game during setup, manage its own data directory and edit the display and sound settings.
 
+## Discord Rich Presence
+
+Off by default. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications), then launch with its Application ID in `MASAKADO_DISCORD_APP_ID`. The application's name is what Discord shows as the game.
+
+```sh
+MASAKADO_DISCORD_APP_ID=your_application_id ./masakado
+```
+
+On Steam for Linux or Steam Deck, set the launch options to `MASAKADO_DISCORD_APP_ID=your_application_id %command%`. On Windows, add `MASAKADO_DISCORD_APP_ID` as a user environment variable, then restart Steam. Your profile shows what you are doing and the area you are in.
+
 ## Optional mods
 
 Open **F6 / L3 → Mods**. Save your game before applying changes that restart it.
 
 - **Languages** — Choose the PC interface and game text separately. The USA game includes English text. Other game text requires a community translation. Install the original `undub.7z` for Japanese voices and cutscenes. Movies can follow voices or use their own language.
+- **Russian game text** — Keep the USA game as the base. Set **Game text** to **Russian**, then choose **Install mod** and select the original `SMT_IV_RU_v1.0.zip`. Choose **Add to profile** and **Apply and restart**. In RecompLauncher, use **Mod package** and select **Русский (mod)** under **Game text**.
 - **HD textures** — Drop a Citra or Azahar ZIP or folder onto the window, or open **Texture Packs**. Choose categories and enable **HD textures** when you’re ready. HD starts off. The importer supports SMT IV HD 1.2 and 3.1.
 - **Button prompts** — Install `playstation_buttons_normal_d3260.zip` for Circle to confirm or `playstation_buttons_flipped_aff36.zip` for Cross. Both work without HD textures. Your custom bindings take priority.
 - **Mod packages** — Use **Manage mods** to install, update, reorder or remove packages with a controller. **In use** shows what loaded. Choose **Apply and restart** to save changes.
@@ -62,10 +75,13 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 
 ## Controls
 
-| Action | Steam Deck | Keyboard |
+| Action | Steam Deck | Keyboard and mouse |
 | --- | --- | --- |
-| Move | Left stick | WASD |
-| Turn dungeon camera | Right stick or LB / RB | Q / E |
+| Move relative to the camera | Left stick | WASD |
+| Look around | Right stick | Move mouse |
+| Center camera | B | Right-click or Esc |
+| Interact | A | E or Enter |
+| Attack in the field | Y | Left-click or X |
 | Select | D-pad | Arrow keys |
 | Confirm / back | A / B | Enter / Esc |
 | Hold to fast-forward a cutscene with FFWD | Y | X |
@@ -76,7 +92,7 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 | Hold to inspect the touch screen | LT | Tab |
 | Settings, backups and quit | Click left stick | F6 |
 
-You can also click the minimap to open Mapper. When a gate prompt covers the minimap, click the location name. Use [the full controls guide](docs/controls.md) for inventory, Mapper and backup operations.
+Hold **Alt** to use the cursor while exploring. Open **F6 or L3 → Camera** to adjust mouse sensitivity, invert Y or switch to Classic right-drag controls. Click the minimap to open Mapper. When a gate prompt covers the minimap, click the location name. Use [the full controls guide](docs/controls.md) for inventory, Mapper and backup operations.
 
 ## Saves and New Game Plus
 

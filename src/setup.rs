@@ -50,7 +50,7 @@ fn pick() -> Result<Option<PathBuf>> {
     pick_file(
         &mut sdl.event_pump()?,
         "Shin Megami Tensei IV (USA)",
-        "3ds;cci",
+        "3ds;cci;cia",
     )
 }
 pub(crate) fn pick_file(
@@ -115,7 +115,9 @@ fn select(
     };
     let path = std::path::absolute(game)?;
     let code = verify(&path).map_err(|e| {
-        format!("Choose your decrypted USA copy of Shin Megami Tensei IV (.3ds or .cci).\n{e}")
+        format!(
+            "Choose your decrypted USA copy of Shin Megami Tensei IV (.3ds, .cci or .cia).\n{e}"
+        )
     })?;
     let mut doc = DocumentMut::new();
     doc["path"] = value(path.to_str().ok_or("Invalid game filename")?);
@@ -125,6 +127,7 @@ fn select(
 
 pub fn prepare() -> Result<()> {
     let (mut game, mut data) = (None, None);
+    let mut addons = crate::addons::Addons::default();
     let mut optional = Vec::new();
     let mut extras = Vec::new();
     let mut args = env::args_os().skip(1);
@@ -139,6 +142,7 @@ pub fn prepare() -> Result<()> {
         };
         match key {
             "--game" => game = Some(path),
+            "--update" | "--dlc" => addons.set(key, path)?,
             "--mod" | "--textures" | "--undub" | "--buttons" => {
                 if !path.as_os_str().is_empty() {
                     optional.push((key[2..].to_string(), path));
@@ -156,7 +160,7 @@ pub fn prepare() -> Result<()> {
         .as_deref()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| {
-            Box::<dyn std::error::Error>::from("Choose a decrypted USA .3ds or .cci file.")
+            Box::<dyn std::error::Error>::from("Choose a decrypted USA .3ds, .cci or .cia file.")
         })
         .and_then(iv::verify);
     if let Err(e) = result {
@@ -165,6 +169,7 @@ pub fn prepare() -> Result<()> {
         return Err(line.into());
     }
     let data = data.map_or_else(default_data, Ok)?;
+    addons.check(true)?;
     let _lock = crate::saves::Session::lock(&data)?;
     let mut batch = ::mido::mods::transaction::Batch::new(&data);
     if !optional.is_empty() || !extras.is_empty() {

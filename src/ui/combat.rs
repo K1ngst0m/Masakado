@@ -38,13 +38,9 @@ pub fn observe_battle(
     // IV scales the frame, letters and element icon around a common
     // pivot (95,13) at (200,197). Place that pivot to the right of the
     // formation, below the turn ribbon and above Auto and the ticker.
-    let [sx, _, _, tx] = vs.float_uniforms[1];
-    let [_, sy, _, ty] = vs.float_uniforms[0];
-    if (-0.0056..=-0.0043).contains(&sx)
-        && (tx + 95. * sx).abs() < 0.00001
-        && (ty + 13. * sy + 77. / 120.).abs() < 0.00001
-        && (sy * 120. - sx * 200.).abs() < 0.00001
-    {
+    if crate::projection::action_matrix(vs) {
+        let sx = vs.float_uniforms[1][0];
+        let sy = vs.float_uniforms[0][1];
         ACTION_LABEL.set(true);
         // Cancel the guest scale only for this translation. The entrance
         // pulse still scales the entire label as one piece.

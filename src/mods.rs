@@ -247,10 +247,11 @@ fn install_into(
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
     {
         let zip = zip::ZipArchive::new(File::open(source)?)?;
-        if zip
-            .file_names()
-            .flatten()
-            .any(|n| n.rsplit('/').next() == Some("mod.toml"))
+        if crate::packages::translation_layout(&zip)
+            || zip
+                .file_names()
+                .flatten()
+                .any(|n| n.rsplit('/').next() == Some("mod.toml"))
         {
             crate::packages::install_into(data, options, Some(source), &[], batch)?;
             return Ok(None);
@@ -613,3 +614,36 @@ fn movie_policy_is_independent_of_voice_and_hd_is_opt_in() {
     assert_eq!(voice.len(), 1);
     assert!(voice[0].ends_with("romfs/snd"));
 }
+
+// IV's 16-pixel grid puts A..Z together, then a..z, with punctuation
+// on a different sheet. Neither cell numbers nor UVs match Apocalypse.
+const fn dialogue_sheet(
+    hash: u64,
+    ascii: fn(u32) -> Option<u8>,
+) -> zakuro_gpu::pack::DialogueSheet {
+    zakuro_gpu::pack::DialogueSheet {
+        hash,
+        size: (512, 128),
+        pitch: (16, 18),
+        speaker_line: None,
+        ascii,
+    }
+}
+pub(crate) const DIALOGUE: &[zakuro_gpu::pack::DialogueSheet] = &[
+    dialogue_sheet(0x128D_257E_A478_49FA, |i| match i {
+        81..=90 => Some(b'0' + (i - 81) as u8),
+        91..=116 => Some(b'A' + (i - 91) as u8),
+        117..=142 => Some(b'a' + (i - 117) as u8),
+        _ => None,
+    }),
+    dialogue_sheet(0x4E36_E9D2_42B0_CB21, |i| match i {
+        161 => Some(b','),
+        162 => Some(b'.'),
+        164 => Some(b':'),
+        165 => Some(b';'),
+        166 => Some(b'?'),
+        167 => Some(b'!'),
+        196 => Some(b'\''),
+        _ => None,
+    }),
+];

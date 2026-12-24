@@ -12,9 +12,12 @@ pub fn verify(path: &Path) -> Result<Vec<u8>> {
         return Err(format!("Game file not found: {}", path.display()).into());
     }
     let t = zakuro_fs::Title::load(path)?;
-    if t.program_id() != TITLE || t.ncch.product_code != "CTR-P-AMXE" || t.romfs.is_none() {
+    if t.program_id() != TITLE
+        || !matches!(t.ncch.product_code.as_str(), "CTR-P-AMXE" | "CTR-N-AMXE")
+        || t.romfs.is_none()
+    {
         return Err(
-            "Expected the decrypted USA cartridge of Shin Megami Tensei IV (CTR-P-AMXE)".into(),
+            "Expected the decrypted USA version of Shin Megami Tensei IV (CTR-P-AMXE)".into(),
         );
     }
     // A partial copy can contain the full executable and RomFS directory.
@@ -23,15 +26,20 @@ pub fn verify(path: &Path) -> Result<Vec<u8>> {
         return Err("Incomplete game file. The RomFS extends beyond the end of the file.".into());
     }
     let code = t.code()?;
-    let digest = format!("{:x}", Sha256::digest(&code));
-    if digest != CODE {
-        return Err(format!("Unsupported IV code revision {digest}").into());
-    }
+    let digest = check_code(&code)?;
     println!(
         "program={TITLE:016X} product={} code_sha256={digest}",
         t.ncch.product_code
     );
     Ok(code.to_vec())
+}
+
+pub fn check_code(code: &[u8]) -> Result<String> {
+    let digest = format!("{:x}", Sha256::digest(code));
+    if digest != CODE {
+        return Err(format!("Unsupported IV code revision {digest}").into());
+    }
+    Ok(digest)
 }
 
 pub fn boot(
@@ -40,10 +48,11 @@ pub fn boot(
     clock: Option<u64>,
     code: &[u8],
     shared: Option<Arc<zakuro_gpu::SharedDevice>>,
+    hardware: bool,
 ) -> Result<System> {
     let device = if shared.is_some() {
         shared
-    } else if o.interpolate {
+    } else if hardware && o.interpolate {
         Some(Arc::new(zakuro_gpu::SharedDevice::new()?))
     } else {
         None
@@ -53,6 +62,8 @@ pub fn boot(
         &o.game,
         Config {
             data_dir: Some(o.data.clone()),
+            update: o.addons.update.clone(),
+            dlc: o.addons.dlc.iter().cloned().collect(),
             mod_data_dir: root.clone(),
             base_romfs: if o.safe_mode || active.selection.failure().is_some() {
                 vec![]
@@ -60,33 +71,58 @@ pub fn boot(
                 o.prefs.mods.layers(&o.data, o.prefs.movie_policy)
             },
             clock,
-            resolution: o.resolution,
+            resolution: if hardware { o.resolution } else { 1 },
             device,
-            hardware_renderer: true,
-            interpolate: o.interpolate,
+            hardware_renderer: hardware,
+            interpolate: hardware && o.interpolate,
             texture_packs: false,
             find_recompiled: false,
             ..Default::default()
         },
     )?;
-    if !o.console {
+    if hardware && !o.console {
         if !o.headless {
             s.gpu.prewarm_display_layers();
         }
         s.gpu.enable_anisotropy();
     }
     let t = s.title.as_ref().ok_or("Missing cartridge")?;
+    if t.update().is_some() != o.addons.update.is_some()
+        || s.dlc.len() != usize::from(o.addons.dlc.is_some())
+    {
+        return Err("Requested add-on could not be mounted.".into());
+    }
+    if let Some(update) = t.update() {
+        check_code(&update.title.code()?)?;
+    }
     s.memory.text_codec = active.codec.encoding();
     let (patched, changed) = zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?;
     if changed && patched.len() != code.len() {
         return Err("IV code patches must preserve the original image size".into());
     }
     let code = if changed { &patched[..] } else { code };
+    let russian = changed && format!("{:x}", Sha256::digest(code)) == crate::packages::RUSSIAN.code;
     let mut hooks = Vec::new();
     if o.aspect != projection::BASE {
-        hooks.extend_from_slice(projection::HOOKS);
+        hooks.extend_from_slice(if russian {
+            projection::RU_HOOKS
+        } else {
+            projection::HOOKS
+        });
     }
-    crate::packages::logic::install(std::mem::take(&mut active.logic), &mut hooks);
+    if !o.console {
+        hooks.extend_from_slice(if russian {
+            crate::camera::RU_HOOKS
+        } else {
+            crate::camera::HOOKS
+        });
+    }
+    let rules = std::mem::take(&mut active.logic);
+    if russian {
+        crate::packages::logic::install_at(rules, &mut hooks, crate::packages::russian_address);
+    } else {
+        crate::packages::logic::install(rules, &mut hooks);
+    }
     println!("patched={changed} modified={}", active.modified || changed);
     let pcs = hooks.iter().map(|h| h.0).collect::<Vec<_>>();
     let start = Instant::now();
@@ -119,7 +155,7 @@ pub fn boot(
     if o.trace {
         let text = &t.exheader.text;
         s.hints = Some(zakuro_core::hints::Hints::new(
-            &o.data.join("usa"),
+            &o.data.join(if russian { "ru-1" } else { "usa" }),
             text.address..text.address + text.num_pages * 4096,
         ));
     }
