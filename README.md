@@ -10,7 +10,7 @@ https://github.com/user-attachments/assets/20f82ba8-b629-4dd1-b60a-d34fb0ec13e3
 
 Masakado brings exploration, battles, negotiation and demon fusion onto one widescreen display. It shares [Mido](https://github.com/K1ngst0m/Mido) with [Dagda](https://github.com/K1ngst0m/Dagda), with a separate interface and game profile for *Shin Megami Tensei IV*.
 
-> **Bring your own game.** You need a decrypted USA cartridge dump of *Shin Megami Tensei IV* in `.3ds` or `.cci` format. The product code is `CTR-P-AMXE` and the title ID is `00040000000E5C00`. No game files are included. *Shin Megami Tensei IV: Apocalypse* requires Dagda.
+> **Bring your own game.** You need a decrypted USA copy of *Shin Megami Tensei IV* in `.3ds`, `.cci` or `.cia` format. The cartridge product code is `CTR-P-AMXE` and the title ID is `00040000000E5C00`. No game files are included. *Shin Megami Tensei IV: Apocalypse* requires Dagda.
 
 ## Features
 
@@ -36,6 +36,8 @@ Single-screen captures from the recorded playthrough during development.
 1. Download the build for your platform and extract the archive into a writable folder. Use the AppImage directly on Linux if you prefer.
 2. Run `masakado` or `masakado.exe`. Pick your decrypted USA game file. Masakado remembers its location after verification. Keep that file in place.
 3. Start a new game. Press **L3** or **F6** to open settings, remap controls or quit. Save in the game before quitting.
+
+For optional decrypted USA add-ons, select the update and DLC in RecompLauncher or pass `--update FILE.cia` and `--dlc FILE.cia` at launch. Only the supported USA executable works. Translations that replace the executable with a different revision are unsupported.
 
 On **Steam Deck**, extract the Linux x64 archive in Desktop Mode. Run `masakado` once to pick your game, then add that same executable to Steam as a non-Steam game. Start with **2× at 16:10**. Leave Proton disabled for the Linux version. To set the shortcut icon, download [masakado.png](https://raw.githubusercontent.com/K1ngst0m/Masakado/main/scripts/masakado.png) and select it in the shortcut’s Properties in Steam.
 

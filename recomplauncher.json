@@ -6,20 +6,61 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your decrypted USA copy of Shin Megami Tensei IV (.3ds or .cci)",
-      "help": "Choose the original USA cartridge dump (CTR-P-AMXE). Masakado checks the game and its revision before opening your saves.",
+      "label": "Your decrypted USA copy of Shin Megami Tensei IV (.3ds, .cci or .cia)",
+      "help": "Choose a decrypted USA game with the supported executable. Masakado checks its revision before opening your saves.",
       "formats": [
         {
           "type": "file",
           "extensions": [
             "3ds",
-            "cci"
+            "cci",
+            "cia"
           ]
         }
       ],
       "check": {
         "ids": [
           "00040000000E5C00"
+        ]
+      }
+    },
+    {
+      "id": "update",
+      "role": "update",
+      "optional": true,
+      "label": "USA update (optional)",
+      "help": "Choose a decrypted USA IV CIA. Keep it in place. Only updates retaining the supported executable are compatible.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "cia"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "0004000E000E5C00"
+        ]
+      }
+    },
+    {
+      "id": "dlc",
+      "role": "dlc",
+      "optional": true,
+      "label": "USA DLC (optional)",
+      "help": "Choose a decrypted USA IV CIA. Keep it in place.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "cia"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "0004008C000E5C00"
         ]
       }
     },
@@ -95,7 +136,9 @@
     ],
     "args": [
       "--game",
-      "{input:game}"
+      "{input:game}",
+      "--update={input:update}",
+      "--dlc={input:dlc}"
     ]
   },
   "saves": [
@@ -556,7 +599,9 @@
       "--undub={input:undub}",
       "--buttons={input:buttons}",
       "--mod={input:mod}",
-      "--textures={input:textures}"
+      "--textures={input:textures}",
+      "--update={input:update}",
+      "--dlc={input:dlc}"
     ],
     "label": "Checking your copy of Shin Megami Tensei IV",
     "done": [

@@ -4,11 +4,11 @@ use crate::{
     Result,
 };
 use std::{collections::BTreeSet, env, path::PathBuf};
-pub const HELP: &str = "masakado    Select or reopen a verified USA .3ds or .cci file
+pub const HELP: &str = "masakado    Select or reopen a verified USA .3ds, .cci or .cia file
 masakado --install-mod FILE_OR_FOLDER [--install-mod FILE_OR_FOLDER ...] [--data DIR]
-masakado --prepare --game FILE [--data DIR] [--mod ZIP] [--textures ZIP_OR_FOLDER]
+masakado --prepare --game FILE [--update CIA] [--dlc CIA] [--data DIR] [--mod ZIP] [--textures ZIP_OR_FOLDER]
     [--undub FILE] [--buttons ZIP] [--add-example training|payout]
-masakado --game FILE [--verify] [--data DIR] [--console]
+masakado --game FILE [--update CIA] [--dlc CIA] [--verify] [--data DIR] [--console]
     [--safe-mode | --manage-mods] [--profile FILE]
     [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation]
@@ -23,6 +23,7 @@ pub struct Options {
     pub manage_mods: bool,
     pub prefs: Settings,
     pub game: PathBuf,
+    pub addons: crate::addons::Addons,
     pub data: PathBuf,
     pub headless: bool,
     pub console: bool,
@@ -42,6 +43,7 @@ impl Options {
         use crate::saves::Operation;
         let mut args = env::args_os().skip(1);
         let mut movies = None;
+        let mut addons = crate::addons::Addons::default();
         let mut install = Vec::new();
         let (mut profile, mut safe_mode, mut manage_mods) = (None, false, false);
         let (mut ui, mut text) = (None, None);
@@ -120,6 +122,11 @@ impl Options {
                 Some("--buttons") => {
                     buttons = Some(crate::mods::Buttons::parse(&value()?.to_string_lossy())?)
                 }
+                Some(k @ ("--update" | "--dlc")) => addons.set(k, PathBuf::from(value()?))?,
+                Some(k) if k.starts_with("--update=") || k.starts_with("--dlc=") => {
+                    let (name, path) = k.split_once('=').unwrap();
+                    addons.set(name, PathBuf::from(path))?;
+                }
                 Some("--game") => game = Some(PathBuf::from(value()?)),
                 Some("--data") => data = Some(PathBuf::from(value()?)),
                 Some("--verify") => verify = true,
@@ -194,6 +201,7 @@ impl Options {
             && buttons.is_none()
         {
             crate::iv::verify(&game)?;
+            addons.check(false)?;
             return Ok(None);
         }
         let data = data.map_or_else(crate::setup::default_data, Ok)?;
@@ -263,6 +271,7 @@ impl Options {
             verify,
             prefs,
             game,
+            addons,
             data,
             headless,
             console,

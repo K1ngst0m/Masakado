@@ -1,3 +1,4 @@
+mod addons;
 mod battle;
 mod book;
 mod camp;
@@ -75,6 +76,7 @@ fn run() -> Result<()> {
         let code = iv::verify(&o.game)?;
         (o, code)
     };
+    o.addons.check(false)?;
     if o.verify {
         packages::Active::load(&o)?;
         return Ok(());

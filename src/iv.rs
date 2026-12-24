@@ -12,9 +12,12 @@ pub fn verify(path: &Path) -> Result<Vec<u8>> {
         return Err(format!("Game file not found: {}", path.display()).into());
     }
     let t = zakuro_fs::Title::load(path)?;
-    if t.program_id() != TITLE || t.ncch.product_code != "CTR-P-AMXE" || t.romfs.is_none() {
+    if t.program_id() != TITLE
+        || !matches!(t.ncch.product_code.as_str(), "CTR-P-AMXE" | "CTR-N-AMXE")
+        || t.romfs.is_none()
+    {
         return Err(
-            "Expected the decrypted USA cartridge of Shin Megami Tensei IV (CTR-P-AMXE)".into(),
+            "Expected the decrypted USA version of Shin Megami Tensei IV (CTR-P-AMXE)".into(),
         );
     }
     // A partial copy can contain the full executable and RomFS directory.
@@ -23,15 +26,20 @@ pub fn verify(path: &Path) -> Result<Vec<u8>> {
         return Err("Incomplete game file. The RomFS extends beyond the end of the file.".into());
     }
     let code = t.code()?;
-    let digest = format!("{:x}", Sha256::digest(&code));
-    if digest != CODE {
-        return Err(format!("Unsupported IV code revision {digest}").into());
-    }
+    let digest = check_code(&code)?;
     println!(
         "program={TITLE:016X} product={} code_sha256={digest}",
         t.ncch.product_code
     );
     Ok(code.to_vec())
+}
+
+pub fn check_code(code: &[u8]) -> Result<String> {
+    let digest = format!("{:x}", Sha256::digest(code));
+    if digest != CODE {
+        return Err(format!("Unsupported IV code revision {digest}").into());
+    }
+    Ok(digest)
 }
 
 pub fn boot(
@@ -54,6 +62,8 @@ pub fn boot(
         &o.game,
         Config {
             data_dir: Some(o.data.clone()),
+            update: o.addons.update.clone(),
+            dlc: o.addons.dlc.iter().cloned().collect(),
             mod_data_dir: root.clone(),
             base_romfs: if o.safe_mode || active.selection.failure().is_some() {
                 vec![]
@@ -77,6 +87,14 @@ pub fn boot(
         s.gpu.enable_anisotropy();
     }
     let t = s.title.as_ref().ok_or("Missing cartridge")?;
+    if t.update().is_some() != o.addons.update.is_some()
+        || s.dlc.len() != usize::from(o.addons.dlc.is_some())
+    {
+        return Err("Requested add-on could not be mounted.".into());
+    }
+    if let Some(update) = t.update() {
+        check_code(&update.title.code()?)?;
+    }
     s.memory.text_codec = active.codec.encoding();
     let (patched, changed) = zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?;
     if changed && patched.len() != code.len() {
