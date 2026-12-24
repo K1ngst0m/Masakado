@@ -211,7 +211,7 @@ fn play_session(
         .flatten();
     let mut controls = controls::Controls::default();
     let mut camera = controls::Camera::default();
-    let mut stick = camera::Stick::default();
+    let mut stick = camera::Stick::new();
     let mut mapper = mapper::Mapper::default();
     let mut last_audio = None;
     let mut metrics = ::mido::metrics::Trace::open(
@@ -304,7 +304,7 @@ fn play_session(
                 && desktop
                     .as_ref()
                     .map_or(o.prefs.free_camera, desktop::Desktop::free_camera);
-            let field = controls::Camera::field(&view) && input.touch.is_none();
+            let field = !mapped && controls::Camera::field(&view) && input.touch.is_none();
             stick.update(free, field, input.c_stick_x, input.c_stick_y);
             // It replaces L and R from the stick. The mouse still uses them.
             let turn = if free { 0. } else { input.c_stick_x };

@@ -61,7 +61,7 @@ impl Camera {
                 .intersects(Pad::L | Pad::R | Pad::B | Pad::Y | Pad::ZL);
         let attack = matches!(view, View::Field(_, keys) if keys.iter().any(|k| k.0 == Pad::X && k.1 == "Attack"));
         let mouse = self.mouse.sample(
-            free && stick.abs() <= 0.18 && input.buttons.is_empty(),
+            free && input.c_stick_x.abs() <= 0.18 && input.buttons.is_empty(),
             dx,
             click && attack,
         );

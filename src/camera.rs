@@ -85,6 +85,12 @@ pub struct Stick {
     rest: u32,
 }
 impl Stick {
+    /// The hooks keep their request for the whole process. A restarted game
+    /// must not begin with the pitch of the one before.
+    pub fn new() -> Self {
+        REQUEST.set(Request::default());
+        Self::default()
+    }
     /// Once for each vertical blank, whether or not the game runs a step.
     pub fn update(&mut self, enabled: bool, field: bool, x: f32, y: f32) {
         let mut request = REQUEST.get();
@@ -152,7 +158,9 @@ unsafe fn store(cpu: &mut Cpu, at: u32, value: f32) {
 fn guest(pointer: u32) -> Option<u32> {
     (pointer & 3 == 0 && (0x100000..0x40000000).contains(&pointer)).then_some(pointer)
 }
-/// The game's own body of the hooked function.
+/// The game's own body of the hooked function. False if it unwound. A body
+/// that only ran out of budget goes on later. Skipping the turn for it would
+/// make the view stutter.
 unsafe fn original(ec: *mut AotExecContext, body: *const u8, pc: u32) -> bool {
     let cpu = &mut (*ec).ctx;
     cpu.r[15] = pc;
@@ -165,7 +173,7 @@ unsafe fn original(ec: *mut AotExecContext, body: *const u8, pc: u32) -> bool {
     cpu.depth += 1;
     enter(ec, body);
     (*ec).ctx.depth -= 1;
-    true
+    (*ec).ctx.exit != recomp_abi::EXIT_UNWIND
 }
 
 unsafe fn control_step(ec: *mut AotExecContext, body: *const u8) {
@@ -358,6 +366,16 @@ mod tests {
         assert!((REST..REST + 40).contains(&blanks));
         // Nothing piles up while the game takes no step.
         assert!(REQUEST.get().turn <= TURN / 15.);
+    }
+    #[test]
+    fn a_new_session_starts_level() {
+        REQUEST.set(Request {
+            pitch: 30.,
+            held: true,
+            ..Default::default()
+        });
+        Stick::new();
+        assert!(REQUEST.get().idle());
     }
     #[test]
     fn switching_off_levels_the_view_and_then_leaves_the_guest_alone() {
