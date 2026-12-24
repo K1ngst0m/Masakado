@@ -625,6 +625,7 @@ const fn dialogue_sheet(
         hash,
         size: (512, 128),
         pitch: (16, 18),
+        speaker_line: None,
         ascii,
     }
 }
