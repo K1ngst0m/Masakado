@@ -62,12 +62,11 @@ pub struct Presence {
 }
 
 impl Presence {
-    /// `MASAKADO_DISCORD_APP_ID` at run time, or the same name at build time.
+    /// Only the player can enable presence, even in a build made with the ID set.
     pub fn from_env() -> Option<Self> {
-        let id = std::env::var("MASAKADO_DISCORD_APP_ID")
-            .ok()
-            .or_else(|| option_env!("MASAKADO_DISCORD_APP_ID").map(str::to_owned))?;
-        (!id.is_empty()).then(|| Self::start(id, TIMING))
+        let id = std::env::var("MASAKADO_DISCORD_APP_ID").ok()?;
+        let id = id.trim();
+        (!id.is_empty()).then(|| Self::start(id.to_owned(), TIMING))
     }
 
     fn start(id: String, timing: Timing) -> Self {
