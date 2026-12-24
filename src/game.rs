@@ -949,12 +949,21 @@ pub enum Balance {
         count: u32,
     },
 }
+// USA 0x310860 opens the coin panel with this sequence of the answer
+// window's animation table. 0x317ba8 closes it with the next, 0x404098.
+const COINS_OPEN: u32 = 0x404060;
+
 impl Balance {
     fn read(m: &Memory, w: u32) -> Option<Self> {
         // The same answer window is reused by deliveries, negotiation and
         // Charon. Amounts and item IDs survive after their panels close.
         // Each panel enters phase 1 before reaching its steady phase 2.
-        if matches!(m.plain_read32(w + 0x88)?, 1 | 2) && m.plain_read32(w + 0x8c)? == 1 {
+        // The coin panel returns to phase 2 after closing too, and W+8C
+        // stays set from its first use. Only its animation tells them apart.
+        if matches!(pages::byte(m, w + 0x88)?, 1 | 2)
+            && m.plain_read32(w + 0x8c)? == 1
+            && m.plain_read32(w + 0x984 + 0x78)? == COINS_OPEN
+        {
             return Some(Self::Coins(pages::half(m, w + 0x90)?));
         }
         let [phase, money, item, _] = m.plain_read32(w + 0x7c)?.to_le_bytes();
@@ -1204,4 +1213,45 @@ fn fast_forward_tracks_the_live_action_not_the_face_button() {
         row: 0,
     }
     .fast_forward(Pad::X));
+}
+
+// Paying Charon with coins leaves the closed panel in its open phase,
+// with the first-use flag and the old count still set.
+#[test]
+fn closed_coin_panel_yields_to_the_balance_in_use() {
+    use zakuro_core::memory::{MemoryRegion, MemoryState, Permission};
+    const W: u32 = 0x08000000;
+    const COINS_CLOSE: u32 = 0x404098;
+    let mut m = Memory::new(false, 0x0400_0000);
+    let block = m.phys.allocate(MemoryRegion::Application, 0x1000).unwrap();
+    m.map(W, block.addr, 0x1000, Permission::RW, MemoryState::Private);
+    let put = |m: &mut Memory, at: u32, v: u32| m.write_bytes(W + at, &v.to_le_bytes());
+    assert_eq!(Balance::read(&m, W), None);
+
+    put(&mut m, 0x8c, 1);
+    put(&mut m, 0x90, 0x0010_0010);
+    for (sequence, phase, open) in [
+        (COINS_OPEN, 1, true),
+        (COINS_OPEN, 2, true),
+        (COINS_CLOSE, 4, false),
+        (COINS_CLOSE, 2, false),
+    ] {
+        put(&mut m, 0x9fc, sequence);
+        put(&mut m, 0x88, phase);
+        assert_eq!(
+            Balance::read(&m, W),
+            open.then_some(Balance::Coins(16)),
+            "{sequence:x} in phase {phase}"
+        );
+    }
+    // Charon now quotes a price in Macca.
+    put(&mut m, 0x6c, 1704);
+    put(&mut m, 0x7c, 0x0000_0102);
+    assert_eq!(
+        Balance::read(&m, W),
+        Some(Balance::Macca {
+            amount: 1704,
+            change: 0
+        })
+    );
 }
