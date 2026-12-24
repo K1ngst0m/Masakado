@@ -303,7 +303,7 @@ fn play_session(
                 .as_ref()
                 .map_or(o.prefs.free_camera, desktop::Desktop::free_camera);
             let field = !mapped && controls::Camera::field(&view) && input.touch.is_none();
-            stick.update(free, field, input.c_stick_x, input.c_stick_y);
+            stick.update(free, field, &input);
             // It replaces L and R from the stick. The mouse still uses them.
             let turn = if free { 0. } else { input.c_stick_x };
             camera.apply(&view, &mut input, turn, dx, attack);

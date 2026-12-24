@@ -10,6 +10,7 @@ use zakuro_aot::{
     runtime::{mem_read32, mem_read8, mem_write32, mem_write8},
     AotExecContext, OverrideFn,
 };
+use zakuro_core::services::hid::{InputState, PadState};
 
 type Cpu = recomp_abi::Context;
 
@@ -91,6 +92,7 @@ pub struct Stick {
     turn: f32,
     tilt: f32,
     rest: u32,
+    back_down: bool,
 }
 impl Stick {
     /// The hooks keep their request for the whole process. A restarted game
@@ -100,16 +102,24 @@ impl Stick {
         Self::default()
     }
     /// Once for each vertical blank, whether or not the game runs a step.
-    pub fn update(&mut self, enabled: bool, field: bool, x: f32, y: f32) {
+    pub fn update(&mut self, enabled: bool, field: bool, input: &InputState) {
         let mut request = REQUEST.get();
-        // Switching the setting off also returns the view to its own height.
-        request.level |= !enabled;
-        if !enabled || !field {
-            *self = Self::default();
+        // IV can finish centring within a single step when yaw is already
+        // aligned. Catch the field press itself, excluding Back held across
+        // a menu exit. Discard stick inertia so it cannot cancel levelling.
+        let back = input.buttons.contains(PadState::B);
+        request.level |= !enabled || (field && back && !self.back_down);
+        if !enabled || !field || back {
+            *self = Self {
+                back_down: back,
+                ..Self::default()
+            };
             (request.turn, request.tilt, request.held) = (0., 0., false);
             REQUEST.set(request);
             return;
         }
+        self.back_down = false;
+        let (x, y) = (input.c_stick_x, input.c_stick_y);
         let len = x.hypot(y);
         let gain = if len.is_finite() && len > DEAD {
             (len.min(1.) - DEAD) / (1. - DEAD) / len
@@ -334,6 +344,14 @@ export!(ru_place, place_step, PLACE[1]);
 mod tests {
     use super::*;
 
+    fn axes(x: f32, y: f32) -> InputState {
+        InputState {
+            c_stick_x: x,
+            c_stick_y: y,
+            ..Default::default()
+        }
+    }
+
     fn turned(x: f32, y: f32) -> (f32, f32) {
         REQUEST.set(Request::default());
         let mut stick = Stick::default();
@@ -341,7 +359,7 @@ mod tests {
         for _ in 0..90 {
             // One logic step for two blanks.
             for _ in 0..2 {
-                stick.update(true, true, x, y);
+                stick.update(true, true, &axes(x, y));
             }
             let mut request = REQUEST.get();
             sum = (sum.0 + request.turn, sum.1 + request.tilt);
@@ -364,11 +382,11 @@ mod tests {
         REQUEST.set(Request::default());
         let mut stick = Stick::default();
         for _ in 0..30 {
-            stick.update(true, true, 1., 0.);
+            stick.update(true, true, &axes(1., 0.));
         }
         let mut blanks = 0;
         loop {
-            stick.update(true, true, 0., 0.);
+            stick.update(true, true, &axes(0., 0.));
             if !REQUEST.get().held {
                 break;
             }
@@ -396,15 +414,60 @@ mod tests {
         });
         let mut stick = Stick::default();
         // A menu keeps the pitch for the return to the field.
-        stick.update(true, false, 0., 0.);
+        stick.update(true, false, &axes(0., 0.));
         assert!(!REQUEST.get().level && !REQUEST.get().idle());
-        stick.update(false, true, 1., 1.);
+        stick.update(false, true, &axes(1., 1.));
         let mut request = REQUEST.get();
         for _ in 0..40 {
             request.settle();
         }
         assert!(request.idle());
     }
+    #[test]
+    fn field_press_levels_pitch_without_a_yaw_step_or_stick_tail() {
+        let mut stick = Stick::new();
+        for pitch in [-28., 30.] {
+            REQUEST.set(Request {
+                pitch,
+                ..Default::default()
+            });
+            stick.update(true, true, &axes(0., 1.));
+            let press = InputState {
+                buttons: PadState::B,
+                ..Default::default()
+            };
+            stick.update(true, true, &press);
+            stick.update(true, true, &InputState::default());
+            let mut r = REQUEST.get();
+            assert!(r.level && !r.held && r.tilt == 0.);
+            r.settle();
+            assert!(r.pitch.abs() < pitch.abs() && r.pitch != 0.);
+            for _ in 0..30 {
+                r.settle();
+            }
+            assert!(r.idle());
+        }
+    }
+
+    #[test]
+    fn holding_back_from_a_menu_does_not_level_the_field() {
+        let mut stick = Stick::new();
+        REQUEST.set(Request {
+            pitch: 24.,
+            ..Default::default()
+        });
+        let press = InputState {
+            buttons: PadState::B,
+            ..Default::default()
+        };
+        stick.update(true, false, &press);
+        stick.update(true, true, &press);
+        assert!(!REQUEST.get().level);
+        stick.update(true, true, &InputState::default());
+        stick.update(true, true, &press);
+        assert!(REQUEST.get().level);
+    }
+
     #[test]
     fn pitch_stays_within_the_range_of_the_game() {
         for distance in [420., 380., 150.] {
