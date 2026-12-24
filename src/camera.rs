@@ -87,6 +87,10 @@ thread_local! {
     }) };
 }
 
+pub(crate) fn looking_down() -> bool {
+    REQUEST.get().pitch > 0.
+}
+
 #[derive(Default)]
 pub struct Stick {
     turn: f32,

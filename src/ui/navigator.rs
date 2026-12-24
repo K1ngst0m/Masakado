@@ -104,7 +104,7 @@ pub(crate) fn observe_field(
     fit_near_sign(regs, vs, vertices);
     let gate = dimensions == 0x0100_0080;
     if gate || dimensions == 0x0100_0040 {
-        fit_right_strip(vs, vertices, gate);
+        fit_strip(vs, vertices, gate, crate::camera::looking_down());
     }
     if SIGN_OVER_MAP.get() && !gate {
         return;
@@ -162,10 +162,11 @@ pub(crate) fn observe_field(
 
 // Both the ladder and the gate print A near the end of a padded texture.
 // The larger gate has its own arrow and a wider inked area.
-fn fit_right_strip(
+fn fit_strip(
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
     gate: bool,
+    looking_down: bool,
 ) {
     let [x, y, z, _] = vertices[0][0];
     let [u, v, w, _] = vertices[3][0];
@@ -189,6 +190,26 @@ fn fit_right_strip(
         return;
     }
     let (dx, dz) = (dx / reveal, dz / reveal);
+    // Looking down can push the tip of Enter above the display while
+    // the text is still visible. Move the whole gate before fitting A.
+    let mut y = y;
+    if gate && looking_down {
+        // The arrow starts 18 units below the padded top of the quad.
+        let tip = [x + dx * marker / 256., y - 18., z + dz * marker / 256.];
+        let dot = |[a, b, c, d]: [f32; 4]| a * tip[0] + b * tip[1] + c * tip[2] + d;
+        let [vertical, _, _, depth, ..] = vs.float_uniforms.as_ref();
+        let w = dot(*depth);
+        let excess = dot(*vertical) - 0.98 * w;
+        let slope = vertical[1] - 0.98 * depth[1];
+        if w > 0. && excess > 0. && slope > 0. {
+            // Stop following the edge once the arrow centre leaves view.
+            let drop = (excess / slope).min(60. - 18.);
+            y -= drop;
+            for v in vertices.iter_mut() {
+                v[0][1] -= drop;
+            }
+        }
+    }
     // Keep the marker fixed and fit the printed key in homogeneous
     // space. Limit the adjustment as the sign leaves view.
     let point = |s: f32, t: f32| [x + dx * s / 256., y - t, z + dz * s / 256.];
@@ -720,6 +741,38 @@ mod tests {
     }
 
     #[test]
+    fn downward_tilt_keeps_the_whole_naraku_gate_below_the_top_edge() {
+        // 22-deck, second stratum, facing the door at maximum down tilt.
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[0] = [-1.0969484, 2.3628337, -0.014360236, -150.72864];
+        vs.float_uniforms[1] = [-0.021446155, -6.191832e-5, 1.6280389, 6382.737];
+        vs.float_uniforms[3] = [-0.9069283, -0.42111528, -0.011962982, 596.59674];
+        let quad = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)].map(|(s, t)| {
+            let mut v = [[0.; 4]; 16];
+            v[0] = [-816., 241.96289 - 120. * t, -3850. - 240. * s, 1.];
+            v[2] = [s, t, 0., 1.];
+            v
+        });
+        let tip = |y: f32| {
+            let dot = |[a, b, c, d]: [f32; 4]| -816. * a + (y - 18.) * b - 3910. * c + d;
+            dot(vs.float_uniforms[0]) / dot(vs.float_uniforms[3])
+        };
+        let mut fitted = quad;
+        fit_strip(&vs, &mut fitted, true, false);
+        assert_eq!(fitted, quad);
+        assert!(tip(fitted[0][0][1]) > 1.);
+        fit_strip(&vs, &mut fitted, true, true);
+        assert!((tip(fitted[0][0][1]) - 0.98).abs() < 0.0001);
+        let drop = quad[0][0][1] - fitted[0][0][1];
+        for (before, after) in quad.into_iter().zip(fitted) {
+            assert!((before[0][1] - after[0][1] - drop).abs() < 0.0001);
+            assert_eq!(before[0][0], after[0][0]);
+            assert_eq!(before[0][2], after[0][2]);
+            assert_eq!(before[2], after[2]);
+        }
+    }
+
+    #[test]
     fn palace_gate_preserves_arrow_and_clears_the_projected_key() {
         // 217-morning, north entrance after the camera approaches the door.
         let mut vs = ShaderUnit::new();
@@ -734,7 +787,7 @@ mod tests {
         for aspect in [1.6, 16. / 9., 21. / 9.] {
             vs.float_uniforms[1] = [-1.62818, 0., 0., 3507.537].map(|v| v * 1.6 / aspect);
             let mut fitted = quad;
-            fit_right_strip(&vs, &mut fitted, true);
+            fit_strip(&vs, &mut fitted, true, true);
             if aspect > 2. {
                 assert_eq!(quad, fitted);
                 continue;
@@ -840,7 +893,7 @@ mod tests {
                     v[2] = [s, t, 0., 1.];
                     v
                 });
-                fit_right_strip(&vs, &mut quad, false);
+                fit_strip(&vs, &mut quad, false, true);
                 let [x, y, z, _] = quad[0][0];
                 let [r, b, d, _] = quad[3][0];
                 let first: f32 = *origin.get_or_insert(x);
