@@ -59,6 +59,8 @@ pub struct Desktop {
     pub pointer: Option<(f32, f32)>,
     pub clicked: bool,
     pub look: f32,
+    mouse_look: mido::camera::Capture,
+    pub motion: mido::camera::Motion,
     pub mapper: bool,
     pub mouse_held: bool,
     pub presented: u64,
@@ -69,7 +71,7 @@ pub struct Desktop {
 pub type Layer<'a> = Option<Texture<'a>>;
 impl Desktop {
     pub fn free_camera(&self) -> bool {
-        self.prefs.free_camera
+        self.prefs.camera.free_camera
     }
     pub fn new(o: &Options, renderer: presenter::Renderer) -> Result<Self> {
         let sdl = sdl3::init()?;
@@ -149,6 +151,8 @@ impl Desktop {
             pointer: None,
             clicked: false,
             look: 0.,
+            mouse_look: Default::default(),
+            motion: Default::default(),
             mapper: false,
             mouse_held: false,
             presented: 0,
@@ -177,12 +181,19 @@ impl Desktop {
                 .find_map(|id| p.open(id).ok())
         });
     }
-    pub fn poll(&mut self, aspect: f32) -> Result<Option<InputState>> {
+    pub fn poll(&mut self, aspect: f32, field: bool, attack: bool) -> Result<Option<InputState>> {
         let mut reconnect = false;
         self.clicked = false;
         self.look = 0.;
+        let interact = field
+            && self.prefs.camera.free_camera
+            && self.prefs.bindings.field_interact()
+            && !self.await_release;
         for event in self.events.poll_iter() {
             self.keyboard_active = keyboard_active(&event, self.keyboard_active);
+            if self.mouse_look.event(&event, interact) {
+                continue;
+            }
             match event {
                 Event::Quit { .. }
                 | Event::KeyDown {
@@ -229,10 +240,10 @@ impl Desktop {
         let keys = self.events.keyboard_state();
         let held = |key| keys.is_scancode_pressed(key);
         let mut input = InputState::default();
-        let (buttons, mapper, mut x, mut y) = self
-            .prefs
-            .bindings
-            .poll(held, |b| self.pad.as_ref().is_some_and(|p| p.button(b)));
+        let (buttons, mapper, mut x, mut y) = self.prefs.bindings.poll(
+            |k| held(k) && !(k == Key::E && self.mouse_look.owns_e()),
+            |b| self.pad.as_ref().is_some_and(|p| p.button(b)),
+        );
         input.buttons = buttons;
         self.mapper = mapper;
         let axis = |a| self.pad.as_ref().map_or(0., |p| p.axis(a) as f32 / 32768.);
@@ -248,7 +259,8 @@ impl Desktop {
         input.c_stick_x = axis(Axis::RightX);
         input.c_stick_y = -axis(Axis::RightY);
         self.inspect = held(Key::F1) || axis(Axis::TriggerRight) > 0.5;
-        self.peek = held(Key::Tab) || axis(Axis::TriggerLeft) > 0.5;
+        let alt = held(Key::LAlt) || held(Key::RAlt);
+        self.peek = (held(Key::Tab) && !alt) || axis(Axis::TriggerLeft) > 0.5;
         let mouse = self.events.mouse_state();
         self.mouse_held = mouse.left();
         let rect = viewport(self.canvas.window().size(), aspect);
@@ -266,6 +278,30 @@ impl Desktop {
             if (0.0..1.).contains(&x) && (0.0..1.).contains(&y) {
                 input.touch = Some(((x * 320.) as u16, (y * 240.) as u16))
             }
+        }
+        let available = field
+            && !self.await_release
+            && !self.open_settings
+            && !self.peek
+            && !self.inspect
+            && !mapper
+            && !buttons.contains(Pad::Y)
+            && !alt
+            && input.c_stick_x.hypot(input.c_stick_y) <= 0.18
+            && (self.pad.is_none() || self.keyboard_active);
+        let (motion, pressed) = self.mouse_look.finish(
+            self.canvas.window(),
+            &self._sdl.mouse(),
+            self.prefs.camera,
+            available,
+            attack,
+        );
+        self.motion = motion;
+        input.buttons |= pressed;
+        if motion.captured {
+            self.pointer = None;
+            self.clicked = false;
+            self.mouse_held = false;
         }
         if self.fifo
             && !self.await_release
@@ -514,8 +550,9 @@ impl Desktop {
 fn keyboard_active(event: &Event, previous: bool) -> bool {
     match event {
         Event::KeyDown { repeat: false, .. } | Event::MouseButtonDown { .. } => true,
+        Event::MouseMotion { xrel, yrel, .. } if xrel.abs() + yrel.abs() > 2. => true,
         Event::GamepadButtonDown { .. } => false,
-        Event::GamepadAxisMotion { value, .. } if value.unsigned_abs() >= 17000 => false,
+        Event::GamepadAxisMotion { value, .. } if value.unsigned_abs() >= 8192 => false,
         _ => previous,
     }
 }

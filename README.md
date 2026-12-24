@@ -77,9 +77,11 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 
 | Action | Steam Deck | Keyboard and mouse |
 | --- | --- | --- |
-| Move | Left stick | WASD |
-| Turn dungeon camera | Right stick or LB / RB | Q / E or drag with the right mouse button |
-| Attack in the field | Y | X or left-click outside the HUD |
+| Move relative to the camera | Left stick | WASD |
+| Look around | Right stick | Move mouse |
+| Center camera | B | Right-click or Esc |
+| Interact | A | E or Enter |
+| Attack in the field | Y | Left-click or X |
 | Select | D-pad | Arrow keys |
 | Confirm / back | A / B | Enter / Esc |
 | Hold to fast-forward a cutscene with FFWD | Y | X |
@@ -90,7 +92,7 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 | Hold to inspect the touch screen | LT | Tab |
 | Settings, backups and quit | Click left stick | F6 |
 
-You can also click the minimap to open Mapper. When a gate prompt covers the minimap, click the location name. Use [the full controls guide](docs/controls.md) for inventory, Mapper and backup operations.
+Hold **Alt** to use the cursor while exploring. Open **F6 or L3 → Camera** to adjust mouse sensitivity, invert Y or switch to Classic right-drag controls. Click the minimap to open Mapper. When a gate prompt covers the minimap, click the location name. Use [the full controls guide](docs/controls.md) for inventory, Mapper and backup operations.
 
 ## Saves and New Game Plus
 

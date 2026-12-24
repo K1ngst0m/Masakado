@@ -46,7 +46,7 @@ pub struct Settings {
     pub resolution: u32,
     pub aspect: usize,
     pub interpolation: bool,
-    pub free_camera: bool,
+    pub camera: mido::camera::Settings,
     pub volume: u8,
     pub mute: bool,
 }
@@ -62,7 +62,7 @@ impl Default for Settings {
             resolution: 2,
             aspect: 0,
             interpolation: true,
-            free_camera: false,
+            camera: Default::default(),
             volume: 100,
             mute: false,
         }
@@ -106,7 +106,11 @@ impl Settings {
             }
         }
         p.interpolation = flag("interpolation").unwrap_or(true);
-        p.free_camera = flag("free_camera").unwrap_or(false);
+        p.camera.free_camera = flag("free_camera").unwrap_or(true);
+        p.camera.invert_mouse_y = flag("invert_mouse_y").unwrap_or(false);
+        if let Some(n) = d.get("mouse_sensitivity").and_then(|v| v.as_integer()) {
+            p.camera.mouse_sensitivity = n.clamp(10, 300) as u16;
+        }
         if let Some(s) = d.get("ui_locale").and_then(|v| v.as_str()) {
             p.ui_locale = language(UI_LANGUAGES, s)?;
         }
@@ -179,8 +183,14 @@ impl Settings {
         if old.interpolation != self.interpolation {
             d["interpolation"] = value(self.interpolation);
         }
-        if old.free_camera != self.free_camera {
-            d["free_camera"] = value(self.free_camera);
+        if old.camera.free_camera != self.camera.free_camera {
+            d["free_camera"] = value(self.camera.free_camera);
+        }
+        if old.camera.invert_mouse_y != self.camera.invert_mouse_y {
+            d["invert_mouse_y"] = value(self.camera.invert_mouse_y);
+        }
+        if old.camera.mouse_sensitivity != self.camera.mouse_sensitivity {
+            d["mouse_sensitivity"] = value(i64::from(self.camera.mouse_sensitivity));
         }
         if old.volume != self.volume {
             d["volume"] = value(self.volume as i64);
@@ -231,6 +241,9 @@ pub enum Row {
     Volume,
     Mute,
     Camera,
+    CameraMode,
+    Sensitivity,
+    InvertY,
     Controls,
     Backups,
     Mods,
@@ -277,6 +290,7 @@ const MOD_ROWS: [Row; 11] = [
 pub struct Menu {
     pub manager: crate::manager::Menu,
     pub mods_page: bool,
+    pub camera_page: bool,
     pub notice: Option<&'static str>,
     pub installed: [bool; 4],
     pub backups: Option<crate::saves::browser::Browser>,
@@ -307,11 +321,17 @@ pub enum Exit {
 }
 impl Menu {
     pub fn rows(&self) -> &'static [Row] {
-        if self.mods_page {
+        if self.camera_page {
+            &[Row::Return, Row::CameraMode, Row::Sensitivity, Row::InvertY]
+        } else if self.mods_page {
             &MOD_ROWS
         } else {
             &ROWS
         }
+    }
+    fn close_camera(&mut self) {
+        self.camera_page = false;
+        self.index = ROWS.iter().position(|r| *r == Row::Camera).unwrap();
     }
     fn close_mods(&mut self) {
         self.mods_page = false;
@@ -329,6 +349,7 @@ impl Menu {
             prefs,
             manager: Default::default(),
             mods_page: false,
+            camera_page: false,
             notice: None,
             installed: [false; 4],
             backups: None,
@@ -374,6 +395,10 @@ impl Menu {
         }
         let rows = self.rows();
         let delta = match command {
+            Back if self.camera_page => {
+                self.close_camera();
+                return None;
+            }
             Back if self.mods_page && self.manager.mods.failure().is_some() => {
                 self.manager.page = crate::manager::Page::Recovery;
                 self.manager.row = 0;
@@ -407,6 +432,7 @@ impl Menu {
                 self.mods_page = true;
                 self.index = 0;
             }
+            Row::Return if accept && self.camera_page => self.close_camera(),
             Row::Return if accept && self.manager.mods.failure().is_some() => {
                 self.manager.page = crate::manager::Page::Recovery;
                 self.manager.row = 0;
@@ -483,7 +509,13 @@ impl Menu {
             }
             Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
             Row::Mute => p.mute = !p.mute,
-            Row::Camera => p.free_camera = !p.free_camera,
+            Row::Camera if accept => {
+                self.camera_page = true;
+                self.index = 1;
+            }
+            Row::Camera | Row::CameraMode => p.camera.free_camera = !p.camera.free_camera,
+            Row::Sensitivity => p.camera.adjust(delta),
+            Row::InvertY => p.camera.invert_mouse_y = !p.camera.invert_mouse_y,
             _ => (),
         }
         None
@@ -556,7 +588,11 @@ mod tests {
         let edited = Settings {
             volume: 45,
             mute: true,
-            free_camera: true,
+            camera: mido::camera::Settings {
+                free_camera: false,
+                mouse_sensitivity: 160,
+                invert_mouse_y: true,
+            },
             ..session
         };
         edited.save_changes(session, data)?;
@@ -567,7 +603,11 @@ mod tests {
             Settings {
                 volume: 45,
                 mute: true,
-                free_camera: true,
+                camera: mido::camera::Settings {
+                    free_camera: false,
+                    mouse_sensitivity: 160,
+                    invert_mouse_y: true
+                },
                 ..start
             }
         );
@@ -627,6 +667,16 @@ mod tests {
         assert_eq!(menu.prefs.volume, 5);
         menu.apply(Command::Next);
         menu.apply(Command::Confirm);
-        assert!(menu.prefs.free_camera);
+        assert!(menu.camera_page && menu.prefs.camera.free_camera);
+        menu.apply(Command::Confirm);
+        assert!(!menu.prefs.camera.free_camera);
+        menu.apply(Command::Next);
+        menu.apply(Command::Left);
+        assert_eq!(menu.prefs.camera.mouse_sensitivity, 90);
+        menu.apply(Command::Next);
+        menu.apply(Command::Confirm);
+        assert!(menu.prefs.camera.invert_mouse_y);
+        menu.apply(Command::Back);
+        assert_eq!(menu.rows()[menu.index], Row::Camera);
     }
 }

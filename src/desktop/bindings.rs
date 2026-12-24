@@ -212,6 +212,9 @@ impl Bindings {
         }
         Ok(())
     }
+    pub fn field_interact(&self) -> bool {
+        mido::camera::Capture::default_interact(self.keys[0], self.keys[5])
+    }
     pub fn poll(
         &self,
         key: impl Fn(Key) -> bool,

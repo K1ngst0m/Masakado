@@ -1,6 +1,6 @@
 # Controls and save backups
 
-Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders, Space/Backspace for Start/Select. Hold F1 or the right trigger to see the common controls for the current screen. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
+Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders in menus, Space/Backspace for Start/Select. Hold F1 or the right trigger to see the common controls for the current screen. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
 
 In **Camp → Item**, click the upper or lower half of the scrollbar to move the cursor by one page without using an item. Click an item row to select and confirm it.
 
@@ -14,7 +14,9 @@ Open **Control bindings** in the pause menu to change a gameplay key or controll
 
 Preferences live in `settings.toml` under the data directory. Explicit launch arguments take priority. Console mode, verification, headless runs and replays ignore this file.
 
-In dungeons, tilt the right stick left or right to turn the camera. Tilt partway for slower turns. The shoulder buttons and Q/E still work. To look up and down as well, set **Right stick camera** to **Turn and tilt** in the pause menu. Press B or Escape in the field to centre the camera and return to the normal viewing angle.
+In 3D exploration, move the mouse to look around and use WASD to move relative to the camera. Left-click to attack, right-click to center, and press E or Enter to interact. Remapping Confirm or R disables the extra E shortcut. Hold Alt to click the HUD. Menus, dialogue, battles and Mapper release the cursor automatically.
+
+Open **F6 or L3 → Camera** to adjust mouse sensitivity or invert the vertical mouse axis. The right stick turns and tilts the view. Press B or Esc to center it. **Classic** restores horizontal stick turning, Q/E and right-button dragging.
 
 Click the minimap, press M or click the right stick to open Mapper. The minimap fades when a field prompt overlaps it. At a large gate it can fold down to the location name. Click the visible name or use the shortcut to open Mapper. **The game keeps running.** Drag the map or pan with WASD, the arrows, the left stick or the D-pad.
 

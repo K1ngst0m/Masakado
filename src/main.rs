@@ -211,7 +211,7 @@ fn play_session(
         .flatten();
     let mut controls = controls::Controls::default();
     let mut camera = controls::Camera::default();
-    let mut stick = camera::Stick::new();
+    let mut orbit = ::mido::camera::Camera::new();
     let mut mapper = mapper::Mapper::default();
     let mut last_audio = None;
     let mut metrics = ::mido::metrics::Trace::open(
@@ -246,7 +246,10 @@ fn play_session(
             if let Some(t) = &mut d.stages {
                 *t = [0; 4];
             }
-            let Some(mut i) = d.poll(layout)? else { break };
+            let field = replay.is_none() && !o.console && controls::Camera::field(&view);
+            let Some(mut i) = d.poll(layout, field, controls::Camera::attack(&view))? else {
+                break;
+            };
             if std::mem::take(&mut d.open_settings) && replay.is_none() && !o.console {
                 startup.interactive();
                 match d.pause_menu(&mut ui, o, &mut s)? {
@@ -301,12 +304,16 @@ fn play_session(
             // The pause menu can change the mode during the session.
             let free = desktop
                 .as_ref()
-                .map_or(o.prefs.free_camera, desktop::Desktop::free_camera);
+                .map_or(o.prefs.camera.free_camera, desktop::Desktop::free_camera);
             let field = !mapped && controls::Camera::field(&view) && input.touch.is_none();
-            stick.update(free, field, &input);
-            // It replaces L and R from the stick. The mouse still uses them.
-            let turn = if free { 0. } else { input.c_stick_x };
-            camera.apply(&view, &mut input, turn, dx, attack);
+            let motion = device.map_or(Default::default(), |d| d.motion);
+            orbit.update(free, field, &input, motion);
+            if free {
+                camera = Default::default();
+            } else {
+                let turn = input.c_stick_x;
+                camera.apply(&view, &mut input, turn, dx, attack);
+            }
         }
         if !o.console {
             s.gpu.immediate_transform = match &view {

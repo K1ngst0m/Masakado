@@ -40,7 +40,9 @@ impl Ui {
         self.iv_text(
             [48, 27, 690, 40],
             0xffae00,
-            if menu.mods_page {
+            if menu.camera_page {
+                crate::i18n::CAMERA
+            } else if menu.mods_page {
                 "Mods"
             } else {
                 "System Settings"
@@ -112,15 +114,12 @@ impl Ui {
                 ),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
-                Row::Camera => (
-                    "Right stick camera",
-                    if p.free_camera {
-                        "Turn and tilt"
-                    } else {
-                        "Turn only"
-                    }
-                    .to_owned(),
+                Row::Camera | Row::CameraMode => (crate::i18n::CAMERA, p.camera.mode().to_owned()),
+                Row::Sensitivity => (
+                    crate::i18n::CAMERA_SENSITIVITY,
+                    format!("{}%", p.camera.mouse_sensitivity),
                 ),
+                Row::InvertY => (crate::i18n::CAMERA_INVERT, toggle(p.camera.invert_mouse_y)),
                 Row::Controls => ("Control bindings", String::new()),
                 Row::Backups => ("Save backups", String::new()),
                 Row::Quit => ("Quit game", String::new()),
@@ -240,7 +239,7 @@ impl Ui {
                 Row::Packages => "Turn packages on or off. Apply to restart.",
                 Row::Packs => crate::i18n::IV_INSTALL_AND_MANAGE_PACKS_HERE,
                 Row::Mods => "Install mods or choose voices, textures and button icons.",
-                Row::Return => "Changes take effect on the next launch.",
+                Row::Return if menu.mods_page => "Changes take effect on the next launch.",
                 Row::Movies | Row::Voice => "Japanese voices and movies require Undub.",
                 Row::Textures => "Use the selected texture pack. Restart to apply changes.",
                 Row::Buttons => {
@@ -264,9 +263,17 @@ impl Ui {
                 }
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
-                Row::Camera => {
-                    "Turn and tilt moves freely. Turn only matches the shoulder buttons."
+                Row::Camera | Row::CameraMode if p.camera.free_camera => {
+                    if pad.is_some() {
+                        crate::i18n::CAMERA_PAD
+                    } else {
+                        crate::i18n::CAMERA_HELP
+                    }
                 }
+                Row::Camera | Row::CameraMode => crate::i18n::CAMERA_IV_DRAG,
+                Row::Sensitivity => crate::i18n::CAMERA_SPEED_HELP,
+                Row::InvertY => crate::i18n::CAMERA_INVERT_HELP,
+                Row::Return => "Return to system settings.",
                 Row::Controls => "Change the keyboard and controller buttons used in game.",
                 Row::Backups => "Back up both slots and ExtData or restore a previous backup.",
                 Row::Quit => "Return to the desktop. Save in the game first to keep your progress.",

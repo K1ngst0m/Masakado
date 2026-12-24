@@ -250,7 +250,7 @@ impl Options {
             profile = None;
             manage_mods = false;
         }
-        prefs.free_camera |= free_camera;
+        prefs.camera.free_camera |= free_camera;
         prefs.mods.check(&data)?;
         if prefs.movie_policy == "ja" && !crate::mods::Addon::Japanese.installed(&data) {
             return Err("Japanese movies require the Undub archive.".into());
