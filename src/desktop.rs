@@ -58,6 +58,7 @@ pub struct Desktop {
     pub inspect: bool,
     pub pointer: Option<(f32, f32)>,
     pub clicked: bool,
+    pub look: f32,
     pub mapper: bool,
     pub mouse_held: bool,
     pub presented: u64,
@@ -144,6 +145,7 @@ impl Desktop {
             inspect: false,
             pointer: None,
             clicked: false,
+            look: 0.,
             mapper: false,
             mouse_held: false,
             presented: 0,
@@ -175,6 +177,7 @@ impl Desktop {
     pub fn poll(&mut self, aspect: f32) -> Result<Option<InputState>> {
         let mut reconnect = false;
         self.clicked = false;
+        self.look = 0.;
         for event in self.events.poll_iter() {
             self.keyboard_active = keyboard_active(&event, self.keyboard_active);
             match event {
@@ -205,6 +208,11 @@ impl Desktop {
                     button: Button::LeftStick,
                     ..
                 } => self.open_settings = true,
+                Event::MouseMotion {
+                    mousestate, xrel, ..
+                } if mousestate.right() => {
+                    self.look += xrel;
+                }
                 Event::MouseButtonDown {
                     mouse_btn: sdl3::mouse::MouseButton::Left,
                     ..
@@ -242,6 +250,11 @@ impl Desktop {
         self.mouse_held = mouse.left();
         let rect = viewport(self.canvas.window().size(), aspect);
         let (x, y) = ((mouse.x() - rect.x) / rect.w, (mouse.y() - rect.y) / rect.h);
+        self.look = if mouse.right() && self.canvas.window().has_input_focus() {
+            self.look * 1280. / rect.w
+        } else {
+            0.
+        };
         self.pointer = ((0.0..1.).contains(&x) && (0.0..1.).contains(&y)).then_some((x, y));
         if self.peek && (mouse.left() || self.clicked) {
             let area = viewport(self.canvas.window().size(), 4. / 3.);
@@ -267,6 +280,7 @@ impl Desktop {
                 || self.peek
                 || input.circle_x != 0.
                 || input.circle_y != 0.;
+            self.look = 0.;
             self.mouse_held = false;
             self.clicked = false;
             self.mapper = false;

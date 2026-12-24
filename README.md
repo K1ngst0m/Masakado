@@ -72,10 +72,11 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 
 ## Controls
 
-| Action | Steam Deck | Keyboard |
+| Action | Steam Deck | Keyboard and mouse |
 | --- | --- | --- |
 | Move | Left stick | WASD |
-| Turn dungeon camera | Right stick or LB / RB | Q / E |
+| Turn dungeon camera | Right stick or LB / RB | Q / E or drag with the right mouse button |
+| Attack in the field | Y | X or left-click outside the HUD |
 | Select | D-pad | Arrow keys |
 | Confirm / back | A / B | Enter / Esc |
 | Hold to fast-forward a cutscene with FFWD | Y | X |

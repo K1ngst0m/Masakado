@@ -11,9 +11,45 @@ use zakuro_core::services::hid::{InputState, PadState as Pad};
 pub struct Camera {
     travel: f32,
     repeat: Option<Pad>,
+    mouse: FieldMouse,
 }
+#[derive(Default)]
+struct FieldMouse {
+    travel: f32,
+    repeat: Pad,
+}
+impl FieldMouse {
+    // A short click or one motion event can fall between two guest polls.
+    // Cover both phases. Never leave a backlog of turns after release.
+    fn sample(&mut self, free: bool, dx: f32, attack: bool) -> Pad {
+        if !free || !dx.is_finite() {
+            *self = Self::default();
+            return Pad::empty();
+        }
+        let mut held = std::mem::take(&mut self.repeat);
+        if attack {
+            self.repeat |= Pad::X;
+        }
+        if self.travel * dx < 0. {
+            self.travel = 0.;
+        }
+        self.travel = if dx == 0. {
+            0.
+        } else {
+            (self.travel + dx).clamp(-16., 16.)
+        };
+        if !held.intersects(Pad::L | Pad::R) && self.travel.abs() >= 4. {
+            let turn = if self.travel > 0. { Pad::R } else { Pad::L };
+            self.repeat |= turn;
+            self.travel -= self.travel.signum() * 4.;
+        }
+        held |= self.repeat;
+        held
+    }
+}
+
 impl Camera {
-    pub fn apply(&mut self, view: &View, input: &mut InputState) {
+    pub fn apply(&mut self, view: &View, input: &mut InputState, dx: f32, click: bool) {
         let field = matches!(view, View::Field(chart, keys)
             if !chart.open && !chart.city() && keys.iter().any(|k| k.1 == "Camera"));
         let free = field
@@ -21,12 +57,20 @@ impl Camera {
             && !input
                 .buttons
                 .intersects(Pad::L | Pad::R | Pad::B | Pad::Y | Pad::ZL);
+        let attack = matches!(view, View::Field(_, keys) if keys.iter().any(|k| k.0 == Pad::X && k.1 == "Attack"));
+        let mouse = self.mouse.sample(
+            free && input.c_stick_x.abs() <= 0.18 && input.buttons.is_empty(),
+            dx,
+            click && attack,
+        );
         input.buttons |= self.sample(free, input.c_stick_x);
+        input.buttons |= if attack { mouse } else { mouse & !Pad::X };
     }
 
     fn sample(&mut self, free: bool, x: f32) -> Pad {
         if !free || !x.is_finite() || x.abs() <= 0.18 {
-            *self = Self::default();
+            self.travel = 0.;
+            self.repeat = None;
             return Pad::empty();
         }
         if let Some(key) = self.repeat.take() {
@@ -601,6 +645,20 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn field_pointer_covers_both_phases_and_cancels_on_exit() {
+        let mut m = FieldMouse::default();
+        assert_eq!(m.sample(true, 2., false), Pad::empty());
+        assert_eq!(m.sample(true, 2., false), Pad::R);
+        assert_eq!(m.sample(true, 0., false), Pad::R);
+        assert_eq!(m.sample(true, 0., true), Pad::X);
+        assert_eq!(m.sample(true, 0., false), Pad::X);
+        assert_eq!(m.sample(true, 0., false), Pad::empty());
+        assert_eq!(m.sample(true, -100., false), Pad::L);
+        assert_eq!(m.sample(false, 30., true), Pad::empty());
+        assert_eq!(m.sample(true, 0., false), Pad::empty());
+    }
+
     #[test]
     fn camera_tilt_covers_both_poll_phases_and_cancels_on_exit() {
         for (x, key, count) in [(0.1, Pad::R, 0), (0.5, Pad::R, 8), (-0.999, Pad::L, 16)] {

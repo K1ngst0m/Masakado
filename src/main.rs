@@ -282,10 +282,16 @@ fn play_session(
                     .buttons
                     .insert(zakuro_core::services::hid::PadState::ZL);
             }
-            if !mapper.apply(&view, &mut input, click, drag) {
+            let gesture =
+                device.filter(|d| !d.inspect && !d.mapper && pointer.is_some() && click.is_none());
+            let mapped = mapper.apply(&view, &mut input, click, drag);
+            if !mapped {
                 controls.apply(&view, &mut input, click);
             }
-            camera.apply(&view, &mut input);
+            let (dx, attack) = gesture
+                .filter(|_| !mapped)
+                .map_or((0., false), |d| (d.look, d.clicked));
+            camera.apply(&view, &mut input, dx, attack);
         }
         if !o.console {
             s.gpu.immediate_transform = match &view {
