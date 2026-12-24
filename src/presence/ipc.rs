@@ -120,6 +120,11 @@ impl Client {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             match step(stream, offset) {
+                // Wine can report an empty PIPE_NOWAIT read as zero bytes.
+                // Give it the same bounded wait as ERROR_NO_DATA.
+                #[cfg(windows)]
+                Ok(0) => thread::sleep(Duration::from_millis(10)),
+                #[cfg(unix)]
                 Ok(0) => return Err(io::ErrorKind::BrokenPipe.into()),
                 Ok(n) => offset += n,
                 Err(e) if retry(&e) => thread::sleep(Duration::from_millis(10)),
