@@ -49,6 +49,16 @@ To supply the game path directly, run the following from the extracted folder.
 
 The archives include a `recomplauncher.json` manifest. RecompLauncher can check your game during setup, manage its own data directory and edit the display and sound settings.
 
+## Discord Rich Presence
+
+Off by default. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications), then launch with its Application ID in `MASAKADO_DISCORD_APP_ID`. The application's name is what Discord shows as the game.
+
+```sh
+MASAKADO_DISCORD_APP_ID=your_application_id ./masakado
+```
+
+On Steam for Linux or Steam Deck, set the launch options to `MASAKADO_DISCORD_APP_ID=your_application_id %command%`. On Windows, add `MASAKADO_DISCORD_APP_ID` as a user environment variable, then restart Steam. Your profile shows what you are doing and the area you are in.
+
 ## Optional mods
 
 Open **F6 / L3 → Mods**. Save your game before applying changes that restart it.
