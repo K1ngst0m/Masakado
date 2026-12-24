@@ -114,7 +114,7 @@ impl Ui {
                 Row::Mute => ("Mute", toggle(p.mute)),
                 Row::Camera => (
                     "Right stick camera",
-                    if p.free_camera && menu.camera_available {
+                    if p.free_camera {
                         "Turn and tilt"
                     } else {
                         "Turn only"
@@ -140,7 +140,6 @@ impl Ui {
                 self.iv_text([450, y + 7, 253, 30], fg, &value, 0.5);
                 if *row != Row::Packages
                     && (*row != Row::Interpolation || menu.interpolation_available)
-                    && (*row != Row::Camera || menu.camera_available)
                 {
                     for (x, arrow) in [(423, 279), (716, 278)] {
                         self.art.sprite(
@@ -265,9 +264,6 @@ impl Ui {
                 }
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
-                Row::Camera if !menu.camera_available => {
-                    "The Russian translation supports Turn only."
-                }
                 Row::Camera => {
                     "Turn and tilt moves freely. Turn only matches the shoulder buttons."
                 }

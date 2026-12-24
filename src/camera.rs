@@ -14,11 +14,19 @@ use zakuro_aot::{
 type Cpu = recomp_abi::Context;
 
 /// Controls in the field and dungeons, those of the smaller character
-/// controller, and the placing of the camera that follows either.
-const CONTROL: u32 = 0x2d1da0;
-const WALK: u32 = 0x264368;
-const PLACE: u32 = 0x276cac;
-pub const HOOKS: &[(u32, OverrideFn)] = &[(CONTROL, control), (WALK, walk), (PLACE, place)];
+/// controller, and the placing of the camera that follows either. First in
+/// the USA executable, then in the Russian v1.0, which has the same code and
+/// data but moves the functions.
+const CONTROL: [u32; 2] = [0x2d1da0, 0x2d1e4c];
+const WALK: [u32; 2] = [0x264368, 0x26413c];
+const PLACE: [u32; 2] = [0x276cac, 0x276a3c];
+pub const HOOKS: &[(u32, OverrideFn)] =
+    &[(CONTROL[0], control), (WALK[0], walk), (PLACE[0], place)];
+pub const RU_HOOKS: &[(u32, OverrideFn)] = &[
+    (CONTROL[1], ru_control),
+    (WALK[1], ru_walk),
+    (PLACE[1], ru_place),
+];
 
 const FOLLOW: u32 = 0x4474f0; // active flag, camera pointer, speed
 const WALKER: u32 = 0x447060; // its object keeps a copy of the yaw at 0x50
@@ -176,11 +184,11 @@ unsafe fn original(ec: *mut AotExecContext, body: *const u8, pc: u32) -> bool {
     (*ec).ctx.exit != recomp_abi::EXIT_UNWIND
 }
 
-unsafe fn control_step(ec: *mut AotExecContext, body: *const u8) {
+unsafe fn control_step(ec: *mut AotExecContext, body: *const u8, pc: u32) {
     let cpu = &mut (*ec).ctx;
     let camera = guest(mem_read32(cpu, FOLLOW + 4));
     let before = camera.map(|c| float(cpu, c + YAW));
-    if !original(ec, body, CONTROL) {
+    if !original(ec, body, pc) {
         return;
     }
     let cpu = &mut (*ec).ctx;
@@ -216,8 +224,8 @@ unsafe fn control_step(ec: *mut AotExecContext, body: *const u8) {
     REQUEST.set(request);
 }
 
-unsafe fn walk_step(ec: *mut AotExecContext, body: *const u8) {
-    if !original(ec, body, WALK) {
+unsafe fn walk_step(ec: *mut AotExecContext, body: *const u8, pc: u32) {
+    if !original(ec, body, pc) {
         return;
     }
     let cpu = &mut (*ec).ctx;
@@ -259,7 +267,7 @@ fn raise(pitch: f32, distance: f32, target: f32, eye: f32, slope: f32) -> (f32, 
     )
 }
 
-unsafe fn place_step(ec: *mut AotExecContext, body: *const u8) {
+unsafe fn place_step(ec: *mut AotExecContext, body: *const u8, pc: u32) {
     let cpu = &mut (*ec).ctx;
     let mut request = REQUEST.get();
     if let Some(camera) = guest(mem_read32(cpu, FOLLOW + 4)) {
@@ -300,24 +308,27 @@ unsafe fn place_step(ec: *mut AotExecContext, body: *const u8) {
     }
     request.turned = 0.;
     REQUEST.set(request);
-    original(ec, body, PLACE);
+    original(ec, body, pc);
 }
 
 macro_rules! export {
-    ($name:ident, $step:ident) => {
+    ($name:ident, $step:ident, $pc:expr) => {
         #[cfg(target_arch = "x86_64")]
         unsafe extern "sysv64" fn $name(ec: *mut AotExecContext, body: *const u8) {
-            $step(ec, body)
+            $step(ec, body, $pc)
         }
         #[cfg(target_arch = "aarch64")]
         unsafe extern "C" fn $name(ec: *mut AotExecContext, body: *const u8) {
-            $step(ec, body)
+            $step(ec, body, $pc)
         }
     };
 }
-export!(control, control_step);
-export!(walk, walk_step);
-export!(place, place_step);
+export!(control, control_step, CONTROL[0]);
+export!(walk, walk_step, WALK[0]);
+export!(place, place_step, PLACE[0]);
+export!(ru_control, control_step, CONTROL[1]);
+export!(ru_walk, walk_step, WALK[1]);
+export!(ru_place, place_step, PLACE[1]);
 
 #[cfg(test)]
 mod tests {

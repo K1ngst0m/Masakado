@@ -76,7 +76,6 @@ impl Desktop {
         self.mapper = false;
         self.await_release = true;
         let mut menu = Menu::new(self.prefs, s.gpu.shows_directly());
-        menu.camera_available = !crate::game::russian_tables(&s.memory);
         menu.scan_mods(&o.data);
         menu.manager.data = o.data.clone();
         menu.manager.safe = o.safe_mode;

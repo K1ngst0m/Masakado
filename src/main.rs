@@ -298,12 +298,10 @@ fn play_session(
             let (dx, attack) = gesture
                 .filter(|_| !mapped)
                 .map_or((0., false), |d| (d.look, d.clicked));
-            // The pause menu can change the mode during the session. The
-            // Russian build has no hooks for it and keeps Turn only.
-            let free = !game::russian_tables(&s.memory)
-                && desktop
-                    .as_ref()
-                    .map_or(o.prefs.free_camera, desktop::Desktop::free_camera);
+            // The pause menu can change the mode during the session.
+            let free = desktop
+                .as_ref()
+                .map_or(o.prefs.free_camera, desktop::Desktop::free_camera);
             let field = !mapped && controls::Camera::field(&view) && input.touch.is_none();
             stick.update(free, field, input.c_stick_x, input.c_stick_y);
             // It replaces L and R from the stick. The mouse still uses them.

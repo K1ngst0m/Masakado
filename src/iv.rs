@@ -110,9 +110,12 @@ pub fn boot(
             projection::HOOKS
         });
     }
-    // The Russian build moves the functions these hook.
-    if !russian && !o.console {
-        hooks.extend_from_slice(crate::camera::HOOKS);
+    if !o.console {
+        hooks.extend_from_slice(if russian {
+            crate::camera::RU_HOOKS
+        } else {
+            crate::camera::HOOKS
+        });
     }
     let rules = std::mem::take(&mut active.logic);
     if russian {

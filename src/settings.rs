@@ -286,7 +286,6 @@ pub struct Menu {
     pub confirm: bool,
     pub quit: bool,
     pub interpolation_available: bool,
-    pub camera_available: bool,
     pub error: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,7 +337,6 @@ impl Menu {
             confirm: false,
             quit: false,
             interpolation_available,
-            camera_available: true,
             error: false,
         }
     }
@@ -485,7 +483,7 @@ impl Menu {
             }
             Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
             Row::Mute => p.mute = !p.mute,
-            Row::Camera if self.camera_available => p.free_camera = !p.free_camera,
+            Row::Camera => p.free_camera = !p.free_camera,
             _ => (),
         }
         None
@@ -628,10 +626,6 @@ mod tests {
         assert!(menu.prefs.mute);
         assert_eq!(menu.prefs.volume, 5);
         menu.apply(Command::Next);
-        menu.camera_available = false;
-        menu.apply(Command::Confirm);
-        assert!(!menu.prefs.free_camera);
-        menu.camera_available = true;
         menu.apply(Command::Confirm);
         assert!(menu.prefs.free_camera);
     }
