@@ -40,10 +40,11 @@ pub fn boot(
     clock: Option<u64>,
     code: &[u8],
     shared: Option<Arc<zakuro_gpu::SharedDevice>>,
+    hardware: bool,
 ) -> Result<System> {
     let device = if shared.is_some() {
         shared
-    } else if o.interpolate {
+    } else if hardware && o.interpolate {
         Some(Arc::new(zakuro_gpu::SharedDevice::new()?))
     } else {
         None
@@ -60,16 +61,16 @@ pub fn boot(
                 o.prefs.mods.layers(&o.data, o.prefs.movie_policy)
             },
             clock,
-            resolution: o.resolution,
+            resolution: if hardware { o.resolution } else { 1 },
             device,
-            hardware_renderer: true,
-            interpolate: o.interpolate,
+            hardware_renderer: hardware,
+            interpolate: hardware && o.interpolate,
             texture_packs: false,
             find_recompiled: false,
             ..Default::default()
         },
     )?;
-    if !o.console {
+    if hardware && !o.console {
         if !o.headless {
             s.gpu.prewarm_display_layers();
         }

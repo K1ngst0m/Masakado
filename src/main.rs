@@ -108,12 +108,12 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
             println!("startup_backup={id}");
         }
     }
-    presenter::run(|share, startup| {
+    presenter::run_with_software(|renderer, startup| {
         let mut desktop = (!o.headless)
-            .then(|| desktop::Desktop::new(o, share))
+            .then(|| desktop::Desktop::new(o, renderer))
             .transpose()?;
         startup.opened(desktop.as_ref().is_some_and(|d| d.shared.is_some()));
-        play_session(o, code, &mut desktop, startup)
+        play_session(o, code, &mut desktop, startup, renderer)
     })
 }
 
@@ -122,6 +122,7 @@ fn play_session(
     code: &[u8],
     desktop: &mut Option<desktop::Desktop>,
     startup: &mut presenter::Startup,
+    renderer: presenter::Renderer,
 ) -> Result<Option<Restart>> {
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
@@ -138,7 +139,8 @@ fn play_session(
     if let Some(e) = active.selection.failure() {
         log::warn!("Mods skipped: {e}");
     }
-    let pack = if o.safe_mode || active.selection.failure().is_some() {
+    let hardware = renderer != presenter::Renderer::Software;
+    let pack = if !hardware || o.safe_mode || active.selection.failure().is_some() {
         None
     } else {
         o.prefs.mods.pack_with(
@@ -154,6 +156,7 @@ fn play_session(
         clock,
         code,
         desktop.as_ref().and_then(|d| d.shared.clone()),
+        hardware,
     )?;
     let scene = scene::Scene::begin(o.headless && o.replay.is_some(), developer_env, &mut s)?;
     let mut pcm = Sha256::new();
@@ -173,7 +176,7 @@ fn play_session(
     // The desktop compositor samples the transfer in its native orientation.
     // Skip the extra full-size upright copies for both endpoints and screens.
     // Diagnostic and headless captures still need standalone images.
-    if desktop.is_some() && !o.console {
+    if hardware && desktop.is_some() && !o.console {
         s.gpu.compose_transfers();
     }
     let mut ui = ui::Ui::with_pack(

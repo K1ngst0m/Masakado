@@ -67,7 +67,7 @@ pub struct Desktop {
 }
 pub type Layer<'a> = Option<Texture<'a>>;
 impl Desktop {
-    pub fn new(o: &Options, allow_shared: bool) -> Result<Self> {
+    pub fn new(o: &Options, renderer: presenter::Renderer) -> Result<Self> {
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
         let window = |vulkan: bool| -> Result<_> {
@@ -94,9 +94,9 @@ impl Desktop {
             }
             Ok(win)
         };
-        let (canvas, shared) = presenter::canvas(
+        let (canvas, shared) = renderer.canvas(
             video.current_video_driver(),
-            allow_shared && !o.console && crate::developer_env("READBACK").is_none(),
+            !o.console && crate::developer_env("READBACK").is_none(),
             window,
         )?;
         let events = sdl.event_pump()?;
@@ -112,7 +112,7 @@ impl Desktop {
         let mut host = Self {
             open_settings: false,
             prefs: crate::settings::Settings {
-                interpolation: o.interpolate,
+                interpolation: renderer != presenter::Renderer::Software && o.interpolate,
                 ..o.prefs
             },
             await_release: false,
