@@ -110,6 +110,13 @@ pub fn boot(
             projection::HOOKS
         });
     }
+    if !o.console {
+        hooks.extend_from_slice(if russian {
+            crate::camera::RU_HOOKS
+        } else {
+            crate::camera::HOOKS
+        });
+    }
     let rules = std::mem::take(&mut active.logic);
     if russian {
         crate::packages::logic::install_at(rules, &mut hooks, crate::packages::russian_address);

@@ -68,6 +68,9 @@ pub struct Desktop {
 }
 pub type Layer<'a> = Option<Texture<'a>>;
 impl Desktop {
+    pub fn free_camera(&self) -> bool {
+        self.prefs.free_camera
+    }
     pub fn new(o: &Options, renderer: presenter::Renderer) -> Result<Self> {
         let sdl = sdl3::init()?;
         let video = sdl.video()?;

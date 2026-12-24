@@ -49,10 +49,12 @@ impl FieldMouse {
 }
 
 impl Camera {
-    pub fn apply(&mut self, view: &View, input: &mut InputState, dx: f32, click: bool) {
-        let field = matches!(view, View::Field(chart, keys)
-            if !chart.open && !chart.city() && keys.iter().any(|k| k.1 == "Camera"));
-        let free = field
+    pub fn field(view: &View) -> bool {
+        matches!(view, View::Field(chart, keys)
+            if !chart.open && !chart.city() && keys.iter().any(|k| k.1 == "Camera"))
+    }
+    pub fn apply(&mut self, view: &View, input: &mut InputState, stick: f32, dx: f32, click: bool) {
+        let free = Self::field(view)
             && input.touch.is_none()
             && !input
                 .buttons
@@ -63,7 +65,7 @@ impl Camera {
             dx,
             click && attack,
         );
-        input.buttons |= self.sample(free, input.c_stick_x);
+        input.buttons |= self.sample(free, stick);
         input.buttons |= if attack { mouse } else { mouse & !Pad::X };
     }
 
