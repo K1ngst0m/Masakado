@@ -1,7 +1,7 @@
 use crate::{Options, Result};
 pub mod bindings;
 mod menu;
-use mido::presenter;
+use mido::presenter::{self, viewport};
 #[derive(Default)]
 pub struct Pictures<'a> {
     details_revision: u64,
@@ -366,11 +366,22 @@ impl Desktop {
         if self.shared.is_none() {
             return Ok(false);
         }
-        let (w, h) = crate::ui::extent(aspect);
+        let dst = viewport(self.canvas.output_size()?, aspect);
         let regions = ui.map(crate::ui::Ui::regions).unwrap_or_default();
+        // Keep a rearranged sheet in guest pixels until SDL places its
+        // individual regions. Otherwise compose straight to the drawable.
+        let (w, h) = if regions.is_empty() {
+            presenter::pixel_size(dst)
+        } else {
+            let scale = s.gpu.scale();
+            (400 * scale, 240 * scale)
+        };
+        // Only a 1:1 HUD can share the scene pass. Scale the premultiplied
+        // overlay separately at other sizes, retaining its logical hit areas.
+        let separate = !regions.is_empty() || (w, h) != crate::ui::extent(aspect);
         let begin = self.stages.map(|_| Instant::now());
         let pixels = {
-            let ui = if !regions.is_empty() { None } else { ui };
+            let ui = if separate { None } else { ui };
             let target = presenter::target(
                 &mut self.canvas,
                 &self.shared,
@@ -412,9 +423,8 @@ impl Desktop {
         }
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
-        let dst = viewport(self.canvas.output_size()?, aspect);
         self.draw_scene(&frame.texture, dst, &regions)?;
-        if let Some(ui) = ui.filter(|_| !regions.is_empty()) {
+        if let Some(ui) = ui.filter(|_| separate) {
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
             let res = self.draw_layer(creator, &mut pictures.details, ui, dst);
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
@@ -555,17 +565,6 @@ fn keyboard_active(event: &Event, previous: bool) -> bool {
         Event::GamepadAxisMotion { value, .. } if value.unsigned_abs() >= 8192 => false,
         _ => previous,
     }
-}
-
-fn viewport((w, h): (u32, u32), aspect: f32) -> FRect {
-    let height = (h as f32).min(w as f32 / aspect);
-    let width = height * aspect;
-    FRect::new(
-        (w as f32 - width) * 0.5,
-        (h as f32 - height) * 0.5,
-        width,
-        height,
-    )
 }
 
 // Dagda's positional bindings and physical button legends are independent.

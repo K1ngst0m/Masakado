@@ -111,6 +111,57 @@ mod tests {
     }
 }
 
+// The label animation scales about (95,13). Both placement and aspect
+// fitting have to recognize the entire label, including the entrance.
+pub fn action_matrix(vs: &zakuro_gpu::shader::ShaderUnit) -> bool {
+    let [sx, _, _, tx] = vs.float_uniforms[1];
+    let [_, sy, _, ty] = vs.float_uniforms[0];
+    (-0.0056..=-0.0043).contains(&sx)
+        && (tx + 95. * sx).abs() < 0.00001
+        && (ty + 13. * sy + 77. / 120.).abs() < 0.00001
+        && (sy * 120. - sx * 200.).abs() < 0.00001
+}
+
+// IV's turn ribbon is pinned to the upper right. It shares the guest
+// sprite basis with Apocalypse but has different artwork and UVs.
+pub fn sprites(
+    inverse: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use ::mido::sprites::{fit, scale_about};
+    use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT, REG_TEXTURE_CONFIG};
+    if vertices.len() != 4 || vs.float_uniforms[3] != [0., 0., 0., 1.] {
+        return;
+    }
+    let m = &vs.float_uniforms[..];
+    // observe_battle has already moved the title to x=272. Fit its
+    // fill, caps, skill icon and glyphs about the new centre.
+    if action_matrix(vs) {
+        scale_about(m, vertices, [-72. / 200., 0.], [inverse, 1.]);
+        return;
+    }
+    if regs[REG_TEXTURE_CONFIG] & 1 == 0 {
+        return;
+    }
+    let [x, y, z, _] = vertices[0][0];
+    let [r, b, ..] = vertices[3][0];
+    let sheet = regs[REG_TEXTURE0_DIMENSIONS];
+    let format = regs[REG_TEXTURE0_FORMAT] & 15;
+    let ribbon = z == 245. / 256. && [x, y, r, b] == [357., -8., 421., 56.];
+    let icon = z == 254. / 256. && x == -r && y == -b && x == y;
+    if format == 13
+        && ((sheet == 0x0100_0100 && (ribbon || (icon && matches!(x, -8. | -14. | -16.))))
+            || (sheet == 0x0080_0080 && icon && matches!(x, -21. | -32.)))
+    {
+        let kx = inverse.min(1.);
+        scale_about(m, vertices, [-1., 1.], [kx, kx / inverse]);
+        return;
+    }
+    fit(inverse, regs, vs, vertices);
+}
+
 // The status page draws its black navigation band, arrows and page dots
 // *behind* the portrait. Drop only those transient quads. Cropping the
 // completed picture would also remove the lower edge of the portrait.

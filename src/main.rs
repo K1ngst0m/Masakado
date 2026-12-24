@@ -190,6 +190,9 @@ fn play_session(
     if pack.is_some() && o.prefs.text_locale == "en" {
         s.gpu.set_dialogue_sheets(mods::DIALOGUE);
     }
+    if !o.console && o.aspect != projection::BASE {
+        s.gpu.sprite_transform = Some((projection::BASE / o.aspect, projection::sprites));
+    }
     s.gpu.set_texture_pack(pack.clone());
     ui.localize(
         o.prefs.ui_locale,
