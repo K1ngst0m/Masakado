@@ -2,6 +2,29 @@
 use crate::iv::{CODE as CODE_SHA, TITLE};
 const TITLE_NAME: &str = "Masakado USA";
 const ARCHIVE: bool = false;
+pub(crate) const RUSSIAN: install::Translation = install::Translation {
+    id: "smt-iv-ru",
+    version: "1.0",
+    locale: "ru",
+    archive: "ce919d8169dc85dba88230b89b1f2cdb902df8c1a3b4971c0aa126e2454b08aa",
+    code: "952ad9c9405db1a35894edd55594ee58fc25fbc97cd179434e5f074ac91f01d6",
+    resources: "b1220791a3d9ff4b42f69c137bb0488070c2629cc574c73e250c8e9651eb1f1d",
+};
+pub(crate) use install::translation_layout;
+const TRANSLATIONS: &[install::Translation] = &[RUSSIAN];
+
+// The Russian v1.0 executable uses a different function layout. The
+// settlement, enemy and skill records have the same field offsets.
+pub(crate) fn russian_address(pc: u32) -> u32 {
+    match pc {
+        hooks::REWARD_PC => 0x29e620,
+        hooks::BATTLE_RETURN => 0x18c310,
+        hooks::XP_PC => 0x3be7d0,
+        hooks::COST_PC => 0x29a924,
+        hooks::HERO_COST_PC => 0x29a9d4,
+        _ => pc,
+    }
+}
 const EXTRA_EXTENSIONS: &[&str] = &["7z"];
 use crate::mods::{inspect_extra, VerifiedAddon as Extra};
 const FONTS: &[&str] = &[
@@ -80,4 +103,31 @@ fn example_manifest(name: &str) -> Result<&'static str> {
 
         _ => return Err("Unknown built-in mod".into()),
     })
+}
+
+#[test]
+fn russian_build_needs_an_exact_match_even_if_the_name_and_layout_match() -> Result<()> {
+    use std::io::Write;
+    let manifest: Manifest = toml::from_str(&RUSSIAN.manifest())?;
+    install::check_manifest(&manifest)?;
+    assert_eq!(manifest.language.unwrap().locale, "ru");
+    assert_eq!(manifest.code_patch.as_deref(), Some("code.bin"));
+
+    let tmp = tempfile::tempdir()?;
+    let data = tmp.path();
+    install(data, None, &["training".into()])?;
+    let catalog = data.join("mods/installed.toml");
+    let original = fs::read(&catalog)?;
+    let path = data.join("SMT_IV_RU_v1.0.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path)?);
+    zip.start_file(
+        format!("{TITLE:016X}/code.bin"),
+        zip::write::SimpleFileOptions::default(),
+    )?;
+    zip.write_all(b"unknown build")?;
+    drop(zip.finish()?);
+    let error = crate::mods::import(data, &[path]).unwrap_err();
+    assert!(error.to_string().contains("Unsupported translation build"));
+    assert_eq!(fs::read(catalog)?, original);
+    Ok(())
 }

@@ -226,6 +226,11 @@ fn title(m: &Memory) -> Option<View> {
         audio,
     })
 }
+// Read the keyboard signature from this guest, including after a restart
+// or a scene restore. The translated build moved several read-only tables.
+pub(crate) fn russian_tables(m: &Memory) -> bool {
+    m.plain_read32(0x404fa8) == Some(0x82618260) && m.plain_read32(0x404fac) == Some(0x82638262)
+}
 fn name(m: &Memory) -> Option<View> {
     let p = ptr(m, 0x44d184)?;
     if m.plain_read32(p)? >> 16 != 0x20 {
@@ -241,7 +246,12 @@ fn name(m: &Memory) -> Option<View> {
         return None;
     }
     let mut keys = Vec::new();
-    for pair in bytes(m, 0x405098, 180)?.chunks_exact(2) {
+    let keyboard = if russian_tables(m) {
+        0x404fa8
+    } else {
+        0x405098
+    };
+    for pair in bytes(m, keyboard, 180)?.chunks_exact(2) {
         let code = u16::from_le_bytes(pair.try_into().unwrap());
         let chars = encoding_rs::SHIFT_JIS
             .decode_without_bom_handling(&[pair[1], pair[0]])
@@ -962,7 +972,12 @@ impl Balance {
         // stays set from its first use. Only its animation tells them apart.
         if matches!(pages::byte(m, w + 0x88)?, 1 | 2)
             && m.plain_read32(w + 0x8c)? == 1
-            && m.plain_read32(w + 0x984 + 0x78)? == COINS_OPEN
+            && m.plain_read32(w + 0x984 + 0x78)?
+                == if russian_tables(m) {
+                    0x403fb8
+                } else {
+                    COINS_OPEN
+                }
         {
             return Some(Self::Coins(pages::half(m, w + 0x90)?));
         }
@@ -1244,6 +1259,20 @@ fn closed_coin_panel_yields_to_the_balance_in_use() {
             "{sequence:x} in phase {phase}"
         );
     }
+    let page = m.phys.allocate(MemoryRegion::Application, 0x1000).unwrap();
+    m.map(
+        0x404000,
+        page.addr,
+        0x1000,
+        Permission::RW,
+        MemoryState::Private,
+    );
+    m.write_bytes(0x404fa8, &[0x60, 0x82, 0x61, 0x82, 0x62, 0x82, 0x63, 0x82]);
+    assert!(russian_tables(&m));
+    put(&mut m, 0x9fc, 0x403fb8);
+    assert_eq!(Balance::read(&m, W), Some(Balance::Coins(16)));
+    put(&mut m, 0x9fc, COINS_OPEN);
+    assert_eq!(Balance::read(&m, W), None);
     // Charon now quotes a price in Macca.
     put(&mut m, 0x6c, 1704);
     put(&mut m, 0x7c, 0x0000_0102);

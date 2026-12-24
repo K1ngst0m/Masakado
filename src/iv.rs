@@ -101,11 +101,21 @@ pub fn boot(
         return Err("IV code patches must preserve the original image size".into());
     }
     let code = if changed { &patched[..] } else { code };
+    let russian = changed && format!("{:x}", Sha256::digest(code)) == crate::packages::RUSSIAN.code;
     let mut hooks = Vec::new();
     if o.aspect != projection::BASE {
-        hooks.extend_from_slice(projection::HOOKS);
+        hooks.extend_from_slice(if russian {
+            projection::RU_HOOKS
+        } else {
+            projection::HOOKS
+        });
     }
-    crate::packages::logic::install(std::mem::take(&mut active.logic), &mut hooks);
+    let rules = std::mem::take(&mut active.logic);
+    if russian {
+        crate::packages::logic::install_at(rules, &mut hooks, crate::packages::russian_address);
+    } else {
+        crate::packages::logic::install(rules, &mut hooks);
+    }
     println!("patched={changed} modified={}", active.modified || changed);
     let pcs = hooks.iter().map(|h| h.0).collect::<Vec<_>>();
     let start = Instant::now();
@@ -138,7 +148,7 @@ pub fn boot(
     if o.trace {
         let text = &t.exheader.text;
         s.hints = Some(zakuro_core::hints::Hints::new(
-            &o.data.join("usa"),
+            &o.data.join(if russian { "ru-1" } else { "usa" }),
             text.address..text.address + text.num_pages * 4096,
         ));
     }

@@ -247,10 +247,11 @@ fn install_into(
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
     {
         let zip = zip::ZipArchive::new(File::open(source)?)?;
-        if zip
-            .file_names()
-            .flatten()
-            .any(|n| n.rsplit('/').next() == Some("mod.toml"))
+        if crate::packages::translation_layout(&zip)
+            || zip
+                .file_names()
+                .flatten()
+                .any(|n| n.rsplit('/').next() == Some("mod.toml"))
         {
             crate::packages::install_into(data, options, Some(source), &[], batch)?;
             return Ok(None);

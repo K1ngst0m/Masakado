@@ -99,7 +99,7 @@
       "role": "other",
       "optional": true,
       "label": "Mod package (optional)",
-      "help": "Choose one Masakado API 1 ZIP with mod.toml. Only use packages you trust.",
+      "help": "Choose a trusted Masakado API 1 ZIP or the original SMT_IV_RU_v1.0.zip. For the translation, set Game text to Русский (mod) after setup.",
       "formats": [
         {
           "type": "file",

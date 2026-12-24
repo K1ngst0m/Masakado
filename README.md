@@ -66,6 +66,7 @@ On Steam for Linux or Steam Deck, set the launch options to `MASAKADO_DISCORD_AP
 Open **F6 / L3 → Mods**. Save your game before applying changes that restart it.
 
 - **Languages** — Choose the PC interface and game text separately. The USA game includes English text. Other game text requires a community translation. Install the original `undub.7z` for Japanese voices and cutscenes. Movies can follow voices or use their own language.
+- **Russian game text** — Keep the USA game as the base. Set **Game text** to **Russian**, then choose **Install mod** and select the original `SMT_IV_RU_v1.0.zip`. Choose **Add to profile** and **Apply and restart**. In RecompLauncher, use **Mod package** and select **Русский (mod)** under **Game text**.
 - **HD textures** — Drop a Citra or Azahar ZIP or folder onto the window, or open **Texture Packs**. Choose categories and enable **HD textures** when you’re ready. HD starts off. The importer supports SMT IV HD 1.2 and 3.1.
 - **Button prompts** — Install `playstation_buttons_normal_d3260.zip` for Circle to confirm or `playstation_buttons_flipped_aff36.zip` for Cross. Both work without HD textures. Your custom bindings take priority.
 - **Mod packages** — Use **Manage mods** to install, update, reorder or remove packages with a controller. **In use** shows what loaded. Choose **Apply and restart** to save changes.
