@@ -35,6 +35,12 @@ icu_normalizer = {version="2.4",default-features=false,features=["compiled_data"
 rhai = { version = "1.23", features = ["no_float", "no_module", "only_i64"] }
 discord-rich-presence = "1.2.0"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["net"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Pipes"] }
+
 [features]
 bundled-sdl = ["sdl3/build-from-source-static"]
 
