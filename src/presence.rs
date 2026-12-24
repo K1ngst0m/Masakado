@@ -42,6 +42,11 @@ impl Status {
                 next.doing = "At the title screen";
                 next.area = None;
             }
+            // The highlighted destination is a preview, not our current location.
+            View::Town(_) => {
+                next.doing = "In town";
+                next.area = Some("Eastern Kingdom of Mikado".into());
+            }
             View::Field(chart, _) => {
                 next.doing = "Exploring";
                 next.area = Some(chart.title.clone());
@@ -166,6 +171,32 @@ mod tests {
             levels: None,
         });
         assert_eq!((title.doing, title.area), ("At the title screen", None));
+    }
+
+    #[test]
+    fn town_replaces_the_title_or_previous_dungeon_without_using_the_cursor() {
+        let town = View::Town(crate::town::Town {
+            area: 0,
+            rows: vec!["The Cathedral".into()],
+            row: 0,
+            image: None,
+            help: Default::default(),
+            keys: vec![],
+        });
+        for old in [
+            Status {
+                doing: "At the title screen",
+                area: None,
+            },
+            Status {
+                doing: "Exploring",
+                area: Some("Naraku".into()),
+            },
+        ] {
+            let new = old.follow(&town);
+            assert_eq!(new.doing, "In town");
+            assert_eq!(new.area.as_deref(), Some("Eastern Kingdom of Mikado"));
+        }
     }
 
     // Stands in for the Discord client on its local socket.
