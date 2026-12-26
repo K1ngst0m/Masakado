@@ -21,6 +21,7 @@ pub(crate) use navigator::observe_field;
 mod paper;
 mod pause;
 mod play_log;
+mod prologue;
 mod reserve;
 mod roster;
 mod scene;
@@ -51,6 +52,8 @@ pub struct Ui {
     cjk: FontArc,
     custom_font: Option<FontArc>,
     show_alignment: bool,
+    pub undub: bool,
+    subtitles: prologue::Subtitles,
     translate: bool,
     extended_text: bool,
     strings: Option<crate::i18n::Catalog>,
@@ -156,6 +159,8 @@ impl Ui {
             custom_font: None,
             strings: None,
             show_alignment: false,
+            undub: false,
+            subtitles: Default::default(),
             translate: false,
             extended_text: false,
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
@@ -315,6 +320,9 @@ impl Ui {
         self.animation[1] |= self
             .history_flash
             .sample(frame, status::history_intensity(view, m));
+        if self.undub {
+            self.hints_changed |= self.subtitles.sample(m, view);
+        }
         self.sample_dialogue_band(crate::game::dialogue_band_clear(m, view));
         self.sample_name_prompt(
             matches!(view, View::Name { phase: 2, .. }).then(|| crate::game::entry_prompt(m)),
@@ -781,7 +789,10 @@ impl Ui {
                 // Transit also publishes Skip. Only Scan owns a fusion caption.
                 self.actions_at(a, 1252, 660);
             }
-            View::Actions(a) => self.actions(a),
+            View::Actions(a) => {
+                self.actions(a);
+                self.prologue();
+            }
             View::Engage(phase) => self.engage(*phase),
             View::Choice {
                 battle,

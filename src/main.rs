@@ -206,6 +206,7 @@ fn play_session(
         d.mod_selection = active.selection;
     }
     ui.show_alignment(o.prefs.show_alignment);
+    ui.undub = o.prefs.mods.japanese;
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;

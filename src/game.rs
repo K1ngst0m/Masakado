@@ -81,7 +81,7 @@ pub(crate) fn ptr(m: &Memory, addr: u32) -> Option<u32> {
         && matches!(p,0x08000000..=0x0fffffff|0x14000000..=0x1fffffff|0x30000000..=0x3fffffff))
     .then_some(p)
 }
-fn bytes(m: &Memory, p: u32, n: usize) -> Option<Vec<u8>> {
+pub(crate) fn bytes(m: &Memory, p: u32, n: usize) -> Option<Vec<u8>> {
     read_span(p, n, |addr| m.plain_read32(addr))
 }
 
