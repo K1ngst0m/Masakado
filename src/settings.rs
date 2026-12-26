@@ -341,6 +341,11 @@ impl Menu {
         self.camera_page = false;
         self.index = ROWS.iter().position(|r| *r == Row::Camera).unwrap();
     }
+    pub fn focus_texture_packs(&mut self) {
+        self.mods_page = true;
+        self.camera_page = false;
+        self.index = MOD_ROWS.iter().position(|r| *r == Row::Packs).unwrap();
+    }
     fn close_mods(&mut self) {
         self.mods_page = false;
         self.index = ROWS.iter().position(|v| *v == Row::Mods).unwrap();
@@ -573,6 +578,8 @@ mod tests {
         menu.apply(Command::Left);
         menu.prefs.save_changes(saved, data)?;
         assert_eq!(Settings::load(data)?, start);
+        menu.focus_texture_packs();
+        assert_eq!(menu.rows()[menu.index], Row::Packs);
         Ok(())
     }
 

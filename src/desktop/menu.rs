@@ -83,9 +83,8 @@ impl Desktop {
         menu.manager.textures.live = self.live_textures.clone();
         menu.manager.mods = self.mod_selection.clone();
         if let Some(path) = self.texture_drop.take() {
-            menu.mods_page = menu.manager.choose(path);
-            if menu.mods_page {
-                menu.index = menu.rows().len() - 1;
+            if menu.manager.choose(path) {
+                menu.focus_texture_packs();
             }
         } else if menu.manager.mods.failure().is_some()
             || o.manage_mods && s.recompiled_instructions == 0
@@ -228,8 +227,7 @@ impl Desktop {
                     if menu.editor.is_none() && menu.backups.is_none() && !menu.confirm =>
                 {
                     if menu.manager.choose(filename.into()) {
-                        menu.mods_page = true;
-                        menu.index = menu.rows().len() - 1;
+                        menu.focus_texture_packs();
                     }
                     continue;
                 }
