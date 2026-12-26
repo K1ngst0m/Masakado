@@ -10,7 +10,7 @@ masakado --prepare --game FILE [--update CIA] [--dlc CIA] [--data DIR] [--mod ZI
     [--undub FILE] [--buttons ZIP] [--add-example training|payout]
 masakado --game FILE [--update CIA] [--dlc CIA] [--verify] [--data DIR] [--console]
     [--safe-mode | --manage-mods] [--profile FILE]
-    [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--show-alignment] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
+    [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--show-alignment] [--font-rendering original|smooth] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation] [--free-camera]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
@@ -44,6 +44,7 @@ impl Options {
         let mut args = env::args_os().skip(1);
         let mut movies = None;
         let mut show_alignment = false;
+        let mut smooth_fonts = None;
         let mut addons = crate::addons::Addons::default();
         let mut install = Vec::new();
         let (mut profile, mut safe_mode, mut manage_mods) = (None, false, false);
@@ -93,6 +94,13 @@ impl Options {
                 Some("--install-mod") => install.push(PathBuf::from(value()?)),
                 Some("--safe-mode") => safe_mode = true,
                 Some("--show-alignment") => show_alignment = true,
+                Some("--font-rendering") => {
+                    smooth_fonts = Some(match value()?.to_str() {
+                        Some("original") => false,
+                        Some("smooth") => true,
+                        _ => return Err("Expected original or smooth".into()),
+                    })
+                }
                 Some("--manage-mods") => manage_mods = true,
                 Some("--profile") => profile = Some(PathBuf::from(value()?)),
                 Some("--ui-locale" | "--ui") => {
@@ -246,6 +254,9 @@ impl Options {
         }
         if let Some(lang) = text {
             prefs.text_locale = lang;
+        }
+        if let Some(smooth) = smooth_fonts {
+            prefs.smooth_fonts = smooth;
         }
         prefs.show_alignment |= show_alignment;
         if safe_mode {

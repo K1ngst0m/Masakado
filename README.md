@@ -16,7 +16,7 @@ Masakado brings exploration, battles, negotiation and demon fusion onto one wide
 
 - **Single-screen interface.** Keep the party, commands, targets and skill costs in view during battle. Review a potential fusion and choose inherited skills alongside its result.
 - **Exploration.** Open Mapper from the minimap, pan across discovered paths, change floors and return to your position.
-- **Display.** Choose 1× through 4× internal resolution and 5:3, 16:10, 16:9 or 21:9 framing. Optional interpolation smooths motion while preserving game speed.
+- **Display.** Choose 1× through 4× internal resolution and 5:3, 16:10, 16:9 or 21:9 framing. Optional interpolation smooths motion while preserving game speed. **Font Rendering** defaults to **Original**. Choose **Smooth** for softer edges and more even spacing in English menus, with or without HD textures.
 - **Controls.** Use a controller, keyboard or mouse. Remap actions in the pause menu and hold the right trigger for button hints.
 - **Languages and mods.** Choose English, Japanese or Simplified Chinese menus. Manage translation packs, scripts, button prompts and HD artwork from the pause menu.
 - **Saves.** Back up the entire profile’s game saves, browse both slot previews and restore from the pause menu.

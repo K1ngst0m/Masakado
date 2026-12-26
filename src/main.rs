@@ -205,6 +205,7 @@ fn play_session(
         d.live_textures = active.live_textures;
         d.mod_selection = active.selection;
     }
+    ui.smooth_fonts(o.prefs.smooth_fonts);
     ui.show_alignment(o.prefs.show_alignment);
     ui.undub = o.prefs.mods.japanese;
     ui.bindings(o.prefs.bindings);

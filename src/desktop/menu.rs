@@ -2,7 +2,7 @@
 //! the guest, its audio queue and the mapper all stay on the same tick.
 use super::*;
 use crate::{
-    settings::{self, Command, Exit, Menu},
+    settings::{Command, Exit, Menu},
     ui::Ui,
 };
 
@@ -255,7 +255,7 @@ impl Desktop {
                     } else if let Some(editor) = &menu.editor {
                         editor.click(x, y)
                     } else {
-                        settings::click(x, y, menu.confirm)
+                        menu.click(x, y)
                     }
                 }
                 Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => {
@@ -381,6 +381,7 @@ impl Desktop {
             s.set_interpolation(menu.prefs.interpolation);
         }
         self.prefs = menu.prefs;
+        ui.smooth_fonts(self.prefs.smooth_fonts);
         ui.show_alignment(self.prefs.show_alignment);
         ui.bindings(self.prefs.bindings);
         if let Some(stream) = &self.audio {

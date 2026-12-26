@@ -12,7 +12,11 @@ impl Ui {
         pad: Option<crate::desktop::Legends>,
     ) {
         std::mem::swap(&mut self.canvas, dst);
+        // Preview the pending choice without changing the cached gameplay
+        // overlay. Only a successful resume applies the new setting.
+        let saved = std::mem::replace(&mut self.iv_font.smooth, menu.prefs.smooth_fonts);
         self.draw_pause(menu, o, pad);
+        self.iv_font.smooth = saved;
         std::mem::swap(&mut self.canvas, dst);
     }
 
@@ -59,7 +63,8 @@ impl Ui {
             return;
         }
         let rows = menu.rows();
-        self.silver_paper([47, TOP - 7, 706, STEP * rows.len() as i32 + 14]);
+        let step = menu.row_height();
+        self.silver_paper([47, TOP - 7, 706, step * rows.len() as i32 + 14]);
         let p = menu.prefs;
         let toggle = |on| if on { "On" } else { "Off" }.to_owned();
         for (i, row) in rows.iter().enumerate() {
@@ -113,6 +118,15 @@ impl Ui {
                         "Unavailable".into()
                     },
                 ),
+                Row::FontRendering => (
+                    crate::i18n::IV_FONT_RENDERING,
+                    if p.smooth_fonts {
+                        crate::i18n::IV_FONT_SMOOTH
+                    } else {
+                        crate::i18n::IV_FONT_ORIGINAL
+                    }
+                    .to_owned(),
+                ),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
                 Row::Camera | Row::CameraMode => (crate::i18n::CAMERA, p.camera.mode().to_owned()),
@@ -125,19 +139,20 @@ impl Ui {
                 Row::Backups => ("Save backups", String::new()),
                 Row::Quit => ("Quit game", String::new()),
             };
-            let y = TOP + i as i32 * STEP;
+            let y = TOP + i as i32 * step;
+            let content = y + (step - STEP).div_euclid(2);
             let selected = menu.index == i;
             let text = if selected { 0xffffff } else { 0x171717 };
             if selected {
-                self.rect([43, y, 714, STEP], 0, 255);
-                self.rect([43, y + STEP - 3, 714, 3], 0xc20c0a, 255);
+                self.rect([43, y, 714, step], 0, 255);
+                self.rect([43, y + step - 3, 714, 3], 0xc20c0a, 255);
             } else {
-                self.rect([55, y + STEP - 1, 690, 1], 0x444444, 213);
+                self.rect([55, y + step - 1, 690, 1], 0x444444, 213);
             }
-            self.iv_text([83, y + 6, 343, 32], text, title, 0.);
+            self.iv_text([83, content + 6, 343, 32], text, title, 0.);
             if !value.is_empty() {
                 let fg = if selected { 0xadff3b } else { 0x131313 };
-                self.iv_text([450, y + 7, 253, 30], fg, &value, 0.5);
+                self.iv_text([450, content + 7, 253, 30], fg, &value, 0.5);
                 if *row != Row::Packages
                     && (*row != Row::Interpolation || menu.interpolation_available)
                 {
@@ -147,7 +162,7 @@ impl Ui {
                             "levelupresult",
                             0,
                             if selected { arrow } else { arrow | 0x8000 },
-                            [x, y + 10, 12, 24],
+                            [x, content + 10, 12, 24],
                             1.,
                         );
                     }
@@ -263,6 +278,7 @@ impl Ui {
                 Row::Interpolation => {
                     "Generate intermediate frames without changing the speed of the game."
                 }
+                Row::FontRendering => crate::i18n::IV_FONT_HELP,
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
                 Row::Camera | Row::CameraMode if p.camera.free_camera => {

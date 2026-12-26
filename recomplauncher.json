@@ -186,6 +186,7 @@
         "resolution": "2",
         "aspect": "\"16:10\"",
         "interpolation": "true",
+        "font_rendering": "\"original\"",
         "volume": "100",
         "mute": "false",
         "ui_locale": "\"en\"",
@@ -547,6 +548,29 @@
         "interpolation": "true"
       },
       "help": "Smooths presentation without speeding up game logic.",
+      "group": "Display"
+    },
+    {
+      "id": "font_rendering",
+      "label": "Font Rendering",
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "font_rendering": "\"original\""
+          }
+        },
+        {
+          "label": "Smooth",
+          "set": {
+            "font_rendering": "\"smooth\""
+          }
+        }
+      ],
+      "defaults": {
+        "font_rendering": "\"original\""
+      },
+      "help": "Smooth softens edges and adjusts spacing in English menu text, with or without HD textures.",
       "group": "Display"
     },
     {

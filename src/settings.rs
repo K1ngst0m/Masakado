@@ -46,6 +46,7 @@ pub struct Settings {
     pub resolution: u32,
     pub aspect: usize,
     pub interpolation: bool,
+    pub smooth_fonts: bool,
     pub show_alignment: bool,
     pub camera: mido::camera::Settings,
     pub volume: u8,
@@ -63,6 +64,7 @@ impl Default for Settings {
             resolution: 2,
             aspect: 0,
             interpolation: true,
+            smooth_fonts: false,
             show_alignment: false,
             camera: Default::default(),
             volume: 100,
@@ -108,6 +110,7 @@ impl Settings {
             }
         }
         p.show_alignment = flag("show_alignment").unwrap_or(false);
+        p.smooth_fonts = d.get("font_rendering").and_then(|v| v.as_str()) == Some("smooth");
         p.interpolation = flag("interpolation").unwrap_or(true);
         p.camera.free_camera = flag("free_camera").unwrap_or(true);
         p.camera.invert_mouse_y = flag("invert_mouse_y").unwrap_or(false);
@@ -186,6 +189,13 @@ impl Settings {
         if old.show_alignment != self.show_alignment {
             d["show_alignment"] = value(self.show_alignment);
         }
+        if old.smooth_fonts != self.smooth_fonts {
+            d["font_rendering"] = value(if self.smooth_fonts {
+                "smooth"
+            } else {
+                "original"
+            });
+        }
         if old.interpolation != self.interpolation {
             d["interpolation"] = value(self.interpolation);
         }
@@ -244,6 +254,7 @@ pub enum Row {
     Resolution,
     Aspect,
     Interpolation,
+    FontRendering,
     Volume,
     Mute,
     Camera,
@@ -267,12 +278,13 @@ pub enum Row {
     Alignment,
     Quit,
 }
-pub const ROWS: [Row; 12] = [
+pub const ROWS: [Row; 13] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
     Row::Aspect,
     Row::Interpolation,
+    Row::FontRendering,
     Row::Volume,
     Row::Mute,
     Row::Camera,
@@ -521,6 +533,7 @@ impl Menu {
             Row::Interpolation if self.interpolation_available => {
                 p.interpolation = !p.interpolation
             }
+            Row::FontRendering => p.smooth_fonts = !p.smooth_fonts,
             Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
             Row::Mute => p.mute = !p.mute,
             Row::Camera if accept => {
@@ -542,20 +555,28 @@ fn cycle(list: &[&'static str], current: &str, delta: i32) -> &'static str {
 }
 pub const TOP: i32 = 117;
 pub const STEP: i32 = 40;
-pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {
-    if modal {
-        return match (x, y) {
-            (348..=628, 390..=445) => Some(Command::Click(0, 0)),
-            (652..=932, 390..=445) => Some(Command::Click(1, 0)),
-            _ => None,
-        };
+impl Menu {
+    // Fit the system menu above the help strip, retaining the larger
+    // targets on the shorter Camera and Mods pages.
+    pub fn row_height(&self) -> i32 {
+        STEP.min(481 / self.rows().len() as i32)
     }
-    if !(55..745).contains(&x) || !(TOP..TOP + STEP * ROWS.len() as i32).contains(&y) {
-        return None;
+    pub fn click(&self, x: i32, y: i32) -> Option<Command> {
+        if self.confirm {
+            return match (x, y) {
+                (348..=628, 390..=445) => Some(Command::Click(0, 0)),
+                (652..=932, 390..=445) => Some(Command::Click(1, 0)),
+                _ => None,
+            };
+        }
+        let step = self.row_height();
+        if !(55..745).contains(&x) || !(TOP..TOP + step * self.rows().len() as i32).contains(&y) {
+            return None;
+        }
+        let index = ((y - TOP) / step) as usize;
+        let delta = if x < 580 { -1 } else { 1 };
+        Some(Command::Click(index, delta))
     }
-    let index = ((y - TOP) / STEP) as usize;
-    let delta = if x < 580 { -1 } else { 1 };
-    Some(Command::Click(index, delta))
 }
 
 #[cfg(test)]
@@ -583,6 +604,45 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn font_rendering_is_live_without_hd_or_interpolation() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path();
+        let path = data.join("settings.toml");
+        let original = Settings::load(data)?;
+        assert!(!original.smooth_fonts);
+        fs::write(&path, "font_rendering='unknown'\ncustom='keep'\n")?;
+        assert_eq!(Settings::load(data)?, original);
+        let mut menu = Menu::new(original, false);
+        let idx = ROWS.iter().position(|&r| r == Row::FontRendering).unwrap();
+        let step = menu.row_height();
+        assert!(TOP + step * ROWS.len() as i32 + 7 <= 611);
+        let top = TOP + step * idx as i32;
+        assert_eq!(menu.click(700, top - 1), Some(Command::Click(idx - 1, 1)));
+        assert_eq!(
+            menu.click(700, top + step),
+            Some(Command::Click(idx + 1, 1))
+        );
+        menu.apply(menu.click(700, top + step - 1).unwrap());
+        assert!(menu.prefs.smooth_fonts && !menu.prefs.mods.hd);
+        menu.prefs.save_changes(original, data)?;
+        let saved = Settings::load(data)?;
+        assert_eq!(
+            saved,
+            Settings {
+                smooth_fonts: true,
+                ..original
+            }
+        );
+        assert!(fs::read_to_string(&path)?.contains("custom='keep'"));
+        for cmd in [Command::Left, Command::Right, Command::Confirm] {
+            menu.apply(cmd);
+        }
+        menu.prefs.save_changes(saved, data)?;
+        assert_eq!(Settings::load(data)?, original);
+        assert_eq!(document(data)?["font_rendering"].as_str(), Some("original"));
+        Ok(())
+    }
     #[test]
     fn first_launch_and_saved_display_preferences() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -676,12 +736,12 @@ mod tests {
         assert!(menu.apply(Confirm).is_none());
         assert!(menu.confirm);
         // Pick the underlying row outside the modal button bounds.
-        assert!(click(442, TOP + STEP * 9, true).is_none());
+        assert!(menu.click(442, TOP + menu.row_height() * 9).is_none());
         assert!(menu.apply(Confirm).is_none());
         assert!(!menu.confirm);
         menu.apply(Confirm);
         assert!(matches!(
-            menu.apply(click(700, 410, true).unwrap()),
+            menu.apply(menu.click(700, 410).unwrap()),
             Some(Exit::Quit)
         ));
     }
@@ -689,10 +749,12 @@ mod tests {
     #[test]
     fn changes_stop_at_muted_and_unavailable_boundaries() {
         let mut menu = Menu::new(Settings::default(), false);
-        menu.apply(click(700, TOP + STEP * 4, false).unwrap());
+        let y = |row| TOP + ROWS.iter().position(|&r| r == row).unwrap() as i32 * menu.row_height();
+        let (interpolation, volume) = (y(Row::Interpolation), y(Row::Volume));
+        menu.apply(menu.click(700, interpolation).unwrap());
         assert!(menu.prefs.interpolation);
         for _ in 0..25 {
-            menu.apply(click(440, TOP + STEP * 5, false).unwrap());
+            menu.apply(menu.click(440, volume).unwrap());
         }
         assert_eq!(menu.prefs.volume, 0);
         menu.apply(Command::Right);

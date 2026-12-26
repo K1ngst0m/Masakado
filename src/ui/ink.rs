@@ -21,6 +21,7 @@ fn word(b: &[u8], pos: usize) -> Option<usize> {
 #[derive(Default)]
 pub(super) struct Fonts {
     ready: bool,
+    pub(super) smooth: bool,
     small: Face,
     text: Face,
     figures: Face,
@@ -56,6 +57,7 @@ impl Fonts {
             c,
             text,
             align,
+            self.smooth,
         )
     }
     pub(super) fn prepare(&mut self, t: &Title, pack: Option<&Pack>, codec: Option<&TextCodec>) {
@@ -85,7 +87,75 @@ struct Glyph {
     width: i32,
     mask: Vec<u8>,
     scale: i32,
+    edges: Option<[f32; 2]>,
 }
+// Measure both side bearings on the active sheet. Count partial edge
+// coverage instead of rounding every glyph to a whole source pixel.
+fn bearings(mask: &[u8], stride: i32, scale: i32, left: i8, advance: u8) -> [f32; 2] {
+    let cols = stride as usize;
+    let inset = |reverse: bool| {
+        let mut edge = 0.;
+        for i in 0..cols {
+            let x = if reverse { cols - 1 - i } else { i };
+            let opacity = *mask[x..].iter().step_by(cols).max().unwrap_or(&0);
+            edge += 1. - opacity as f32 / 255.;
+            if opacity >= 128 {
+                break;
+            }
+        }
+        edge / scale as f32
+    };
+    [
+        left as f32 + inset(false),
+        advance as f32 - left as f32 - (stride / scale) as f32 + inset(true),
+    ]
+}
+
+// Gaps are fractions of the Rodin cell height. Diagonals and punctuation
+// leave more apparent whitespace than parallel upright stems.
+fn tracking(a: char, b: char, height: f32, gap: f32, space: Option<f32>) -> f32 {
+    if let Some(width) = space {
+        return (0.32 * height - gap - width).clamp(-1.6, 0.52);
+    }
+    if a.is_ascii_digit() || b.is_ascii_digit() {
+        return 0.;
+    }
+    let fraction = match (a, b) {
+        (_, ',' | '.' | ';' | ':') => 0.064,
+        ('W' | 'V' | 'T' | 'Y', 'a' | 'o' | 'e' | 'u') => 0.052,
+        ('a' | 'o' | 'e', 'v' | 'w' | 'y')
+        | ('v' | 'w' | 'y' | 'r' | 't' | 'f', 'a' | 'c' | 'o' | 'e') => 0.071,
+        ('m' | 'n' | 'l' | 'i' | 'h' | 'u', 'i' | 'l' | 'm' | 'n' | 'h' | 'u') => 0.103,
+        _ => 0.088,
+    };
+    (fraction * height - gap).clamp(-0.85, 0.52)
+}
+
+impl Glyph {
+    // Sample alpha with a transparent border. Restore stroke contrast after
+    // filtering the low-resolution mask, more gently for replacement art.
+    fn coverage(&self, pitch: i32, u: f32, v: f32) -> u16 {
+        let x = u.floor() as i32;
+        let y = v.floor() as i32;
+        let ax = u - x as f32;
+        let ay = v - y as f32;
+        let tap = |x: i32, y: i32| {
+            if (0..pitch).contains(&x) {
+                self.mask
+                    .get((y * pitch + x) as usize)
+                    .copied()
+                    .unwrap_or(0) as f32
+            } else {
+                0.
+            }
+        };
+        let mix = |y| tap(x, y) * (1. - ax) + tap(x + 1, y) * ax;
+        let a = mix(y) * (1. - ay) + mix(y + 1) * ay;
+        let contrast = if self.scale == 1 { 1.65 } else { 1.16 };
+        ((a - 126.) * contrast + 126.5).clamp(0., 255.) as u16
+    }
+}
+
 fn alpha(img: &Pixmap, x: usize, y: usize, w: usize, h: usize, s: usize) -> Vec<u8> {
     let mut mask = Vec::with_capacity(w * h * s * s);
     for row in y * s..(y + h) * s {
@@ -180,7 +250,10 @@ impl Face {
                 }
                 (mask, 1)
             };
+            let edges = (c.is_ascii_graphic() && g > 0)
+                .then(|| bearings(&mask, g as i32 * scale, scale, left, advance));
             face.glyphs.entry(c).or_insert(Glyph {
+                edges,
                 left: i32::from(left),
                 advance: i32::from(advance),
                 width: g as i32,
@@ -258,38 +331,81 @@ impl Face {
                     width: w as i32,
                     mask,
                     scale: sheet.scale as i32,
+                    edges: None,
                 },
             );
         }
         Some(face)
     }
-    fn span(&self, s: &str) -> Option<i32> {
-        s.chars()
-            .try_fold(0i32, |n, c| n.checked_add(self.glyphs.get(&c)?.advance))
+    // Use the same fractional advances for fitting and painting. Keep the
+    // original spacing around number columns, explicit padding and CJK.
+    fn run<'a>(
+        &'a self,
+        s: &'a str,
+        smooth: bool,
+    ) -> impl Iterator<Item = Option<(&'a Glyph, f32)>> {
+        let mut last = None;
+        let mut space = None;
+        s.chars().map(move |c| {
+            let g = self.glyphs.get(&c)?;
+            if !smooth {
+                return Some((g, 0.));
+            }
+            if c == ' ' && space.is_none() {
+                space = Some(g.advance as f32);
+                return Some((g, 0.));
+            }
+            let shift = match (last, g.edges) {
+                (Some((prev, right)), Some([left, _])) => {
+                    tracking(prev, c, self.h as f32, right + left, space)
+                }
+                _ => 0.,
+            };
+            last = g.edges.map(|[_, right]| (c, right));
+            space = None;
+            Some((g, shift))
+        })
     }
-    fn paint(&self, dst: &mut Pixmap, [x, y, w, h]: Box2, color: u32, s: &str, align: f32) -> bool {
-        let Some(width) = self.span(s) else {
+    fn span(&self, s: &str, smooth: bool) -> Option<f32> {
+        self.run(s, smooth).try_fold(0., |x, k| {
+            let (g, adjust) = k?;
+            Some(x + adjust + g.advance as f32)
+        })
+    }
+    fn paint(
+        &self,
+        dst: &mut Pixmap,
+        [x, y, w, h]: Box2,
+        color: u32,
+        s: &str,
+        align: f32,
+        smooth: bool,
+    ) -> bool {
+        let Some(width) = self.span(s, smooth) else {
             return false;
         };
-        if w <= 0 || h <= 0 || width == 0 || self.h == 0 {
+        if w <= 0 || h <= 0 || width == 0. || self.h == 0 {
             return true;
         }
-        let scale = (h as f32 / self.h as f32).min(w as f32 / width as f32);
+        let scale = (h as f32 / self.h as f32).min(w as f32 / width);
         let stride = dst.width() as i32;
         let bottom = (y + h).min(dst.height() as i32);
         let pixels = dst.data_mut();
         let [_, r, g, b] = color.to_be_bytes();
-        let mut cursor = x as f32 + (w as f32 - width as f32 * scale) * align.clamp(0., 1.);
+        let mut cursor = x as f32 + (w as f32 - width * scale) * align.clamp(0., 1.);
         let top = y as f32 + (h as f32 - self.h as f32 * scale) * 0.5;
-        for c in s.chars() {
-            let gl = &self.glyphs[&c];
+        // span already checked the entire run, including fallback glyphs.
+        for (gl, adjust) in self.run(s, smooth).flatten() {
+            cursor += adjust * scale;
             let l = cursor + gl.left as f32 * scale;
             cursor += gl.advance as f32 * scale;
             if gl.width == 0 {
                 continue;
             }
-            let x0 = (l.round() as i32).max(0).max(x);
-            let x1 = ((l + gl.width as f32 * scale).round() as i32)
+            let filtered = smooth && gl.edges.is_some();
+            let bleed = i32::from(filtered);
+            let x0 = (l.round() as i32 - bleed).max(0).max(x);
+            let x1 = ((l + gl.width as f32 * scale).round() as i32 + bleed)
                 .min(stride)
                 .min(x + w);
             let y0 = (top.round() as i32).max(0).max(y);
@@ -305,8 +421,12 @@ impl Face {
                 let row = &gl.mask[(v * pitch) as usize..];
                 let off = ((dy * stride + x0) * 4) as usize;
                 for (dx, p) in (x0..x1).zip(pixels[off..].chunks_exact_mut(4)) {
-                    let u = (((dx as f32 + 0.5 - l) / sample_scale) as i32).clamp(0, pitch - 1);
-                    let a = u16::from(row[u as usize]);
+                    let u = (dx as f32 + 0.5 - l) / sample_scale;
+                    let a = if filtered {
+                        gl.coverage(pitch, u - 0.5, (dy as f32 + 0.5 - top) / sample_scale - 0.5)
+                    } else {
+                        u16::from(row[(u as i32).clamp(0, pitch - 1) as usize])
+                    };
                     if a == 0 {
                         continue;
                     }
@@ -321,13 +441,25 @@ impl Face {
 }
 
 impl Ui {
+    pub fn smooth_fonts(&mut self, enabled: bool) {
+        self.hints_changed |= self.iv_font.smooth != enabled;
+        self.iv_font.smooth = enabled;
+    }
     pub(super) fn iv_name(&mut self, b: Box2, c: u32, s: &str, align: f32) {
-        if !self.iv_font.small.paint(&mut self.canvas, b, c, s, align) {
+        if !self
+            .iv_font
+            .small
+            .paint(&mut self.canvas, b, c, s, align, self.iv_font.smooth)
+        {
             self.fallback(b, c, b[3] as f32, s, align)
         }
     }
     pub(super) fn iv_number(&mut self, b: Box2, c: u32, s: &str, align: f32) {
-        if !self.iv_font.figures.paint(&mut self.canvas, b, c, s, align) {
+        if !self
+            .iv_font
+            .figures
+            .paint(&mut self.canvas, b, c, s, align, false)
+        {
             self.iv_name(b, c, s, align)
         }
     }
@@ -338,7 +470,11 @@ impl Ui {
             .filter(|_| self.translate || s.contains('\x1f'))
             .map(|t| t.get(crate::i18n::binding(s)).into_owned());
         let s = translated.as_deref().unwrap_or(s);
-        if !self.iv_font.text.paint(&mut self.canvas, b, c, s, align) {
+        if !self
+            .iv_font
+            .text
+            .paint(&mut self.canvas, b, c, s, align, self.iv_font.smooth)
+        {
             self.fallback(b, c, b[3] as f32, s, align)
         }
     }
@@ -346,6 +482,82 @@ impl Ui {
 
 impl Fonts {
     pub(super) fn text_width(&self, s: &str, height: i32) -> Option<i32> {
-        (self.text.span(s)? * height).checked_div(self.text.h)
+        let w = self.text.span(s, self.smooth)?;
+        if !self.smooth {
+            return (w as i32 * height).checked_div(self.text.h);
+        }
+        (self.text.h > 0).then(|| (w * height as f32 / self.text.h as f32).ceil() as i32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn letter(advance: i32, edges: Option<[f32; 2]>) -> Glyph {
+        Glyph {
+            left: 0,
+            width: 2,
+            advance,
+            scale: 1,
+            mask: vec![255, 0, 0, 255],
+            edges,
+        }
+    }
+    #[test]
+    fn ink_edges_include_bearing_and_partial_coverage_at_both_resolutions() {
+        assert_eq!(bearings(&[0, 255, 255, 0], 4, 1, 1, 7), [2., 3.]);
+        assert_eq!(
+            bearings(&[0, 0, 255, 255, 255, 255, 0, 0], 8, 2, 1, 7),
+            [2., 3.]
+        );
+        let [left, right] = bearings(&[128, 255, 192], 3, 1, 0, 4);
+        assert!((left - 0.5).abs() < 0.01 && (right - 1.25).abs() < 0.01);
+    }
+    #[test]
+    fn tracking_follows_the_pair_and_preserves_deliberate_padding() {
+        let mut f = Face {
+            h: 15,
+            ..Default::default()
+        };
+        for c in ['W', 'a', 'l', '1'] {
+            f.glyphs.insert(c, letter(8, Some([0., 2.])));
+        }
+        f.glyphs.insert(' ', letter(5, None));
+        f.glyphs.insert('字', letter(15, None));
+        assert_eq!(f.span("Wa", false), Some(16.));
+        assert!(f.span("Wa", true).unwrap() < f.span("ll", true).unwrap());
+        assert!(f.span("a W", true).unwrap() < 21.);
+        assert_eq!(f.span("a  W", true), Some(26.));
+        assert_eq!(f.span("11字a", true), Some(39.));
+        assert_eq!(f.span("W?", true), None);
+    }
+    #[test]
+    fn alpha_filter_respects_transparent_neighbours_at_the_cell_edges() {
+        let g = letter(3, Some([0., 1.]));
+        assert_eq!(g.coverage(2, 0., 0.), 255);
+        assert_eq!(g.coverage(2, 1., 0.), 0);
+        assert_eq!(g.coverage(2, 2., 0.), 0);
+        assert_eq!(g.coverage(2, 0., -1.), 0);
+        assert!((110..150).contains(&g.coverage(2, 0.5, 0.)));
+    }
+    #[test]
+    fn unknown_glyph_does_not_partially_paint_and_draw_stays_inside_the_box() {
+        let mut f = Face {
+            h: 2,
+            ..Default::default()
+        };
+        f.glyphs.insert('A', letter(3, Some([0., 1.])));
+        let mut p = Pixmap::new(16, 10).unwrap();
+        let b = [2, 1, 10, 6];
+        assert!(!f.paint(&mut p, b, 0xffffff, "AZ", 0., true));
+        assert!(p.data().iter().all(|b| *b == 0));
+        assert!(f.paint(&mut p, b, 0xffffff, "AAA", 0.5, true));
+        assert!(p.data().iter().any(|b| *b != 0));
+        for (i, pixel) in p.pixels().iter().enumerate() {
+            if pixel.alpha() > 0 {
+                assert!((2..12).contains(&(i % 16)) && (1..7).contains(&(i / 16)));
+            }
+        }
     }
 }
