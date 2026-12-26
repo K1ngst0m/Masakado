@@ -41,7 +41,7 @@ For optional decrypted USA add-ons, select the update and DLC in RecompLauncher 
 
 On **Steam Deck**, extract the Linux x64 archive in Desktop Mode. Run `masakado` once to pick your game, then add that same executable to Steam as a non-Steam game. Start with **2× at 16:10**. Leave Proton disabled for the Linux version. To set the shortcut icon, download [masakado.png](https://raw.githubusercontent.com/K1ngst0m/Masakado/main/scripts/masakado.png) and select it in the shortcut’s Properties in Steam.
 
-For the **AppImage**, allow execution in the file properties or run `chmod +x Masakado-x86_64.AppImage`. If your distribution cannot mount AppImages, use the Linux archive.
+For the **AppImage**, allow execution in the file properties or run `chmod +x Masakado-x86_64.AppImage`. If the AppImage exits on launch in Steam Game Mode, open **Properties → Launch Options** for the shortcut and enter `APPIMAGE_EXTRACT_AND_RUN=1 %command%`. This runs the AppImage without a FUSE mount.
 
 To supply the game path directly, run the following from the extracted folder.
 
