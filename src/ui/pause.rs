@@ -64,6 +64,7 @@ impl Ui {
         let toggle = |on| if on { "On" } else { "Off" }.to_owned();
         for (i, row) in rows.iter().enumerate() {
             let (title, value) = match row {
+                Row::Alignment => (crate::i18n::IV_ALIGNMENT, toggle(p.show_alignment)),
                 Row::Movies => ("Movies", crate::i18n::language(p.movie_policy)),
                 Row::Interface => ("PC interface", crate::i18n::language(p.ui_locale)),
                 Row::Text => ("Game text", crate::i18n::language(p.text_locale)),
@@ -234,6 +235,7 @@ impl Ui {
             "Settings could not be saved. Go back to resume without saving."
         } else {
             match rows[menu.index] {
+                Row::Alignment => crate::i18n::IV_ALIGNMENT_HELP,
                 Row::Interface => "Choose the interface language. Restart to apply.",
                 Row::Text => "Other languages require a matching game text package.",
                 Row::Packages => "Turn packages on or off. Apply to restart.",

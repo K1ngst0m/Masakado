@@ -205,6 +205,7 @@ fn play_session(
         d.live_textures = active.live_textures;
         d.mod_selection = active.selection;
     }
+    ui.show_alignment(o.prefs.show_alignment);
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;

@@ -8,6 +8,22 @@ const TRAY_HEIGHT: i32 = 252;
 pub(super) const COMMAND_TOP: i32 = TRAY + TRAY_HEIGHT + 2;
 pub(super) const COMMAND_END: i32 = 600;
 
+fn alignment(value: i16) -> &'static str {
+    match value {
+        ..=-9 => "CHAOS",
+        9.. => "LAW",
+        _ => "NEUTRAL",
+    }
+}
+
+#[test]
+fn alignment_uses_the_signed_inclusive_neutral_range() {
+    assert_eq!(
+        [-9, -8, 0, 8, 9].map(alignment),
+        ["CHAOS", "NEUTRAL", "NEUTRAL", "NEUTRAL", "LAW"]
+    );
+}
+
 pub(super) struct Panel {
     pub(super) backdrop: Pixmap,
     full: Option<Pixmap>,
@@ -123,6 +139,12 @@ impl Ui {
             return;
         }
         self.heading(c.parent, c.macca, c.escort.as_ref());
+        if let Some(value) = c
+            .alignment
+            .filter(|_| self.show_alignment && c.parent == "Camp")
+        {
+            self.align([192, 6, 336, 44], GOLD, 28., alignment(value), 0.);
+        }
         self.band(60, "Party", None);
         let mut cursor = None;
         let mut card =
@@ -454,6 +476,7 @@ mod tests {
 
     fn menu_fixture() -> Camp {
         Camp {
+            alignment: None,
             relics_empty: false,
             members: vec![],
             escort: None,

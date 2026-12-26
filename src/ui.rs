@@ -50,6 +50,7 @@ pub struct Ui {
     font: FontArc,
     cjk: FontArc,
     custom_font: Option<FontArc>,
+    show_alignment: bool,
     translate: bool,
     extended_text: bool,
     strings: Option<crate::i18n::Catalog>,
@@ -154,6 +155,7 @@ impl Ui {
             cjk: FontArc::try_from_slice(MENU_FONT)?,
             custom_font: None,
             strings: None,
+            show_alignment: false,
             translate: false,
             extended_text: false,
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
@@ -279,6 +281,10 @@ impl Ui {
     }
     fn key(&self, p: Pad) -> &'static str {
         self.bindings.legend(p, self.gamepad)
+    }
+    pub fn show_alignment(&mut self, enabled: bool) {
+        self.hints_changed |= self.show_alignment != enabled;
+        self.show_alignment = enabled;
     }
     pub fn bindings(&mut self, bindings: crate::desktop::bindings::Bindings) {
         if self.bindings != bindings {

@@ -15,6 +15,7 @@ pub struct Camp {
     pub members: Vec<(usize, Hero)>,
     pub escort: Option<crate::battle::Partner>,
     pub stock: Stock,
+    pub alignment: Option<i16>,
     pub relics_empty: bool,
     pub loadout: Vec<Option<crate::shop::Item>>,
     pub reserves: Vec<Option<Hero>>,
@@ -261,6 +262,8 @@ impl Camp {
         }
         let relics_empty = parent == "Item" && relics_empty(|offset| m.plain_read32(s + offset));
         Some(View::Camp(Self {
+            // Signed value tested by the game's alignment query at 0x24734c.
+            alignment: half(m, s + 0x104).map(|n| n as i16),
             relics_empty,
             members,
             escort: crate::battle::Partner::escort(m, s),

@@ -46,6 +46,7 @@ pub struct Settings {
     pub resolution: u32,
     pub aspect: usize,
     pub interpolation: bool,
+    pub show_alignment: bool,
     pub camera: mido::camera::Settings,
     pub volume: u8,
     pub mute: bool,
@@ -62,6 +63,7 @@ impl Default for Settings {
             resolution: 2,
             aspect: 0,
             interpolation: true,
+            show_alignment: false,
             camera: Default::default(),
             volume: 100,
             mute: false,
@@ -105,6 +107,7 @@ impl Settings {
                 log::warn!("Unknown aspect in settings.toml: {aspect}");
             }
         }
+        p.show_alignment = flag("show_alignment").unwrap_or(false);
         p.interpolation = flag("interpolation").unwrap_or(true);
         p.camera.free_camera = flag("free_camera").unwrap_or(true);
         p.camera.invert_mouse_y = flag("invert_mouse_y").unwrap_or(false);
@@ -179,6 +182,9 @@ impl Settings {
         }
         if old.aspect != self.aspect {
             d["aspect"] = value(ASPECTS[self.aspect].0);
+        }
+        if old.show_alignment != self.show_alignment {
+            d["show_alignment"] = value(self.show_alignment);
         }
         if old.interpolation != self.interpolation {
             d["interpolation"] = value(self.interpolation);
@@ -258,6 +264,7 @@ pub enum Row {
     Text,
     Packages,
     Packs,
+    Alignment,
     Quit,
 }
 pub const ROWS: [Row; 12] = [
@@ -274,7 +281,7 @@ pub const ROWS: [Row; 12] = [
     Row::Mods,
     Row::Quit,
 ];
-const MOD_ROWS: [Row; 11] = [
+const MOD_ROWS: [Row; 12] = [
     Row::Return,
     Row::Voice,
     Row::Textures,
@@ -286,6 +293,7 @@ const MOD_ROWS: [Row; 11] = [
     Row::Packages,
     Row::Remove,
     Row::Packs,
+    Row::Alignment,
 ];
 pub struct Menu {
     pub manager: crate::manager::Menu,
@@ -452,6 +460,7 @@ impl Menu {
             Row::Packages if accept && !self.manager.safe => {
                 self.manager.packages();
             }
+            Row::Alignment => p.show_alignment = !p.show_alignment,
             Row::Movies if self.installed[0] || p.movie_policy == "ja" => {
                 p.movie_policy = cycle(MOVIE_POLICIES, p.movie_policy, delta);
             }
@@ -547,6 +556,26 @@ pub fn click(x: i32, y: i32, modal: bool) -> Option<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn camp_alignment_is_opt_in_and_reversible() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let start = Settings::load(data)?;
+        assert!(!start.show_alignment);
+        let mut menu = Menu::new(start, true);
+        menu.mods_page = true;
+        menu.apply(Command::Previous);
+        assert_eq!(menu.rows()[menu.index], Row::Alignment);
+        menu.apply(Command::Confirm);
+        menu.prefs.save_changes(start, data)?;
+        let saved = Settings::load(data)?;
+        assert!(saved.show_alignment);
+        menu.apply(Command::Left);
+        menu.prefs.save_changes(saved, data)?;
+        assert_eq!(Settings::load(data)?, start);
+        Ok(())
+    }
+
     #[test]
     fn first_launch_and_saved_display_preferences() -> Result<()> {
         let root = tempfile::tempdir()?;

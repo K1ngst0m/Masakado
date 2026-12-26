@@ -383,6 +383,7 @@ impl Desktop {
             s.set_interpolation(menu.prefs.interpolation);
         }
         self.prefs = menu.prefs;
+        ui.show_alignment(self.prefs.show_alignment);
         ui.bindings(self.prefs.bindings);
         if let Some(stream) = &self.audio {
             stream.set_gain(self.prefs.gain())?;
