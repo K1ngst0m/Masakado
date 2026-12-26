@@ -274,6 +274,9 @@ fn play_session(
                 i = Default::default();
                 started = std::time::Instant::now();
             }
+            if replay.is_none() && (i != Default::default() || d.clicked || d.mapper) {
+                startup.interactive();
+            }
             d.request_sample(&mut s.gpu);
             i
         } else {
