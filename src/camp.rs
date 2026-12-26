@@ -25,6 +25,17 @@ pub struct Camp {
     pub macca: u32,
     pub keys: Vec<Action>,
 }
+// The section records the previous task, even after Skill has closed.
+// The active rail at +98 changes back to 1 before the next selection.
+// Root and Equip can both have five or seven entries, with Equip selected.
+fn command_section(rail: u8, section: u32) -> u32 {
+    if rail == 1 {
+        0
+    } else {
+        section
+    }
+}
+
 fn commands(
     section: u32,
     parent: u32,
@@ -163,7 +174,11 @@ impl Camp {
         let (parent, labels, row) = match (mode, section) {
             (6, section) | (42, section @ 6) => {
                 let (name, labels) = commands(
-                    if mode == 42 { 0 } else { section },
+                    if mode == 42 {
+                        0
+                    } else {
+                        command_section(byte(m, c + 0x98)?, section)
+                    },
                     parent_id,
                     m.plain_read32(c + 0x6c)?,
                 )?;
@@ -330,6 +345,26 @@ mod tests {
     fn sort_return_uses_the_unlocked_camp_rail_even_with_a_stale_parent() {
         for count in [5, 7, 8] {
             assert_eq!(commands(42, 3, count), commands(0, 0, count));
+        }
+    }
+
+    #[test]
+    fn root_rail_wins_over_a_closed_skill_or_equip_task() {
+        for section in [3, 5] {
+            for count in [5, 7, 8] {
+                for cursor in 0..count {
+                    assert_eq!(
+                        commands(command_section(1, section), cursor, count),
+                        commands(0, 0, count)
+                    );
+                }
+            }
+            for count in [5, 7] {
+                assert_eq!(
+                    commands(command_section(5, section), 3, count).unwrap().0,
+                    "Equip"
+                );
+            }
         }
     }
 
