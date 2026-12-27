@@ -14,6 +14,7 @@ masakado --game FILE [--update CIA] [--dlc CIA] [--verify] [--data DIR] [--conso
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation] [--free-camera]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
+    --record NEW_FILE --data DIR    Record live guest input until exit or restart. Play with --raw-replay.
 masakado --data DIR [--backup | --list-backups | --restore ID]";
 #[derive(Clone, Default)]
 pub struct Options {
@@ -28,6 +29,7 @@ pub struct Options {
     pub headless: bool,
     pub console: bool,
     pub replay: Option<PathBuf>,
+    pub record: Option<PathBuf>,
     pub raw: bool,
     pub frames: u64,
     pub clock: Option<u64>,
@@ -39,7 +41,7 @@ pub struct Options {
     pub fullscreen: bool,
 }
 impl Options {
-    pub fn parse(mut game: Option<PathBuf>) -> Result<Option<Self>> {
+    pub fn parse(mut game: Option<PathBuf>, restarting: bool) -> Result<Option<Self>> {
         use crate::saves::Operation;
         let mut args = env::args_os().skip(1);
         let mut movies = None;
@@ -57,6 +59,7 @@ impl Options {
         let mut console = false;
         let mut raw = false;
         let mut replay = None;
+        let mut record = None;
         let mut frames = None;
         let mut clock = None;
         let mut resolution = None;
@@ -145,6 +148,7 @@ impl Options {
                 Some("--headless") => headless = true,
                 Some("--trace") => trace = true,
                 Some("--fullscreen") => fullscreen = true,
+                Some("--record") => crate::hid::select(&mut record, value()?.into())?,
                 Some("--raw-replay" | "--replay") => {
                     if replay.is_some() {
                         return Err("Select one recording".into());
@@ -179,6 +183,14 @@ impl Options {
                 _ => return Err(format!("Unexpected argument {key:?}\n{HELP}").into()),
             }
         }
+        if restarting {
+            record = None;
+        }
+        crate::hid::validate(
+            record.as_deref(),
+            data.is_some(),
+            !(headless || console || verify || manage_mods || replay.is_some()),
+        )?;
         if !install.is_empty() {
             if launch || manage.is_some() {
                 return Err("Install mods separately from launching or managing saves".into());
@@ -293,6 +305,7 @@ impl Options {
             headless,
             console,
             replay,
+            record,
             raw,
             frames: frames.unwrap_or(u64::MAX),
             clock,

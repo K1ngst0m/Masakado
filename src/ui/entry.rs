@@ -207,6 +207,53 @@ mod tests {
     }
 
     #[test]
+    fn text_uses_the_live_grid_and_queues_backspace_and_end_after_the_last_letter() {
+        let mut keys = vec![String::new(); 93];
+        keys[4] = "E".into();
+        keys[67] = "w".into();
+        let view = View::Name {
+            keys,
+            row: 0,
+            phase: 2,
+        };
+        let mut controls = crate::controls::Controls::default();
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        ui.update(&view, 1, None);
+        assert_eq!(ui.key(Pad::Y), "Enter");
+        assert_eq!(ui.key(Pad::B), "Bksp");
+        let strokes = [
+            (Some((96, 55)), Pad::empty()),
+            (Some((160, 135)), Pad::empty()),
+            (Some((160, 135)), Pad::empty()),
+            (None, Pad::B),
+            (Some((100, 204)), Pad::empty()),
+            (None, Pad::Y),
+        ];
+        for (n, stroke) in strokes.into_iter().enumerate() {
+            for tick in 0..6 {
+                let mut input = Default::default();
+                let typed = if (n, tick) == (0, 0) {
+                    "Eww☃\u{8} \n"
+                } else {
+                    ""
+                };
+                controls.apply_with_text(&view, &mut input, None, typed);
+                let expected = if tick < 3 {
+                    stroke
+                } else {
+                    (None, Pad::empty())
+                };
+                assert_eq!((input.touch, input.buttons), expected);
+            }
+        }
+        let pad = crate::desktop::Legends::default();
+        ui.update(&view, 2, Some(pad));
+        assert_eq!(ui.key(Pad::Y), ui.bindings.legend(Pad::Y, Some(pad)));
+        ui.update(&View::Hidden, 3, None);
+        assert_eq!(ui.key(Pad::Y), "Y");
+    }
+
+    #[test]
     fn keyboard_queue_expires_on_confirmation_or_physical_input() {
         let mut c = crate::controls::Controls::default();
         let page = |phase| View::Name {

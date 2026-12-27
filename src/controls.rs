@@ -105,7 +105,7 @@ pub struct Controls {
     down: bool,
     consumed: bool,
     pulse: u8,
-    taps: std::collections::VecDeque<(u16, u16)>,
+    taps: std::collections::VecDeque<NameKey>,
     tap_tick: u8,
     goal: Option<Intent>,
     page: Option<(&'static str, usize)>,
@@ -188,8 +188,36 @@ fn entry_point(index: usize) -> Option<(u16, u16)> {
     }
 }
 
+enum NameKey {
+    Touch((u16, u16)),
+    Button(Pad),
+}
+
+impl NameKey {
+    fn typed(keys: &[String], ch: char) -> Option<Self> {
+        let index = match ch {
+            '\n' => return Some(Self::Button(Pad::Y)),
+            '\u{8}' => return Some(Self::Button(Pad::B)),
+            ' ' => 90,
+            _ => keys.iter().take(90).position(|s| s.chars().eq([ch]))?,
+        };
+        entry_point(index).map(Self::Touch)
+    }
+}
+
 impl Controls {
+    #[cfg(test)]
     pub fn apply(&mut self, view: &View, i: &mut InputState, click: Option<Intent>) {
+        self.apply_with_text(view, i, click, "");
+    }
+
+    pub fn apply_with_text(
+        &mut self,
+        view: &View,
+        i: &mut InputState,
+        click: Option<Intent>,
+        typed: &str,
+    ) {
         if matches!(view, View::Title { audio: false, .. } | View::Files { .. }) {
             for (a, b) in [(Pad::LEFT, Pad::UP), (Pad::RIGHT, Pad::DOWN)] {
                 if i.buttons.contains(a) {
@@ -269,21 +297,30 @@ impl Controls {
                 return;
             }
         }
-        // A pointer click should behave like one touch even if the cursor
-        // is on the far side of the keyboard. Any other input cancels the queue.
+        // IV edits names on its own touch grid. Keep text, deletion and
+        // confirmation in order even if a paste arrives in a single tick.
         if let View::Name { phase: 2, keys, .. } = view {
+            self.taps.extend(
+                typed
+                    .chars()
+                    .filter_map(|ch| NameKey::typed(keys, ch))
+                    .take(16usize.saturating_sub(self.taps.len())),
+            );
             if let Some(Intent::Name(n)) = click {
                 if let Some(point) =
                     entry_point(n).filter(|_| keys.get(n).is_some_and(|s| !s.is_empty()))
                 {
-                    self.taps.push_back(point);
+                    self.taps.push_back(NameKey::Touch(point));
                 }
             }
             if matches!(click, None | Some(Intent::Name(_))) && !self.taps.is_empty() {
                 // Span the guest's two-tick poll on both press and release.
                 self.cooldown = 0;
                 if self.tap_tick < 3 {
-                    i.touch = self.taps.front().copied();
+                    match self.taps.front().unwrap() {
+                        NameKey::Touch(point) => i.touch = Some(*point),
+                        NameKey::Button(button) => i.buttons = *button,
+                    }
                 }
                 self.tap_tick += 1;
                 if self.tap_tick == 6 {

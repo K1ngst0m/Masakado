@@ -16,6 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine/scripts"))
 import linux_package
+from package_common import notices, checksum
 
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
 
@@ -39,38 +40,6 @@ def deck_appimage(tree, image, runtime):
         shutil.copyfileobj(src, out)
     staged.chmod(0o755)
     staged.replace(image)
-
-
-def notices(tree, target):
-    cargo = json.loads(subprocess.check_output([
-        "cargo", "metadata", "--locked", "--format-version", "1",
-        "--filter-platform", target, "--features", "bundled-sdl"
-    ], cwd=ROOT))
-    with (tree / "NOTICES.txt").open("w", encoding="utf-8") as out:
-        print((ROOT / "engine/vendor/zakuro-gpu/shaders/NOTICES.txt").read_text(), file=out)
-        print("Noto Sans SemiBold", file=out)
-        print((ROOT / "engine/vendor/LICENSE-menu-font").read_text(), file=out)
-        print((ROOT / "assets/OFL.txt").read_text(), file=out)
-        for pkg in sorted(cargo["packages"], key=lambda p: (p["name"], p["version"])):
-            if not pkg["source"]:
-                continue
-            print(pkg["name"], pkg["version"], pkg["license"] or "", file=out)
-            if pkg["source"].startswith("registry+"):
-                print(f"https://crates.io/api/v1/crates/{pkg['name']}/{pkg['version']}/download", file=out)
-            home = Path(pkg["manifest_path"]).parent
-            for file in sorted(home.iterdir()):
-                if file.is_file() and file.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
-                    print(file.name, file.read_text(errors="replace"), file=out)
-            if pkg["name"] == "sdl3-src":
-                print((home / "SDL/LICENSE.txt").read_text(), file=out)
-
-
-def checksum(path):
-    with path.open("rb") as stream:
-        sha = hashlib.file_digest(stream, "sha256").hexdigest()
-    line = f"{sha}  {path.name}\n"
-    path.with_suffix(path.suffix + ".sha256").write_text(line)
-    print(line, end="")
 
 
 def manifest(tree, program):
@@ -134,7 +103,7 @@ def main():
         docs.mkdir()
         for doc in ("controls.md", "diagnostics.md", "mods.md"):
             shutil.copyfile(ROOT / "docs" / doc, docs / doc)
-        notices(tree, target)
+        notices(ROOT, tree, target, ("Noto Sans SemiBold", (ROOT / "assets/OFL.txt").read_text()))
         manifest(tree, exe.name)
         if not win:
             for icon in ("masakado.svg", "masakado.png"):

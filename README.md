@@ -94,6 +94,14 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 
 Hold **Alt** to use the cursor while exploring. Open **F6 or L3 → Camera** to adjust mouse sensitivity, invert Y or switch to Classic right-drag controls. Click the minimap to open Mapper. When a gate prompt covers the minimap, click the location name. Use [the full controls guide](docs/controls.md) for inventory, Mapper and backup operations.
 
+Type directly on the in-game name grid with your keyboard. Backspace deletes a character and Enter confirms.
+
+Choose **Display style** in RecompLauncher or set `filter = "lcd"` or `filter = "crt"` in `settings.toml` before starting the game. The default is `"off"`. On Vulkan, `filter_scene` and `filter_actors` default to true and `filter_ui` to false. They apply to recognized game textures. PC menus and separately drawn touch panels stay clear. Set `filter_gain` from 10 to 13 and `sharpness` from 0 to 100.
+
+The game caches decoded UI sheets and generated language fonts under `cache/` in your data directory. You can remove this directory with the game closed. The next launch rebuilds it from your game and enabled mods.
+
+To record a session, use `--data DIR --record NEW_FILE` with a separate copy of your saves. Play back from the same starting saves with `--raw-replay NEW_FILE`. Recording includes the game clock and button inputs, including name entry. Existing files are never overwritten.
+
 ## Saves and New Game Plus
 
 Standalone profiles live in `~/.local/share/masakado` on Linux (`$XDG_DATA_HOME/masakado` when set) and `%APPDATA%\\masakado` on Windows. Use `--data DIR` for a separate profile. Keep `user/savedata` and `user/extdata` together when copying a save.

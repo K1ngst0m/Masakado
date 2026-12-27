@@ -8,7 +8,11 @@ mod chart;
 mod controls;
 mod damage;
 mod desktop;
+#[path = "../engine/adapters/display.rs"]
+mod display;
 mod game;
+#[path = "../engine/adapters/hid.rs"]
+mod hid;
 mod iv;
 mod iv_art;
 mod manager;
@@ -66,9 +70,9 @@ fn run() -> Result<()> {
         let Some(path) = setup::standalone()? else {
             return Ok(());
         };
-        Options::parse(Some(path))?.ok_or("Missing launch options")?
+        Options::parse(Some(path), false)?.ok_or("Missing launch options")?
     } else {
-        let Some(o) = Options::parse(None)? else {
+        let Some(o) = Options::parse(None, false)? else {
             return Ok(());
         };
         iv::verify(&o.game)?;
@@ -87,7 +91,10 @@ fn run() -> Result<()> {
         if let Restart::Restore(restore) = restart {
             restore.commit(&o.data)?;
         }
-        let next = Options::parse(Some(o.game.clone()))?.ok_or("Missing launch options")?;
+        if o.record.is_some() {
+            println!("Recording ended at restart");
+        }
+        let next = Options::parse(Some(o.game.clone()), true)?.ok_or("Missing launch options")?;
         if next.data != o.data || next.game != o.game {
             return Err("Profile or game changed during restart".into());
         }
@@ -128,7 +135,7 @@ fn play_session(
     let mut layer = None;
     let mut overlay = None;
     let mut replay = o.replay.as_deref().map(Replay::open).transpose()?;
-    let clock = replay.as_ref().map(Replay::clock).or(o.clock);
+    let clock = hid::clock(replay.as_ref(), o.clock, o.record.is_some());
     fs::create_dir_all(&o.data)?;
     let capture = o.data.join("captures");
     if !o.dump.is_empty() {
@@ -176,8 +183,12 @@ fn play_session(
     // Diagnostic and headless captures still need standalone images.
     if hardware && desktop.is_some() && !o.console {
         s.gpu.compose_transfers();
+        o.prefs
+            .effects
+            .install(&mut s, include_str!("../profiles/usa.layers"));
     }
     let mut ui = ui::Ui::with_pack(
+        Some(&o.data),
         s.title.as_ref().filter(|_| !o.console),
         o.aspect,
         pack.clone(),
@@ -207,7 +218,7 @@ fn play_session(
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;
     // Only for someone actually playing, never for replays or headless jobs.
-    let mut presence = (desktop.is_some() && replay.is_none() && !o.console)
+    let mut presence = (desktop.is_some() && replay.is_none() && o.record.is_none() && !o.console)
         .then(presence::Presence::from_env)
         .flatten();
     let mut controls = controls::Controls::default();
@@ -239,6 +250,7 @@ fn play_session(
     let mut restart = None;
     let mut completed = scene.start;
     let mut faults = Vec::new();
+    let mut recorder = hid::start(o.record.as_deref(), clock, startup)?;
     for frame in scene.start + 1..=o.frames {
         let mut started = std::time::Instant::now();
         let live = if let Some(d) = desktop.as_mut() {
@@ -253,6 +265,7 @@ fn play_session(
             };
             if std::mem::take(&mut d.open_settings) && replay.is_none() && !o.console {
                 startup.interactive();
+                d.naming(false);
                 match d.pause_menu(&mut ui, o, &mut s)? {
                     settings::Exit::Resume => (),
                     settings::Exit::Quit => break,
@@ -300,7 +313,7 @@ fn play_session(
                 device.filter(|d| !d.inspect && !d.mapper && pointer.is_some() && click.is_none());
             let mapped = mapper.apply(&view, &mut input, click, drag);
             if !mapped {
-                controls.apply(&view, &mut input, click);
+                controls.apply_with_text(&view, &mut input, click, device.map_or("", |d| &d.typed));
             }
             let (dx, attack) = gesture
                 .filter(|_| !mapped)
@@ -354,6 +367,9 @@ fn play_session(
             s.recompiled.as_mut().unwrap().plugin_state().unwrap().0[0] =
                 u64::from(aspect.to_bits());
         }
+        if let Some(recorder) = &mut recorder {
+            recorder.record(input);
+        }
         s.set_input(input);
         let input_us = timing.as_ref().map_or(0, |_| started.elapsed().as_micros());
         let outcome = s.run_frame();
@@ -367,6 +383,9 @@ fn play_session(
         completed = frame;
         if !o.console || o.trace {
             view.refresh(&s.memory, &mut file_menu);
+            if let Some(d) = desktop.as_mut().filter(|_| replay.is_none() && !o.console) {
+                d.naming(matches!(view, game::View::Name { phase: 2, .. }));
+            }
             mapper.sync(&mut view);
             if let Some(p) = &mut presence {
                 p.update(&view);
@@ -514,6 +533,9 @@ fn play_session(
                     &s.read_screen_scaled(screen),
                 )?;
             }
+        }
+        if desktop.is_some() && !o.console {
+            s.gpu.stage_replacements();
         }
         scene.finish_frame(&o.data, &mut s, frame)?;
         if let Some(d) = desktop.as_mut() {

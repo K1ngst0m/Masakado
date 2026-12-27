@@ -39,6 +39,8 @@ pub struct Desktop {
     events: sdl3::EventPump,
     pad: Option<Gamepad>,
     keyboard_active: bool,
+    naming: bool,
+    pub typed: String,
     pads: Option<sdl3::GamepadSubsystem>,
     audio: Option<AudioStreamOwner>,
     pub(crate) playback: Playback,
@@ -46,13 +48,14 @@ pub struct Desktop {
     fifo: bool,
     cadence: Cadence,
     fast: bool,
-    fast_draw: bool,
+    fast_phase: u8,
     ramp_play: bool,
     unpaced: bool,
     work_time: Duration,
     present_time: Duration,
     pub open_settings: bool,
     prefs: crate::settings::Settings,
+    focus: mido::input::Focus,
     await_release: bool,
     pub peek: bool,
     pub inspect: bool,
@@ -66,6 +69,7 @@ pub struct Desktop {
     pub presented: u64,
     pub late: u64,
     overlay_revision: u64,
+    effects: crate::display::Effects,
     _sdl: sdl3::Sdl,
 }
 pub type Layer<'a> = Option<Texture<'a>>;
@@ -121,6 +125,7 @@ impl Desktop {
                 interpolation: renderer != presenter::Renderer::Software && o.interpolate,
                 ..o.prefs
             },
+            focus: Default::default(),
             await_release: false,
             canvas,
             shared,
@@ -134,6 +139,8 @@ impl Desktop {
             events,
             pad: None,
             keyboard_active: false,
+            naming: false,
+            typed: String::new(),
             pads,
             audio,
             playback,
@@ -141,7 +148,7 @@ impl Desktop {
             fifo: false,
             cadence: Cadence::default(),
             fast: false,
-            fast_draw: false,
+            fast_phase: 0,
             ramp_play: !o.console && o.replay.is_none() && mido::pacing::prefer_ramp(),
             unpaced: false,
             work_time: Duration::ZERO,
@@ -158,6 +165,7 @@ impl Desktop {
             presented: 0,
             late: 0,
             overlay_revision: 0,
+            effects: o.prefs.effects,
             _sdl: sdl,
         };
         host.connect();
@@ -171,17 +179,30 @@ impl Desktop {
             .map(Legends::read)
     }
     fn connect(&mut self) {
-        if self.pad.as_ref().is_some_and(Gamepad::connected) {
+        mido::input::reconnect(self.pads.as_ref(), &mut self.pad);
+    }
+    pub fn naming(&mut self, editing: bool) {
+        if self.naming == editing {
             return;
         }
-        self.pad = self.pads.as_ref().and_then(|p| {
-            p.gamepads()
-                .ok()?
-                .into_iter()
-                .find_map(|id| p.open(id).ok())
-        });
+        self.typed.clear();
+        self.naming = editing;
+        let window = self.canvas.window();
+        let text = window.subsystem().text_input();
+        if editing {
+            text.start(window);
+        } else {
+            text.stop(window);
+            // A held Return must not also accept the following prompt.
+            self.await_release |= self
+                .events
+                .keyboard_state()
+                .is_scancode_pressed(Key::Return);
+        }
     }
+
     pub fn poll(&mut self, aspect: f32, field: bool, attack: bool) -> Result<Option<InputState>> {
+        self.typed.clear();
         let mut reconnect = false;
         self.clicked = false;
         self.look = 0.;
@@ -190,6 +211,22 @@ impl Desktop {
             && self.prefs.bindings.field_interact()
             && !self.await_release;
         for event in self.events.poll_iter() {
+            if !matches!(event, Event::DropFile { .. })
+                && !self.focus.accepts(self.canvas.window(), &event)
+            {
+                continue;
+            }
+            if matches!(
+                event,
+                Event::Window {
+                    win_event: sdl3::event::WindowEvent::FocusLost,
+                    ..
+                }
+            ) {
+                self.typed.clear();
+                self.clicked = false;
+                self.await_release = true;
+            }
             self.keyboard_active = keyboard_active(&event, self.keyboard_active);
             if self.mouse_look.event(&event, interact) {
                 continue;
@@ -205,6 +242,18 @@ impl Desktop {
                     self.open_settings = true;
                 }
                 Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => reconnect = true,
+                Event::TextInput { text, .. } if self.naming && !self.await_release => {
+                    self.typed
+                        .extend(text.chars().filter(|c| !c.is_control()).take(8));
+                }
+                Event::KeyDown {
+                    scancode: Some(key @ (Key::Return | Key::Backspace)),
+                    repeat: false,
+                    ..
+                } if self.naming && !self.await_release => {
+                    self.typed
+                        .push(if key == Key::Return { '\n' } else { '\u{8}' });
+                }
                 Event::KeyDown {
                     keycode: Some(Keycode::F11),
                     repeat: false,
@@ -237,13 +286,32 @@ impl Desktop {
         if reconnect {
             self.connect()
         }
+        let ready = self.focus.ready(self.canvas.window());
+        self.await_release |= !ready;
         let keys = self.events.keyboard_state();
         let held = |key| keys.is_scancode_pressed(key);
         let mut input = InputState::default();
-        let (buttons, mapper, mut x, mut y) = self.prefs.bindings.poll(
-            |k| held(k) && !(k == Key::E && self.mouse_look.owns_e()),
+        let bindings = if self.naming {
+            self.prefs.bindings.naming()
+        } else {
+            self.prefs.bindings
+        };
+        let (mut buttons, mapper, mut x, mut y) = bindings.poll(
+            |k| {
+                if self.naming {
+                    matches!(
+                        k,
+                        Key::Up | Key::Down | Key::Left | Key::Right | Key::KpEnter | Key::F2
+                    ) && held(k)
+                } else {
+                    held(k) && !(k == Key::E && self.mouse_look.owns_e())
+                }
+            },
             |b| self.pad.as_ref().is_some_and(|p| p.button(b)),
         );
+        if self.naming && held(Key::Escape) {
+            buttons.insert(Pad::B);
+        }
         input.buttons = buttons;
         self.mapper = mapper;
         let axis = |a| self.pad.as_ref().map_or(0., |p| p.axis(a) as f32 / 32768.);
@@ -312,7 +380,8 @@ impl Desktop {
             self.playback.navigating = 4;
         }
         if self.await_release {
-            self.await_release = !input.buttons.is_empty()
+            self.await_release = !ready
+                || !input.buttons.is_empty()
                 || self.mouse_held
                 || self.mapper
                 || self.inspect
@@ -403,10 +472,10 @@ impl Desktop {
                 gap: 0.,
                 column_gap: [0.; 2],
                 opacity: 1.,
-                style: 0,
-                mask: 0,
-                gain: 1.,
-                sharpness: 0.,
+                style: self.effects.style,
+                mask: self.effects.mask,
+                gain: self.effects.gain as f32 / 10.,
+                sharpness: self.effects.sharpness as f32 / 100.,
                 damage: ui.and_then(|v| v.damage.as_ref().map(|a| a.as_slice())),
             };
             s.display_top(&params)?

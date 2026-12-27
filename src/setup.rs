@@ -3,39 +3,19 @@
 use crate::{iv, Result};
 use std::{
     env, fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 use toml_edit::{value, DocumentMut};
 
 pub fn default_data() -> Result<PathBuf> {
-    let path = |key| {
-        env::var_os(key)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-    };
-    if let Some(data) = path("RECOMPLAUNCHER_DATA") {
+    if let Some(data) = mido::profile::launcher() {
         return Ok(data);
     }
-    let root = if cfg!(windows) {
-        path("APPDATA").or_else(|| path("LOCALAPPDATA"))
-    } else if cfg!(target_os = "macos") {
-        path("HOME").map(|home| home.join("Library/Application Support"))
-    } else {
-        path("XDG_DATA_HOME")
-            .filter(|p| p.is_absolute())
-            .or_else(|| path("HOME").map(|home| home.join(".local/share")))
-    };
+    let root = mido::profile::data_root();
     Ok(root.ok_or("Supply --data")?.join("masakado"))
 }
 
-fn stage(data: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
-    fs::create_dir_all(data)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(data)?;
-    tmp.write_all(contents.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    Ok(tmp)
-}
+use mido::mods::transaction::stage_text as stage;
 
 pub(crate) fn recalled(data: &Path) -> Option<PathBuf> {
     let raw = fs::read_to_string(data.join("game.toml")).ok()?;
@@ -165,7 +145,7 @@ pub fn prepare() -> Result<()> {
         .and_then(iv::verify);
     if let Err(e) = result {
         let line = e.to_string().replace(['\r', '\n'], " ");
-        println!("wrong-input game {line}");
+        mido::profile::wrong_input("game", &line);
         return Err(line.into());
     }
     let data = data.map_or_else(default_data, Ok)?;
@@ -193,10 +173,7 @@ pub fn prepare() -> Result<()> {
                 Ok(Some(addon)) => addon.enable(&mut next.mods),
                 Ok(None) => {}
                 Err(e) => {
-                    println!(
-                        "wrong-input {key} {}",
-                        e.to_string().replace(['\r', '\n'], " ")
-                    );
+                    mido::profile::wrong_input(&key, &e);
                     return Err(e);
                 }
             }
@@ -216,10 +193,7 @@ pub fn prepare() -> Result<()> {
                 &extras,
                 &mut batch,
             ) {
-                println!(
-                    "wrong-input mod {}",
-                    e.to_string().replace(['\r', '\n'], " ")
-                );
+                mido::profile::wrong_input("mod", &e);
                 return Err(e);
             }
         }
@@ -227,12 +201,7 @@ pub fn prepare() -> Result<()> {
             next.save_in(old, &data, Some(&mut batch))?;
         }
     }
-    let receipt = format!(
-        "{{\"version\":\"{}\",\"usa\":\"{}\"}}\n",
-        env!("CARGO_PKG_VERSION"),
-        iv::CODE
-    );
-    batch.publish(&data.join("setup.json"), stage(&data, &receipt)?)?;
+    batch.receipt(serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"usa":iv::CODE}))?;
     batch.finish()?;
     println!("progress 1 Ready");
     Ok(())

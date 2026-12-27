@@ -36,7 +36,7 @@ impl Addons {
                 if let Err(e) = check(path) {
                     let reason = e.to_string().replace(['\r', '\n'], " ");
                     if setup {
-                        println!("wrong-input {key} {reason}");
+                        mido::profile::wrong_input(key, &reason);
                     }
                     return Err(format!("{key}: {reason}").into());
                 }
@@ -69,36 +69,16 @@ fn update(path: &Path) -> Result<()> {
 
 fn dlc(path: &Path) -> Result<()> {
     let package = zakuro_fs::Dlc::load(path)?;
-    if package.title_id != DLC {
-        return Err("Choose USA Shin Megami Tensei IV DLC.".into());
-    }
-    let image = package.image();
-    let mut indices = std::collections::BTreeSet::new();
-    let mut count = 0;
-    for c in &package.contents {
-        if !indices.insert(c.index) {
-            return Err("Duplicate DLC content index.".into());
-        }
-        let Some(offset) = c.offset else { continue };
-        let end = offset
-            .checked_add(c.size)
-            .filter(|&end| end <= image.len() as u64)
-            .ok_or("Truncated DLC content.")?;
-        let data = &image.data()[offset as usize..end as usize];
-        let ncch = zakuro_fs::NcchHeader::parse(data)?;
-        if ncch.program_id != DLC
-            || !ncch.is_decrypted()
-            || !ncch.has_romfs()
-            || ncch.romfs_offset + ncch.romfs_size > c.size
-        {
-            return Err("Choose intact, decrypted USA IV DLC.".into());
-        }
-        zakuro_fs::RomFs::parse(
-            &data[..(ncch.romfs_offset + ncch.romfs_size) as usize],
-            ncch.romfs_offset,
-        )?;
-        count += 1;
-    }
+    let count = mido::mods::check_dlc(
+        &package,
+        DLC,
+        [
+            "Choose USA Shin Megami Tensei IV DLC.",
+            "Choose decrypted USA IV DLC.",
+            "Choose intact USA IV DLC.",
+        ],
+        |_, _, _| Ok(()),
+    )?;
     if count == 0 {
         return Err("The DLC contains no installed content.".into());
     }

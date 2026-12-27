@@ -101,15 +101,16 @@ pub struct Ui {
 impl Ui {
     #[cfg(test)]
     pub fn new(title: Option<&zakuro_fs::Title>, aspect: f32) -> Result<Self> {
-        Self::with_pack(title, aspect, None)
+        Self::with_pack(None, title, aspect, None)
     }
     pub fn with_pack(
+        data: Option<&std::path::Path>,
         title: Option<&zakuro_fs::Title>,
         aspect: f32,
         pack: Option<std::sync::Arc<zakuro_gpu::pack::Pack>>,
     ) -> Result<Self> {
         let art = title
-            .map(|t| crate::iv_art::Atlas::load(t, pack))
+            .map(|t| crate::iv_art::Atlas::load(t, pack, data))
             .unwrap_or_default();
         Ok(Self {
             viewport: [extent(aspect).0 as i32, extent(aspect).1 as i32],
@@ -285,7 +286,11 @@ impl Ui {
         }
     }
     fn key(&self, p: Pad) -> &'static str {
-        self.bindings.legend(p, self.gamepad)
+        if matches!(self.previous, View::Name { phase: 2, .. }) {
+            self.bindings.naming().legend(p, self.gamepad)
+        } else {
+            self.bindings.legend(p, self.gamepad)
+        }
     }
     pub fn show_alignment(&mut self, enabled: bool) {
         self.hints_changed |= self.show_alignment != enabled;

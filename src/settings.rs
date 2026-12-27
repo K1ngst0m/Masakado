@@ -1,11 +1,9 @@
 //! Host preferences share Dagda's field names. A launch override must
 //! never get copied back to disk by an unrelated edit in the pause menu.
 use crate::{projection, Result};
-use std::{
-    fs,
-    io::{ErrorKind, Write},
-    path::Path,
-};
+#[cfg(test)]
+use std::fs;
+use std::path::Path;
 use toml_edit::{value, DocumentMut};
 
 pub const ASPECTS: [(&str, f32); 4] = [
@@ -37,6 +35,7 @@ pub fn language<'a>(choices: &[&'a str], code: &str) -> Result<&'a str> {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
+    pub effects: crate::display::Effects,
     pub text_locale: &'static str,
     pub ui_locale: &'static str,
     pub movie_policy: &'static str,
@@ -55,6 +54,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            effects: Default::default(),
             text_locale: "en",
             ui_locale: "en",
             movie_policy: "auto",
@@ -75,19 +75,13 @@ impl Default for Settings {
 pub(crate) use ::mido::pacing::steam_deck;
 
 fn document(data: &Path) -> Result<DocumentMut> {
-    let path = data.join("settings.toml");
-    match fs::read_to_string(&path) {
-        Ok(text) => text
-            .parse()
-            .map_err(|e| format!("{}: {e}", path.display()).into()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(DocumentMut::new()),
-        Err(e) => Err(e.into()),
-    }
+    mido::profile::read_settings(data)
 }
 impl Settings {
     pub fn load(data: &Path) -> Result<Self> {
         let d = document(data)?;
         let mut p = Self {
+            effects: crate::display::Effects::read(&d),
             bindings: crate::desktop::bindings::Bindings::load(&d),
             ..Self::default()
         };
@@ -214,9 +208,7 @@ impl Settings {
         if old.mute != self.mute {
             d["mute"] = value(self.mute);
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(data)?;
-        tmp.write_all(d.to_string().as_bytes())?;
-        tmp.as_file().sync_all()?;
+        let tmp = mido::mods::transaction::stage_text(data, &d.to_string())?;
         if let Some(batch) = batch {
             batch.publish(&data.join("settings.toml"), tmp)?;
         } else {

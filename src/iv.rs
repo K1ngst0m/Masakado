@@ -1,7 +1,7 @@
 use crate::{projection, Options, Result};
 use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc, time::Instant};
-use zakuro_core::{loader, recompiled::Library, Config, System};
+use zakuro_core::{loader, Config, System};
 
 pub(crate) const TITLE: u64 = 0x0004_0000_000E_5C00;
 pub(crate) const CODE: &str = "1f98884fe997af22e032a14c51a46c872b05b0e079a0f29e307b0e059cfaa558";
@@ -149,19 +149,8 @@ pub fn boot(
         Default::default(),
         |_, _| {},
     );
-    let entries = image.entries.len();
-    if entries == 0 || !image.entries.windows(2).all(|p| p[0].0 < p[1].0) {
-        return Err("Invalid AOT image".into());
-    }
-    let mut lib = Library::direct(
-        image
-            .into_loaded_exec()?
-            .with_overrides(&hooks)
-            .with_plugin_state(projection::state(o.aspect)),
-    );
-    if lib.check(&mut s.memory) != 0 {
-        return Err("AOT code mismatch".into());
-    }
+    let (lib, entries) =
+        mido::bind_image(image, &hooks, projection::state(o.aspect), &mut s.memory)?;
     if o.trace {
         let text = &t.exheader.text;
         s.hints = Some(zakuro_core::hints::Hints::new(
