@@ -119,6 +119,12 @@ Masakado automatically backs up existing saves at launch. Open **Save backups** 
 
 Save clear data to the other slot if you want to keep your pre-ending save. After the credits, choose a restart type, finish saving and use **Load Game** to begin the next cycle.
 
+### Recovering from a graphics crash
+
+If the game closes unexpectedly during startup or the opening after naming your character, launch it again. After an interrupted start with shared Vulkan, the next interactive launch tries a separate Vulkan device. If that start also fails, the game can try software rendering. Your saved graphics settings stay unchanged.
+
+To request the separate device directly, set the environment variable `MIDO_RENDERER=upload`. In Steam on Linux, enter `MIDO_RENDERER=upload %command%` in Launch Options. Remove the override to restore automatic selection. As a last resort, `MIDO_RENDERER=software` runs at 1×. Slow systems may skip pictures and stretch or briefly repeat audio while rendering catches up.
+
 ### Reporting a startup problem
 
 Run `masakado --logs` to open the report folder, even if the game never reaches the title screen. On Windows you can also open `%APPDATA%\Mido\reports\Masakado`. On Linux use `$XDG_DATA_HOME/Mido/reports/Masakado` (normally `~/.local/share/Mido/reports/Masakado`).

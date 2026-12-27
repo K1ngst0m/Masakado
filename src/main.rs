@@ -168,6 +168,9 @@ fn play_session(
         desktop.as_ref().and_then(|d| d.shared.clone()),
         hardware,
     )?;
+    if let Some(d) = desktop.as_mut() {
+        d.playback.renderer(s.gpu.draws_on_gpu());
+    }
     let scene = scene::Scene::begin(o.headless && o.replay.is_some(), developer_env, &mut s)?;
     let mut pcm = Sha256::new();
     let mut audio = 0;
@@ -259,12 +262,26 @@ fn play_session(
     let mut restart = None;
     let mut completed = scene.start;
     let mut faults = Vec::new();
+    let mut after_name = false;
     let mut recorder = hid::start(o.record.as_deref(), clock, startup)?;
     for frame in scene.start + 1..=o.frames {
         let mut started = std::time::Instant::now();
         let live = if let Some(d) = desktop.as_mut() {
             // Only the non-interactive boot sequence may be retried.
             startup.frame(frame);
+            // The name prompt is followed by a film and a second 3D setup.
+            // If the process dies in this transition, try a separate device
+            // on next launch. Never restart a session that has received input.
+            if !after_name && matches!(view, game::View::Name { phase, .. } if phase != 2) {
+                after_name = true;
+                ::mido::support::stage("opening after name");
+            } else if after_name
+                && matches!(view, game::View::Actions(_))
+                && !game::movie(&s.memory)
+            {
+                after_name = false;
+                ::mido::support::stage("opening complete");
+            }
             if let Some(t) = &mut d.stages {
                 *t = [0; 4];
             }

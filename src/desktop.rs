@@ -10,7 +10,6 @@ pub struct Pictures<'a> {
 }
 use mido::pacing::*;
 use sdl3::{
-    audio::AudioStreamOwner,
     event::Event,
     gamepad::{Axis, Button, Gamepad},
     keyboard::{Keycode, Scancode as Key},
@@ -42,7 +41,7 @@ pub struct Desktop {
     naming: bool,
     pub typed: String,
     pads: Option<sdl3::GamepadSubsystem>,
-    audio: Option<AudioStreamOwner>,
+    audio: Option<::mido::pacing::Output>,
     pub(crate) playback: Playback,
     deadline: Instant,
     fifo: bool,
