@@ -8,12 +8,15 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
-import tarfile
+import sys
 import tempfile
 import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine/scripts"))
+import linux_package
+
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
 
 
@@ -82,6 +85,7 @@ def main():
     p.add_argument("platform", choices=("linux", "windows"))
     p.add_argument("binary", type=Path)
     p.add_argument("--appimage", action="store_true")
+    p.add_argument("--arm64", action="store_true", help="Package an ARM64 Linux binary")
     p.add_argument("--uruntime", type=Path,
                    help="build the release AppImage with uruntime-appimage-squashfs-lite-x86_64 v0.8.5")
     p.add_argument("--out", type=Path, default=ROOT / "dist")
@@ -91,11 +95,13 @@ def main():
         args.appimage = True
     if win and args.appimage:
         p.error("AppImage requires the Linux build")
-    with args.binary.open("rb") as f:
-        if not f.read(6).startswith(b"MZ" if win else b"\x7fELF\x02\x01"):
-            p.error("Unexpected executable format")
-    target = "x86_64-pc-windows-gnu" if win else "x86_64-unknown-linux-gnu"
-    stem = f"Masakado-{VERSION}-{'Windows' if win else 'Linux'}-x64"
+    linux = linux_package.target(p, args)
+    if win:
+        with args.binary.open("rb") as stream:
+            if stream.read(2) != b"MZ":
+                p.error("Unexpected executable format")
+    target, suffix = linux or ("x86_64-pc-windows-gnu", "Windows-x64")
+    stem = f"Masakado-{VERSION}-{suffix}"
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -104,6 +110,8 @@ def main():
         exe = tree / ("masakado.exe" if win else "masakado")
         shutil.copy2(args.binary, exe)
         exe.chmod(0o755)
+        if args.arm64:
+            linux_package.strip_debug(exe, True)
         # The screenshot gallery lives in the repository, outside the game archives.
         readme = (ROOT / "README.md").read_text()
         readme = "# Masakado" + readme[readme.index("\n"):]
@@ -138,9 +146,7 @@ def main():
                     if child.is_file():
                         z.write(child, child.relative_to(tree))
         else:
-            bundle = out / (stem + ".tar.gz")
-            with tarfile.open(bundle, "w:gz") as tar:
-                tar.add(tree, arcname=stem)
+            bundle = linux_package.archive(out, tree)
         checksum(bundle)
         if args.appimage:
             image = out / "Masakado-x86_64.AppImage"

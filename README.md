@@ -125,6 +125,16 @@ For an existing checkout, run `git submodule sync -- engine` followed by `git su
 - `./scripts/build-windows.sh` cross-compiles with MinGW-w64, the Rust `x86_64-pc-windows-gnu` target and static winpthreads.
 - [Replay and timing diagnostics](docs/diagnostics.md) explains how to compare runs without touching your player profile.
 
+### Linux ARM64 (experimental)
+
+Build on ARM64 Linux with the dependencies in `engine/scripts/linux-packages.txt`. For cross-compilation on Debian or Ubuntu, install the ARM64 versions of the development libraries, `gcc-aarch64-linux-gnu` and `g++-aarch64-linux-gnu`. The output is a Linux tarball.
+
+```sh
+rustup target add aarch64-unknown-linux-gnu
+./scripts/build-linux-arm64.sh
+python3 scripts/package.py linux target/aarch64-unknown-linux-gnu/release/masakado --arm64
+```
+
 ## Acknowledgments
 
 Masakado builds on [Dagda](https://github.com/K1ngst0m/Dagda), Zakuro and the 3dsrecomp project. The host code is distributed under the [MIT license](LICENSE). The release archives include third-party notices and font licensing. Shin Megami Tensei IV belongs to its respective rights holders.

@@ -13,7 +13,7 @@ impl Desktop {
         );
         self.cadence.sampling(
             crate::developer_env("SAMPLING").as_deref(),
-            self.deck_play && self.prefs.interpolation,
+            self.ramp_play && self.prefs.interpolation,
         );
     }
 
