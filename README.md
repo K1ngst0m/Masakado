@@ -37,7 +37,7 @@ Single-screen captures from the recorded playthrough during development.
 2. Run `masakado` or `masakado.exe`. Pick your decrypted USA game file. Masakado remembers its location after verification. Keep that file in place.
 3. Start a new game. Press **L3** or **F6** to open settings, remap controls or quit. Save in the game before quitting.
 
-For optional decrypted USA add-ons, select the update and DLC in RecompLauncher or pass `--update FILE.cia` and `--dlc FILE.cia` at launch. Keep both files in place. Once Challenge Quests unlock, open **Quest → Challenge** to find DL entries. The title-screen Add-On Content shop requires online services.
+For optional decrypted USA add-ons, select the update and DLC in RecompLauncher or run `masakado --game "Game.3ds" --update "Update.cia" --dlc "DLC.cia"` with your own paths. Omit any add-on you don’t use. Once Challenge Quests unlock, open **Quest → Challenge** to find DL entries. The title-screen Add-On Content shop requires online services.
 
 On **Steam Deck**, extract the Linux x64 archive in Desktop Mode. Run `masakado` once to pick your game, then add that same executable to Steam as a non-Steam game. Start with **2× at 16:10**. Leave Proton disabled for the Linux version. To set the shortcut icon, download [masakado.png](https://raw.githubusercontent.com/K1ngst0m/Masakado/main/scripts/masakado.png) and select it in the shortcut’s Properties in Steam.
 
