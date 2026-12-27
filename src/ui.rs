@@ -79,6 +79,7 @@ pub struct Ui {
     allot_age: u8,
     smirk: Option<crate::smirk::Art>,
     card_pixels: Pixmap,
+    cards: [Option<cards::Card>; 4],
     number: Pixmap,
     animation: [bool; 2],
     eye: Pixmap,
@@ -134,6 +135,7 @@ impl Ui {
             reserve: Default::default(),
             allot_age: 0,
             smirk: crate::smirk::Art::load(&art),
+            cards: Default::default(),
             card_pixels: if art.hd_cards() {
                 Pixmap::new(154, 256)
             } else {

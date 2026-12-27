@@ -183,8 +183,31 @@ impl Ui {
 fn meter(value: u16, max: u16) -> i32 {
     64 * i32::from(value.min(max)) / i32::from(max.max(1))
 }
+#[derive(Clone, Copy, PartialEq)]
+struct Style {
+    order: Option<u16>,
+    subdued: bool,
+    tone: Option<[u8; 3]>,
+    light: [u8; 3],
+    smirk: crate::smirk::Frame,
+}
+
+pub(super) struct Card {
+    area: Box2,
+    hero: Hero,
+    style: Style,
+    pixels: Pixmap,
+}
+
 impl Ui {
-    fn card_art(&mut self, slot: usize, h: &Hero, order: Option<u16>, target: bool, subdued: bool) {
+    fn card_art(&mut self, slot: usize, h: &Hero, style: Style) {
+        let Style {
+            order,
+            subdued,
+            tone,
+            light,
+            smirk,
+        } = style;
         let p = &mut self.card_pixels;
         let scale = p.width() as i32 / 77;
         let bounds = |b: Box2| b.map(|v| v * scale);
@@ -193,12 +216,7 @@ impl Ui {
         art.sprite(p, "partypanel", 2, 0, bounds([0, 39, 77, 89]), 1.);
         // stbustup entry 1 sits at (-4,32) in slot zero. The panel itself
         // begins at (3,2). The header is drawn afterwards to cover the hair.
-        art.battle_portrait(
-            p,
-            h.species,
-            bounds([-7, 30, 91, 145]),
-            h.tint(self.conditions.visible),
-        );
+        art.battle_portrait(p, h.species, bounds([-7, 30, 91, 145]), tone);
         // Clear the header so no portrait pixels show through the gauges.
         let header = (39 * scale * p.width() as i32 * 4) as usize;
         for px in p.data_mut()[..header].chunks_exact_mut(4) {
@@ -229,11 +247,9 @@ impl Ui {
                 );
             }
         }
-        let smirk = self.feedback.visible.smirks[slot];
         if smirk.word.alpha == 0. {
             art.sprite(p, "battlelow", 0, 5, bounds([0, 116, 37, 11]), 1.);
         }
-        let light = if target { self.glow } else { [0; 3] };
         if h.knocked_out() || subdued || light != [0; 3] {
             for px in p.data_mut().chunks_exact_mut(4) {
                 if h.knocked_out() {
@@ -292,9 +308,47 @@ impl Ui {
     ) {
         let [x, y, w, height] = area;
         let ink = if subdued { 0xd8d8d8 } else { 0xffffff };
-        self.card_art(slot, h, order, target, subdued);
         self.rect([x - 2, y - 2, w + 4, height + 4], 0xc6c5c6, 225);
-        crate::iv_art::blit(&mut self.canvas, &self.card_pixels, area, 1.);
+        let style = Style {
+            order,
+            subdued,
+            tone: h.tint(self.conditions.visible),
+            light: if target { self.glow } else { [0; 3] },
+            smirk: self.feedback.visible.smirks[slot],
+        };
+        // The card starts on opaque black. Keep one scaled interior per
+        // slot, at its exact sampling origin. The border, text, effects and
+        // click targets are still painted in order on the current frame.
+        if let Some(tile) = self.cards[slot]
+            .as_ref()
+            .filter(|t| t.area == area && t.hero == *h && t.style == style)
+        {
+            let stride = self.canvas.width() as usize;
+            for (src, dst) in tile.pixels.pixels().chunks_exact(w as usize).zip(
+                self.canvas
+                    .pixels_mut()
+                    .chunks_exact_mut(stride)
+                    .skip(y as usize),
+            ) {
+                dst[x as usize..][..src.len()].copy_from_slice(src);
+            }
+        } else {
+            self.card_art(slot, h, style);
+            crate::iv_art::blit(&mut self.canvas, &self.card_pixels, area, 1.);
+            if x >= 0
+                && y >= 0
+                && x + w <= self.canvas.width() as i32
+                && y + height <= self.canvas.height() as i32
+            {
+                let rect = tiny_skia::IntRect::from_xywh(x, y, w as u32, height as u32).unwrap();
+                self.cards[slot] = self.canvas.clone_rect(rect).map(|pixels| Card {
+                    area,
+                    hero: h.clone(),
+                    style,
+                    pixels,
+                });
+            }
+        }
         self.iv_name([x + 3, y + 1, w - 6, 17], ink, &h.name, 0.5);
         for (row, v) in [h.hp, h.mp].into_iter().enumerate() {
             self.iv_number(
@@ -469,6 +523,49 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn card_reuse_keeps_current_lift_glow_and_vitals() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let mut hero = Hero {
+            species: 0,
+            smirk: false,
+            ailments: 0,
+            unit: 0,
+            name: "Flynn".into(),
+            hp: 65,
+            max_hp: 138,
+            mp: 25,
+            max_mp: 80,
+            level: 11,
+        };
+        for (lift, hp, light, dim) in [
+            (0, 65, 0, false),
+            (0, 65, 0, false),
+            (8, 65, 0, false),
+            (8, 65, 33, false),
+            (8, 20, 0, true),
+            (0, 0, 0, false),
+            (0, 0, 0, false),
+        ] {
+            let area = Formation::new(708, true).bounds(0, lift);
+            ui.glow = [light, 0, 0];
+            hero.hp = hp;
+            let paint = |ui: &mut Ui| {
+                ui.canvas
+                    .fill(tiny_skia::Color::from_rgba8(27, 31, 58, 180));
+                ui.card_panel(0, area, &hero, Some(0), light != 0, dim);
+            };
+            paint(&mut ui);
+            let prior = ui.canvas.clone();
+            assert!(ui.cards[0].take().is_some());
+            paint(&mut ui);
+            assert!(
+                ui.canvas.data() == prior.data(),
+                "{lift} {hp} {light} {dim}"
+            );
+        }
+    }
+
     #[test]
     fn group_healing_has_no_movable_cursor_or_hit_on_an_unmarked_card() {
         use crate::battle::AllyTarget;

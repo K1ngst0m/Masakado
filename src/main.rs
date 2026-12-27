@@ -183,6 +183,10 @@ fn play_session(
     // Diagnostic and headless captures still need standalone images.
     if hardware && desktop.is_some() && !o.console {
         s.gpu.compose_transfers();
+        s.gpu.prewarm_fragments(
+            include_str!("../profiles/usa.fragments"),
+            o.prefs.effects.mask != 0,
+        );
         o.prefs
             .effects
             .install(&mut s, include_str!("../profiles/usa.layers"));
