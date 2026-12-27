@@ -49,12 +49,24 @@ impl FieldMouse {
 }
 
 impl Camera {
+    // Before Mapper is installed there is no Chart. The guest still
+    // publishes a full 3D field strip on the first visit to Naraku.
+    fn field_keys(view: &View) -> Option<&[crate::game::Action]> {
+        let keys = match view {
+            View::Field(c, keys) if !c.open && !c.city() => keys,
+            View::Actions(keys) if keys.iter().any(|k| k.0 == Pad::A && k.1 == "OK") => keys,
+            _ => return None,
+        };
+        keys.iter()
+            .any(|k| k.0 == Pad::B && k.1 == "Camera")
+            .then_some(keys)
+    }
     pub fn field(view: &View) -> bool {
-        matches!(view, View::Field(chart, keys)
-            if !chart.open && !chart.city() && keys.iter().any(|k| k.1 == "Camera"))
+        Self::field_keys(view).is_some()
     }
     pub fn attack(view: &View) -> bool {
-        matches!(view, View::Field(_, keys) if keys.iter().any(|k| k.0 == Pad::X && k.1 == "Attack"))
+        Self::field_keys(view)
+            .is_some_and(|keys| keys.iter().any(|k| k.0 == Pad::X && k.1 == "Attack"))
     }
     pub fn apply(&mut self, view: &View, input: &mut InputState, stick: f32, dx: f32, click: bool) {
         let free = Self::field(view)
@@ -686,6 +698,23 @@ impl Controls {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn field_camera_before_mapper_is_not_a_dialogue() {
+        use super::*;
+        use crate::game::Action;
+        let mut keys = vec![
+            Action(Pad::Y, "Menu"),
+            Action(Pad::X, "Attack"),
+            Action(Pad::B, "Camera"),
+            Action(Pad::A, "OK"),
+        ];
+        assert!(Camera::field(&View::Actions(keys.clone())));
+        assert!(Camera::attack(&View::Actions(keys.clone())));
+        keys.remove(1);
+        assert!(!Camera::attack(&View::Actions(keys.clone())));
+        keys[1] = Action(Pad::B, "Back");
+        assert!(!Camera::field(&View::Actions(keys)));
+    }
     use super::*;
     #[test]
     fn field_pointer_covers_both_phases_and_cancels_on_exit() {

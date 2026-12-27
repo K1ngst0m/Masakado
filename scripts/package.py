@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Package the host executable, launcher manifest, documentation and license notices."""
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -19,27 +18,6 @@ import linux_package
 from package_common import notices, checksum
 
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-
-
-# https://github.com/VHSgunzo/uruntime/releases/download/v0.8.5/uruntime-appimage-squashfs-lite-x86_64
-URUNTIME_SHA256 = "95fcae18298788ee08e8fc29c4e33ac85dcd2b01fb631dda33d60b8ab8e5b4a5"
-
-
-def deck_appimage(tree, image, runtime):
-    """The Steam Linux Runtime may not provide fusermount."""
-    stub = runtime.read_bytes()
-    if hashlib.sha256(stub).hexdigest() != URUNTIME_SHA256:
-        raise ValueError("Expected uruntime-appimage-squashfs-lite-x86_64 v0.8.5")
-    shutil.copyfile(ROOT / "scripts/LICENSE-uruntime", tree / "LICENSE-uruntime")
-    payload = tree.parent / "root.squashfs"
-    subprocess.run(["mksquashfs", tree, payload, "-all-root", "-noappend", "-comp", "gzip"],
-                   check=True)
-    staged = tree.parent / image.name
-    with staged.open("wb") as out, payload.open("rb") as src:
-        out.write(stub)
-        shutil.copyfileobj(src, out)
-    staged.chmod(0o755)
-    staged.replace(image)
 
 
 def manifest(tree, program):
@@ -126,7 +104,7 @@ def main():
                 "[Desktop Entry]\nType=Application\nName=Masakado\nExec=masakado\n"
                 "Icon=masakado\nCategories=Game;RolePlaying;\nTerminal=false\n")
             if args.uruntime:
-                deck_appimage(tree, image, args.uruntime)
+                linux_package.deck_appimage(tree, image, args.uruntime)
             else:
                 subprocess.run(["appimagetool", "--no-appstream", tree, image],
                                check=True, env=dict(os.environ, ARCH="x86_64"))

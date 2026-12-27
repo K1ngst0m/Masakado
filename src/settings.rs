@@ -231,11 +231,7 @@ impl Settings {
         }
     }
     pub fn gain(self) -> f32 {
-        if self.mute {
-            0.
-        } else {
-            self.volume as f32 / 100.
-        }
+        ::mido::pacing::gain(self.volume, self.mute)
     }
 }
 
@@ -267,6 +263,8 @@ pub enum Row {
     Text,
     Packages,
     Packs,
+    Update,
+    Dlc,
     Alignment,
     Quit,
 }
@@ -285,7 +283,7 @@ pub const ROWS: [Row; 13] = [
     Row::Mods,
     Row::Quit,
 ];
-const MOD_ROWS: [Row; 12] = [
+const MOD_ROWS: [Row; 14] = [
     Row::Return,
     Row::Voice,
     Row::Textures,
@@ -297,6 +295,8 @@ const MOD_ROWS: [Row; 12] = [
     Row::Packages,
     Row::Remove,
     Row::Packs,
+    Row::Update,
+    Row::Dlc,
     Row::Alignment,
 ];
 pub struct Menu {
@@ -469,6 +469,13 @@ impl Menu {
             Row::Packages if accept && !self.manager.safe => {
                 self.manager.packages();
             }
+            Row::Update | Row::Dlc if accept => {
+                self.manager.content = Some(if rows[self.index] == Row::Update {
+                    crate::addons::Kind::Update
+                } else {
+                    crate::addons::Kind::Dlc
+                })
+            }
             Row::Alignment => p.show_alignment = !p.show_alignment,
             Row::Movies if self.installed[0] || p.movie_policy == "ja" => {
                 p.movie_policy = cycle(MOVIE_POLICIES, p.movie_policy, delta);
@@ -574,6 +581,22 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_content_rows_request_the_correct_picker() {
+        let mut menu = Menu::new(Settings::default(), true);
+        menu.mods_page = true;
+        for (row, kind) in [
+            (Row::Update, crate::addons::Kind::Update),
+            (Row::Dlc, crate::addons::Kind::Dlc),
+        ] {
+            let idx = MOD_ROWS.iter().position(|r| *r == row).unwrap();
+            menu.apply(
+                menu.click(480, TOP + idx as i32 * menu.row_height() + 10)
+                    .unwrap(),
+            );
+            assert_eq!(menu.manager.content.take(), Some(kind));
+        }
+    }
     #[test]
     fn camp_alignment_is_opt_in_and_reversible() -> Result<()> {
         let dir = tempfile::tempdir()?;

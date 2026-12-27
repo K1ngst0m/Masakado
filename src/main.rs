@@ -61,6 +61,9 @@ fn save(path: &Path, (pixels, w, h): &zakuro_core::Screen) -> Result<()> {
     f.flush()?;
     Ok(())
 }
+#[path = "../engine/adapters/content.rs"]
+mod content;
+
 fn run() -> Result<()> {
     if std::env::args_os().any(|arg| arg == "--prepare") {
         return setup::prepare();
@@ -98,6 +101,7 @@ fn run() -> Result<()> {
         if next.data != o.data || next.game != o.game {
             return Err("Profile or game changed during restart".into());
         }
+        next.addons.check(false)?;
         o = next;
         o.manage_mods = false;
         println!("restarting");
@@ -134,6 +138,7 @@ fn play_session(
     let mut pictures = desktop::Pictures::default();
     let mut layer = None;
     let mut overlay = None;
+    ::mido::support::stage("load game and content");
     let mut replay = o.replay.as_deref().map(Replay::open).transpose()?;
     let clock = hid::clock(replay.as_ref(), o.clock, o.record.is_some());
     fs::create_dir_all(&o.data)?;
@@ -648,13 +653,5 @@ fn play_session(
 }
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    if let Err(e) = run() {
-        eprintln!("masakado: {e}");
-        if std::env::args_os().len() == 1 {
-            use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
-            let _ =
-                show_simple_message_box(MessageBoxFlag::ERROR, "Masakado", &e.to_string(), None);
-        }
-        std::process::exit(1)
-    }
+    ::mido::support::run("Masakado", env!("CARGO_PKG_VERSION"), run);
 }

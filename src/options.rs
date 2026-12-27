@@ -9,7 +9,7 @@ masakado --install-mod FILE_OR_FOLDER [--install-mod FILE_OR_FOLDER ...] [--data
 masakado --prepare --game FILE [--update CIA] [--dlc CIA] [--data DIR] [--mod ZIP] [--textures ZIP_OR_FOLDER]
     [--undub FILE] [--buttons ZIP] [--add-example training|payout]
 masakado --game FILE [--update CIA] [--dlc CIA] [--verify] [--data DIR] [--console]
-    [--safe-mode | --manage-mods] [--profile FILE]
+    [--no-dlc] [--no-update] [--safe-mode | --manage-mods] [--profile FILE]
     [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--show-alignment] [--font-rendering original|smooth] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation] [--free-camera]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
@@ -47,6 +47,7 @@ impl Options {
         let mut movies = None;
         let mut show_alignment = false;
         let mut smooth_fonts = None;
+        let (mut no_update, mut no_dlc) = (false, false);
         let mut addons = crate::addons::Addons::default();
         let mut install = Vec::new();
         let (mut profile, mut safe_mode, mut manage_mods) = (None, false, false);
@@ -141,6 +142,9 @@ impl Options {
                     let (name, path) = k.split_once('=').unwrap();
                     addons.set(name, PathBuf::from(path))?;
                 }
+                Some("--no-dlc") => no_dlc = true,
+                Some("--no-update") => no_update = true,
+                Some(k) if k.starts_with("--game=") => game = Some(PathBuf::from(&k[7..])),
                 Some("--game") => game = Some(PathBuf::from(value()?)),
                 Some("--data") => data = Some(PathBuf::from(value()?)),
                 Some("--verify") => verify = true,
@@ -215,6 +219,12 @@ impl Options {
             return Err("Replay supplies its own clock".into());
         }
         let game = game.ok_or(HELP)?;
+        let interactive = !headless && !console && replay.is_none() && !safe_mode && !verify;
+        let local =
+            crate::content::local_session(interactive && frames.is_none() && record.is_none());
+        if !local {
+            addons.resolve(std::path::Path::new(""), false, no_update, no_dlc)?;
+        }
         if verify
             && movies.is_none()
             && profile.is_none()
@@ -232,7 +242,9 @@ impl Options {
         if !verify {
             crate::saves::Session::recover_mods(&data)?;
         }
-        let interactive = !headless && !console && replay.is_none() && !safe_mode && !verify;
+        if local {
+            addons.resolve(&data, true, no_update, no_dlc)?;
+        }
         let mut prefs = if interactive {
             Settings::load(&data).unwrap_or_else(|e| {
                 log::warn!("Cannot load settings: {e}");

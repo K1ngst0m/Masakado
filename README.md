@@ -37,7 +37,13 @@ Single-screen captures from the recorded playthrough during development.
 2. Run `masakado` or `masakado.exe`. Pick your decrypted USA game file. Masakado remembers its location after verification. Keep that file in place.
 3. Start a new game. Press **L3** or **F6** to open settings, remap controls or quit. Save in the game before quitting.
 
-For optional decrypted USA add-ons, select the update and DLC in RecompLauncher or run `masakado --game "Game.3ds" --update "Update.cia" --dlc "DLC.cia"` with your own paths. Omit any add-on you don’t use. Once Challenge Quests unlock, open **Quest → Challenge** to find DL entries. The title-screen Add-On Content shop requires online services.
+### Optional USA update and DLC
+
+In standalone play, open **Mods → Game update** or **Mods → DLC** and choose a decrypted USA CIA. Open the same row to replace or remove a choice. The indicator shows what is running. Save and restart for changes to take effect. Keep the CIA in place. Removing a selection leaves the original file intact.
+
+RecompLauncher uses the files selected during setup, including empty slots. For a single session use `masakado --game "Game.3ds" --update "Update.cia" --dlc "DLC.cia"`. Use `--no-update` or `--no-dlc` to skip an existing selection. Automated replays require explicit files. If a saved file is unavailable, replace it before loading a dependent save.
+
+Once Challenge Quests unlock, open **Quest → Challenge** to find DL entries. The title-screen Add-On Content shop requires online services.
 
 On **Steam Deck**, extract the Linux x64 archive in Desktop Mode. Run `masakado` once to pick your game, then add that same executable to Steam as a non-Steam game. Start with **2× at 16:10**. Leave Proton disabled for the Linux version. To set the shortcut icon, download [masakado.png](https://raw.githubusercontent.com/K1ngst0m/Masakado/main/scripts/masakado.png) and select it in the shortcut’s Properties in Steam.
 
@@ -75,6 +81,9 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 
 ## Controls
 
+In a 3D area with the Camera command, move the mouse in Free mode or drag with the right button in Classic. Left-click attacks when Attack is available. These controls work in Naraku before you obtain Mapper.
+
+
 | Action | Steam Deck | Keyboard and mouse |
 | --- | --- | --- |
 | Move relative to the camera | Left stick | WASD |
@@ -109,6 +118,14 @@ Standalone profiles live in `~/.local/share/masakado` on Linux (`$XDG_DATA_HOME/
 Masakado automatically backs up existing saves at launch. Open **Save backups** in the pause menu to inspect or restore a copy. Restore replaces both slots and ExtData. A backup of the current saves is made first.
 
 Save clear data to the other slot if you want to keep your pre-ending save. After the credits, choose a restart type, finish saving and use **Load Game** to begin the next cycle.
+
+### Reporting a startup problem
+
+Run `masakado --logs` to open the report folder, even if the game never reaches the title screen. On Windows you can also open `%APPDATA%\Mido\reports\Masakado`. On Linux use `$XDG_DATA_HOME/Mido/reports/Masakado` (normally `~/.local/share/Mido/reports/Masakado`).
+
+The error dialog offers **Open logs** and **Copy report**. For a sudden exit, look for the session at the time of the failure. The next launch marks an unfinished session as `interrupted`. A forced exit can also leave that marker. A failure before the program starts can leave no report.
+
+Review the file before attaching it to an issue. Include what you did, your OS, whether you used Steam Game Mode or RecompLauncher, and the exact build. Reports stay local. The game keeps up to ten recent logs, each limited to 32 KiB. Please keep game files and saves private.
 
 ## Playthrough status
 

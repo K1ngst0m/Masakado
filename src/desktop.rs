@@ -80,6 +80,7 @@ impl Desktop {
     pub fn new(o: &Options, renderer: presenter::Renderer) -> Result<Self> {
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
+        ::mido::support::backend("video", video.current_video_driver());
         let window = |vulkan: bool| -> Result<_> {
             let mut builder = video.window("Masakado", 1280, (1280. / o.aspect).round() as u32);
             builder.resizable().position_centered().high_pixel_density();
@@ -333,7 +334,9 @@ impl Desktop {
         self.mouse_held = mouse.left();
         let rect = viewport(self.canvas.window().size(), aspect);
         let (x, y) = ((mouse.x() - rect.x) / rect.w, (mouse.y() - rect.y) / rect.h);
-        self.look = if mouse.right() && self.canvas.window().has_input_focus() {
+        // Each relative event already reports the button state at motion time.
+        // Releasing before the next display tick must not discard the drag.
+        self.look = if self.canvas.window().has_input_focus() {
             self.look * 1280. / rect.w
         } else {
             0.
@@ -629,7 +632,9 @@ impl Desktop {
 fn keyboard_active(event: &Event, previous: bool) -> bool {
     match event {
         Event::KeyDown { repeat: false, .. } | Event::MouseButtonDown { .. } => true,
-        Event::MouseMotion { xrel, yrel, .. } if xrel.abs() + yrel.abs() > 2. => true,
+        Event::MouseMotion {
+            which, xrel, yrel, ..
+        } if *which != u32::MAX && xrel.abs() + yrel.abs() > 0. => true,
         Event::GamepadButtonDown { .. } => false,
         Event::GamepadAxisMotion { value, .. } if value.unsigned_abs() >= 8192 => false,
         _ => previous,

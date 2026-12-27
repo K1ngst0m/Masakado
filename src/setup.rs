@@ -1,11 +1,12 @@
 //! Standalone selection follows Dagda's preferences.rs. RecompLauncher
 //! preparation runs independently, before the profile or saves are opened.
 use crate::{iv, Result};
+#[cfg(test)]
+use std::fs;
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
 };
-use toml_edit::{value, DocumentMut};
 
 pub fn default_data() -> Result<PathBuf> {
     if let Some(data) = mido::profile::launcher() {
@@ -15,12 +16,8 @@ pub fn default_data() -> Result<PathBuf> {
     Ok(root.ok_or("Supply --data")?.join("masakado"))
 }
 
-use mido::mods::transaction::stage_text as stage;
-
 pub(crate) fn recalled(data: &Path) -> Option<PathBuf> {
-    let raw = fs::read_to_string(data.join("game.toml")).ok()?;
-    let doc = raw.parse::<DocumentMut>().ok()?;
-    let game = PathBuf::from(doc.get("path")?.as_str()?);
+    let game = crate::content::read(data, "game.toml").ok()??;
     (game.is_absolute() && game.is_file()).then_some(game)
 }
 
@@ -38,42 +35,7 @@ pub(crate) fn pick_file(
     name: &str,
     pattern: &str,
 ) -> Result<Option<PathBuf>> {
-    use sdl3::dialog::{show_open_file_dialog, DialogError, DialogFileFilter};
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    let (tx, rx) = channel();
-    let callback: sdl3::dialog::DialogCallback = Box::new(move |result, _| {
-        let _ = tx.send(match result {
-            Ok(paths) => Ok(paths.into_iter().find(|p| !p.as_os_str().is_empty())),
-            Err(DialogError::Canceled) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        });
-    });
-    if pattern.is_empty() {
-        sdl3::dialog::show_open_folder_dialog(None::<PathBuf>, false, None, callback);
-    } else {
-        show_open_file_dialog(
-            &[
-                DialogFileFilter { name, pattern },
-                DialogFileFilter {
-                    name: "All files",
-                    pattern: "*",
-                },
-            ],
-            None::<PathBuf>,
-            false,
-            None,
-            callback,
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    loop {
-        events.pump_events();
-        match rx.recv_timeout(std::time::Duration::from_millis(25)) {
-            Ok(result) => return Ok(result?),
-            Err(RecvTimeoutError::Disconnected) => return Err("File picker disconnected".into()),
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-    }
+    mido::profile::pick_file(None, "All files", events, name, pattern)
 }
 
 pub fn standalone() -> Result<Option<PathBuf>> {
@@ -99,9 +61,7 @@ fn select(
             "Choose your decrypted USA copy of Shin Megami Tensei IV (.3ds, .cci or .cia).\n{e}"
         )
     })?;
-    let mut doc = DocumentMut::new();
-    doc["path"] = value(path.to_str().ok_or("Invalid game filename")?);
-    stage(data, &doc.to_string())?.persist(data.join("game.toml"))?;
+    crate::content::remember(data, "game.toml", Some(&path))?;
     Ok(Some(path))
 }
 
@@ -149,7 +109,7 @@ pub fn prepare() -> Result<()> {
         return Err(line.into());
     }
     let data = data.map_or_else(default_data, Ok)?;
-    addons.check(true)?;
+    let content = addons.check(true)?;
     let _lock = crate::saves::Session::lock(&data)?;
     let mut batch = ::mido::mods::transaction::Batch::new(&data);
     if !optional.is_empty() || !extras.is_empty() {
@@ -201,7 +161,9 @@ pub fn prepare() -> Result<()> {
             next.save_in(old, &data, Some(&mut batch))?;
         }
     }
-    batch.receipt(serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"usa":iv::CODE}))?;
+    batch.receipt(
+        serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"usa":iv::CODE,"content":content}),
+    )?;
     batch.finish()?;
     println!("progress 1 Ready");
     Ok(())
