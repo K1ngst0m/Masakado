@@ -17,6 +17,27 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
 
 
+# https://github.com/VHSgunzo/uruntime/releases/download/v0.8.5/uruntime-appimage-squashfs-lite-x86_64
+URUNTIME_SHA256 = "95fcae18298788ee08e8fc29c4e33ac85dcd2b01fb631dda33d60b8ab8e5b4a5"
+
+
+def deck_appimage(tree, image, runtime):
+    """The Steam Linux Runtime may not provide fusermount."""
+    stub = runtime.read_bytes()
+    if hashlib.sha256(stub).hexdigest() != URUNTIME_SHA256:
+        raise ValueError("Expected uruntime-appimage-squashfs-lite-x86_64 v0.8.5")
+    shutil.copyfile(ROOT / "scripts/LICENSE-uruntime", tree / "LICENSE-uruntime")
+    payload = tree.parent / "root.squashfs"
+    subprocess.run(["mksquashfs", tree, payload, "-all-root", "-noappend", "-comp", "gzip"],
+                   check=True)
+    staged = tree.parent / image.name
+    with staged.open("wb") as out, payload.open("rb") as src:
+        out.write(stub)
+        shutil.copyfileobj(src, out)
+    staged.chmod(0o755)
+    staged.replace(image)
+
+
 def notices(tree, target):
     cargo = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--format-version", "1",
@@ -61,9 +82,13 @@ def main():
     p.add_argument("platform", choices=("linux", "windows"))
     p.add_argument("binary", type=Path)
     p.add_argument("--appimage", action="store_true")
+    p.add_argument("--uruntime", type=Path,
+                   help="build the release AppImage with uruntime-appimage-squashfs-lite-x86_64 v0.8.5")
     p.add_argument("--out", type=Path, default=ROOT / "dist")
     args = p.parse_args()
     win = args.platform == "windows"
+    if args.uruntime:
+        args.appimage = True
     if win and args.appimage:
         p.error("AppImage requires the Linux build")
     with args.binary.open("rb") as f:
@@ -125,8 +150,11 @@ def main():
             (tree / "masakado.desktop").write_text(
                 "[Desktop Entry]\nType=Application\nName=Masakado\nExec=masakado\n"
                 "Icon=masakado\nCategories=Game;RolePlaying;\nTerminal=false\n")
-            subprocess.run(["appimagetool", "--no-appstream", tree, image],
-                           check=True, env=dict(os.environ, ARCH="x86_64"))
+            if args.uruntime:
+                deck_appimage(tree, image, args.uruntime)
+            else:
+                subprocess.run(["appimagetool", "--no-appstream", tree, image],
+                               check=True, env=dict(os.environ, ARCH="x86_64"))
             checksum(image)
 
 
