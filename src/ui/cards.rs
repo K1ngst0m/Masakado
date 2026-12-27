@@ -122,9 +122,11 @@ pub(super) struct Impacts {
 impl Ui {
     pub fn impact_frame(&mut self, view: &View, system: &mut zakuro_core::System) {
         use zakuro_common::Screen::Bottom;
-        static AGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let fx = &mut self.impacts;
+        static AGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let fx = &mut self.impacts;
         if !matches!(view, View::Battle(b) if b.mode == 30 && !b.members.is_empty()) {
-            fx.source = None; AGE.store(0, std::sync::atomic::Ordering::Relaxed);
+            fx.source = None;
+            AGE.store(0, std::sync::atomic::Ordering::Relaxed);
             fx.changed |= fx.surface.take().is_some();
             return;
         }
@@ -132,7 +134,10 @@ impl Ui {
         if key.is_some() && fx.source == key {
             return;
         }
-        fx.source = key; if AGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 { return; }
+        fx.source = key;
+        if AGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
+            return;
+        }
         fx.surface = Some(
             system
                 .upright_screen(Bottom, false)
@@ -193,7 +198,13 @@ impl Ui {
         art.sprite(p, "partypanel", 2, 0, bounds([0, 39, 77, 89]), 1.);
         // stbustup entry 1 sits at (-4,32) in slot zero. The panel itself
         // begins at (3,2). The header is drawn afterwards to cover the hair.
-        /* brighten card bg */ for px in p.data_mut().chunks_exact_mut(4) { for c in &mut px[..3] { *c += ((255 - *c) as u16 * 4 / 5) as u8; } } art.battle_portrait(
+        /* brighten card bg */
+        for px in p.data_mut().chunks_exact_mut(4) {
+            for c in &mut px[..3] {
+                *c += ((255 - *c) as u16 * 4 / 5) as u8;
+            }
+        }
+        art.battle_portrait(
             p,
             h.species,
             bounds([-7, 30, 91, 145]),
