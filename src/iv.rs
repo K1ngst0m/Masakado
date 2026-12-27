@@ -5,9 +5,10 @@ use zakuro_core::{loader, recompiled::Library, Config, System};
 
 pub(crate) const TITLE: u64 = 0x0004_0000_000E_5C00;
 pub(crate) const CODE: &str = "1f98884fe997af22e032a14c51a46c872b05b0e079a0f29e307b0e059cfaa558";
+const UPDATE_CODE: &str = "30c2fde6c31bdf2c2b08c74183523118a5eec048f0e0bf48f5b46fd136c495a1";
 const _: () = assert!(recomp_abi::ABI == 8);
 
-pub fn verify(path: &Path) -> Result<Vec<u8>> {
+pub fn verify(path: &Path) -> Result<()> {
     if !path.is_file() {
         return Err(format!("Game file not found: {}", path.display()).into());
     }
@@ -26,17 +27,17 @@ pub fn verify(path: &Path) -> Result<Vec<u8>> {
         return Err("Incomplete game file. The RomFS extends beyond the end of the file.".into());
     }
     let code = t.code()?;
-    let digest = check_code(&code)?;
+    let digest = check_code(&code, false)?;
     println!(
         "program={TITLE:016X} product={} code_sha256={digest}",
         t.ncch.product_code
     );
-    Ok(code.to_vec())
+    Ok(())
 }
 
-pub fn check_code(code: &[u8]) -> Result<String> {
+pub fn check_code(code: &[u8], update: bool) -> Result<String> {
     let digest = format!("{:x}", Sha256::digest(code));
-    if digest != CODE {
+    if digest != CODE && !(update && digest == UPDATE_CODE) {
         return Err(format!("Unsupported IV code revision {digest}").into());
     }
     Ok(digest)
@@ -46,7 +47,6 @@ pub fn boot(
     o: &Options,
     active: &mut crate::packages::Active,
     clock: Option<u64>,
-    code: &[u8],
     shared: Option<Arc<zakuro_gpu::SharedDevice>>,
     hardware: bool,
 ) -> Result<System> {
@@ -92,34 +92,44 @@ pub fn boot(
     {
         return Err("Requested add-on could not be mounted.".into());
     }
-    if let Some(update) = t.update() {
-        check_code(&update.title.code()?)?;
-    }
+    let updated = if let Some(update) = t.update() {
+        check_code(&update.title.code()?, true)? == UPDATE_CODE
+    } else {
+        false
+    };
     s.memory.text_codec = active.codec.encoding();
-    let (patched, changed) = zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?;
-    if changed && patched.len() != code.len() {
+    // The loader maps the update first, then applies code mods. Compile that
+    // same image even when there were no mods (changed == false).
+    let (image, changed) = zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?;
+    let code = image.as_slice();
+    if changed && code.len() != t.code()?.len() {
         return Err("IV code patches must preserve the original image size".into());
     }
-    let code = if changed { &patched[..] } else { code };
-    let russian = changed && format!("{:x}", Sha256::digest(code)) == crate::packages::RUSSIAN.code;
+    let digest = format!("{:x}", Sha256::digest(code));
+    let russian = digest == crate::packages::RUSSIAN.code;
+    if updated && !russian && digest != UPDATE_CODE {
+        return Err("This code mod is not verified for the USA update. Disable the code mod or remove the update.".into());
+    }
+    let revised = digest == UPDATE_CODE || russian;
+    println!("active_code_sha256={digest}");
     let mut hooks = Vec::new();
     if o.aspect != projection::BASE {
-        hooks.extend_from_slice(if russian {
-            projection::RU_HOOKS
+        hooks.extend_from_slice(if revised {
+            projection::UPDATE_HOOKS
         } else {
             projection::HOOKS
         });
     }
     if !o.console {
-        hooks.extend_from_slice(if russian {
-            crate::camera::RU_HOOKS
+        hooks.extend_from_slice(if revised {
+            crate::camera::UPDATE_HOOKS
         } else {
             crate::camera::HOOKS
         });
     }
     let rules = std::mem::take(&mut active.logic);
-    if russian {
-        crate::packages::logic::install_at(rules, &mut hooks, crate::packages::russian_address);
+    if revised {
+        crate::packages::logic::install_at(rules, &mut hooks, crate::packages::update_address);
     } else {
         crate::packages::logic::install(rules, &mut hooks);
     }
@@ -155,7 +165,13 @@ pub fn boot(
     if o.trace {
         let text = &t.exheader.text;
         s.hints = Some(zakuro_core::hints::Hints::new(
-            &o.data.join(if russian { "ru-1" } else { "usa" }),
+            &o.data.join(if russian {
+                "ru-1"
+            } else if updated {
+                "usa-update"
+            } else {
+                "usa"
+            }),
             text.address..text.address + text.num_pages * 4096,
         ));
     }

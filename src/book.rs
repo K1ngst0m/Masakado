@@ -54,7 +54,7 @@ impl Book {
         let p = ptr(m, ptr(m, 0x43da10)? + 0x18)?;
         let w = |off| m.plain_read32(p + off);
         if w(0)?
-            != if crate::game::russian_tables(m) {
+            != if crate::game::updated_tables(m) {
                 0x4223cc
             } else {
                 0x422014

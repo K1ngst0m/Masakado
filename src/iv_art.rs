@@ -474,7 +474,7 @@ impl Atlas {
                         continue;
                     }
                     if bank == "quest"
-                        && !matches!(index,5|6|42|43|125..=127|130..=132|140|142..=147|150|151)
+                        && !matches!(index,5..=7|42|43|125..=127|130..=132|140|142..=147|150|151)
                     {
                         continue;
                     }
@@ -587,11 +587,14 @@ impl Atlas {
                             }
                         }
                         if bank == "quest" {
+                            // Cells 5–7 share a mask. The guest fills half a
+                            // star for odd difficulty values.
+                            let half = (index == 7).then(|| tint(pic.clone(), [255, 212, 0]));
                             pic = tint(
                                 pic,
                                 match index {
                                     5 => [255, 212, 0],
-                                    6 => [126, 125, 128],
+                                    6 | 7 => [126, 125, 128],
                                     42 => [66, 148, 23],
                                     43 => [216, 136, 24],
                                     125..=127 | 142 | 143 => [0, 0, 0],
@@ -601,6 +604,16 @@ impl Atlas {
                                     _ => [255; 3],
                                 },
                             );
+                            if let Some(full) = half {
+                                let w = pic.width() as usize;
+                                for (row, gold) in pic
+                                    .pixels_mut()
+                                    .chunks_exact_mut(w)
+                                    .zip(full.pixels().chunks_exact(w))
+                                {
+                                    row[..w / 2].copy_from_slice(&gold[..w / 2]);
+                                }
+                            }
                         }
                         if bank == "fusion" {
                             pic = match index {

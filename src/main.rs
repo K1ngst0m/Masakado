@@ -62,20 +62,17 @@ fn run() -> Result<()> {
         return setup::prepare();
     }
     // Never open a dialog for command-line, verification or replay jobs.
-    let (mut o, code) = if std::env::args_os().len() == 1 {
-        let Some((path, code)) = setup::standalone()? else {
+    let mut o = if std::env::args_os().len() == 1 {
+        let Some(path) = setup::standalone()? else {
             return Ok(());
         };
-        (
-            Options::parse(Some(path))?.ok_or("Missing launch options")?,
-            code,
-        )
+        Options::parse(Some(path))?.ok_or("Missing launch options")?
     } else {
         let Some(o) = Options::parse(None)? else {
             return Ok(());
         };
-        let code = iv::verify(&o.game)?;
-        (o, code)
+        iv::verify(&o.game)?;
+        o
     };
     o.addons.check(false)?;
     if o.verify {
@@ -84,7 +81,7 @@ fn run() -> Result<()> {
     }
     // Keep the lock until guest archives and their remaining file handles close.
     let _session = saves::Session::acquire(&o.data)?;
-    while let Some(restart) = play(&o, &code)? {
+    while let Some(restart) = play(&o)? {
         // The old guest, file handles, SDL window and renderer are now gone.
         // Keep the profile locked across the directory swap and next boot.
         if let Restart::Restore(restore) = restart {
@@ -105,7 +102,7 @@ enum Restart {
     Restore(saves::Prepared),
     Mods,
 }
-fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
+fn play(o: &Options) -> Result<Option<Restart>> {
     if !o.headless && o.replay.is_none() && !o.console {
         if let Some(id) = saves::backup(&o.data)? {
             println!("startup_backup={id}");
@@ -116,13 +113,12 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
             .then(|| desktop::Desktop::new(o, renderer))
             .transpose()?;
         startup.opened(desktop.as_ref().is_some_and(|d| d.shared.is_some()));
-        play_session(o, code, &mut desktop, startup, renderer)
+        play_session(o, &mut desktop, startup, renderer)
     })
 }
 
 fn play_session(
     o: &Options,
-    code: &[u8],
     desktop: &mut Option<desktop::Desktop>,
     startup: &mut presenter::Startup,
     renderer: presenter::Renderer,
@@ -157,7 +153,6 @@ fn play_session(
         o,
         &mut active,
         clock,
-        code,
         desktop.as_ref().and_then(|d| d.shared.clone()),
         hardware,
     )?;

@@ -96,25 +96,25 @@ pub(crate) fn pick_file(
     }
 }
 
-pub fn standalone() -> Result<Option<(PathBuf, Vec<u8>)>> {
+pub fn standalone() -> Result<Option<PathBuf>> {
     select(&default_data()?, pick, iv::verify)
 }
 
 fn select(
     data: &Path,
     picker: impl FnOnce() -> Result<Option<PathBuf>>,
-    verify: impl Fn(&Path) -> Result<Vec<u8>>,
-) -> Result<Option<(PathBuf, Vec<u8>)>> {
+    verify: impl Fn(&Path) -> Result<()>,
+) -> Result<Option<PathBuf>> {
     if let Some(path) = recalled(data) {
-        if let Ok(code) = verify(&path) {
-            return Ok(Some((path, code)));
+        if verify(&path).is_ok() {
+            return Ok(Some(path));
         }
     }
     let Some(game) = picker()? else {
         return Ok(None);
     };
     let path = std::path::absolute(game)?;
-    let code = verify(&path).map_err(|e| {
+    verify(&path).map_err(|e| {
         format!(
             "Choose your decrypted USA copy of Shin Megami Tensei IV (.3ds, .cci or .cia).\n{e}"
         )
@@ -122,7 +122,7 @@ fn select(
     let mut doc = DocumentMut::new();
     doc["path"] = value(path.to_str().ok_or("Invalid game filename")?);
     stage(data, &doc.to_string())?.persist(data.join("game.toml"))?;
-    Ok(Some((path, code)))
+    Ok(Some(path))
 }
 
 pub fn prepare() -> Result<()> {
@@ -242,12 +242,12 @@ pub fn prepare() -> Result<()> {
 mod tests {
     use super::*;
 
-    fn verify(path: &Path) -> Result<Vec<u8>> {
+    fn verify(path: &Path) -> Result<()> {
         let code = fs::read(path)?;
         if code != b"valid" {
             return Err("Wrong input".into());
         }
-        Ok(code)
+        Ok(())
     }
 
     #[test]
@@ -272,7 +272,7 @@ mod tests {
         select(&data, || Ok(Some(a.clone())), verify)?;
         assert_eq!(
             select(&data, || panic!("unnecessary picker"), verify)?,
-            Some((a.clone(), b"valid".to_vec()))
+            Some(a.clone())
         );
         let stored = fs::read(data.join("game.toml"))?;
         fs::write(&a, "wrong game")?;

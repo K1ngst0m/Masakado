@@ -305,7 +305,7 @@ impl Chart {
                 failed: true,
                 title: string(
                     m,
-                    if crate::game::russian_tables(m) {
+                    if crate::game::updated_tables(m) {
                         0x404c48
                     } else {
                         0x404cf0

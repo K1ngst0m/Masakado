@@ -29,7 +29,7 @@
       "role": "update",
       "optional": true,
       "label": "USA update (optional)",
-      "help": "Choose a decrypted USA IV CIA. Keep it in place. Only updates retaining the supported executable are compatible.",
+      "help": "Choose the decrypted USA Shin Megami Tensei IV update CIA (0004000E000E5C00). Keep the file in place.",
       "formats": [
         {
           "type": "file",

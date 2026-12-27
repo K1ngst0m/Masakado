@@ -227,8 +227,8 @@ fn title(m: &Memory) -> Option<View> {
     })
 }
 // Read the keyboard signature from this guest, including after a restart
-// or a scene restore. The translated build moved several read-only tables.
-pub(crate) fn russian_tables(m: &Memory) -> bool {
+// or a scene restore. The USA update moved several read-only tables.
+pub(crate) fn updated_tables(m: &Memory) -> bool {
     m.plain_read32(0x404fa8) == Some(0x82618260) && m.plain_read32(0x404fac) == Some(0x82638262)
 }
 fn name(m: &Memory) -> Option<View> {
@@ -246,7 +246,7 @@ fn name(m: &Memory) -> Option<View> {
         return None;
     }
     let mut keys = Vec::new();
-    let keyboard = if russian_tables(m) {
+    let keyboard = if updated_tables(m) {
         0x404fa8
     } else {
         0x405098
@@ -973,7 +973,7 @@ impl Balance {
         if matches!(pages::byte(m, w + 0x88)?, 1 | 2)
             && m.plain_read32(w + 0x8c)? == 1
             && m.plain_read32(w + 0x984 + 0x78)?
-                == if russian_tables(m) {
+                == if updated_tables(m) {
                     0x403fb8
                 } else {
                     COINS_OPEN
@@ -1268,7 +1268,7 @@ fn closed_coin_panel_yields_to_the_balance_in_use() {
         MemoryState::Private,
     );
     m.write_bytes(0x404fa8, &[0x60, 0x82, 0x61, 0x82, 0x62, 0x82, 0x63, 0x82]);
-    assert!(russian_tables(&m));
+    assert!(updated_tables(&m));
     put(&mut m, 0x9fc, 0x403fb8);
     assert_eq!(Balance::read(&m, W), Some(Balance::Coins(16)));
     put(&mut m, 0x9fc, COINS_OPEN);

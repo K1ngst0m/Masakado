@@ -1,7 +1,8 @@
 //! IV uses Mido's native update and DLC mounts. Its AOT hooks and UI
 //! readers are specific to the USA executable, unlike the files in RomFS.
-use crate::{iv, Result};
+use crate::{game::ptr, iv, pages::half, Result};
 use std::path::{Path, PathBuf};
+use zakuro_core::memory::Memory;
 
 const UPDATE: u64 = iv::TITLE | 0x0000_000e_0000_0000;
 const DLC: u64 = iv::TITLE | 0x0000_008c_0000_0000;
@@ -50,7 +51,7 @@ fn update(path: &Path) -> Result<()> {
     if package.title_id != UPDATE || !matches!(package.title.program_id(), UPDATE | iv::TITLE) {
         return Err("Choose a USA Shin Megami Tensei IV update.".into());
     }
-    iv::check_code(&package.title.code()?)?;
+    let digest = iv::check_code(&package.title.code()?, true)?;
     let title = &package.title;
     if title.ncch.has_romfs()
         && (title.romfs.is_none()
@@ -59,7 +60,10 @@ fn update(path: &Path) -> Result<()> {
     {
         return Err("The update RomFS is incomplete.".into());
     }
-    println!("update={}", zakuro_fs::version_name(package.version));
+    println!(
+        "update={} update_code_sha256={digest}",
+        zakuro_fs::version_name(package.version)
+    );
     Ok(())
 }
 
@@ -105,12 +109,38 @@ fn dlc(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// The guest merges the installed contents into dynamic tables. Order depends
+// on the installed set and differs from the quest journal's sort order.
+fn record(m: &Memory, descriptor: u32, stride: u32, key: u32, id: u16) -> Option<u32> {
+    let table = ptr(m, 0x433158)? + descriptor;
+    let count = m.plain_read32(table)?;
+    if !(1..=256).contains(&count) {
+        return None;
+    }
+    let first = ptr(m, table + 4)?;
+    (0..count)
+        .map(|i| first + i * stride)
+        .find(|&at| half(m, at + key) == Some(id))
+}
+
+pub fn quest(m: &Memory, id: u16) -> Option<u32> {
+    record(m, 0x384, 436, 0, id)
+}
+
+pub fn item(m: &Memory, id: u16) -> Option<u32> {
+    match id {
+        61..=830 => record(m, 0x3b4, 168, 80, id),
+        831..=950 => record(m, 0x39c, 88, 80, id),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use zakuro_fs::testing::{cia, ncch};
     #[test]
-    fn validate_dlc_before_opening_saves() {
+    fn reject_invalid_containers_before_opening_saves() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("DLC copy.cia");
         let data = ncch(DLC, None, &[("test.bin", b"test")]);
