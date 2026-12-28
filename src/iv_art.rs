@@ -300,6 +300,20 @@ fn scaled(
     true
 }
 
+// The top of a picture `full` rows tall, clipped to the area. The scale stays
+// put while the area grows, so the picture doesn't shimmer.
+pub(crate) fn blit_top(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, full: i32) {
+    let transform = Transform::from_row(
+        w as f32 / src.width() as f32,
+        0.,
+        0.,
+        full as f32 / src.height() as f32,
+        x as f32,
+        y as f32,
+    );
+    scaled(dst, src, transform, 1., [x, y, w, h]);
+}
+
 pub(crate) fn blit(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, opacity: f32) -> bool {
     if w <= 0 || h <= 0 || !opacity.is_finite() {
         return false;

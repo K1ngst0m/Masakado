@@ -127,6 +127,26 @@ impl Ui {
                     }
                     .to_owned(),
                 ),
+                Row::MapOverlap => (
+                    "Minimap overlap",
+                    if p.map_always_see_through {
+                        "Always see-through"
+                    } else if p.map_see_through {
+                        "See-through"
+                    } else {
+                        "Hide"
+                    }
+                    .to_owned(),
+                ),
+                Row::BattleUi => (
+                    "Battle UI",
+                    if p.modern_battle_ui {
+                        "Modern"
+                    } else {
+                        "Traditional"
+                    }
+                    .to_owned(),
+                ),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
                 Row::Camera | Row::CameraMode => (crate::i18n::CAMERA, p.camera.mode().to_owned()),
@@ -279,6 +299,13 @@ impl Ui {
                     "Generate intermediate frames without changing the speed of the game."
                 }
                 Row::FontRendering => crate::i18n::IV_FONT_HELP,
+                Row::MapOverlap => {
+                    "Hide or fade the minimap behind field signs, or always fade it."
+                }
+                Row::BattleUi if p.modern_battle_ui => {
+                    "Full-length cards, with skills listed on the right."
+                }
+                Row::BattleUi => "Skills on the portraits and short cards, as on the 3DS.",
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
                 Row::Camera | Row::CameraMode if p.camera.free_camera => {

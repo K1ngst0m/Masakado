@@ -207,6 +207,8 @@ fn play_session(
     }
     ui.smooth_fonts(o.prefs.smooth_fonts);
     ui.show_alignment(o.prefs.show_alignment);
+    ui.map_see_through(o.prefs.map_see_through, o.prefs.map_always_see_through);
+    ui.battle_ui(o.prefs.modern_battle_ui);
     ui.undub = o.prefs.mods.japanese;
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
@@ -504,6 +506,7 @@ fn play_session(
                         creator.as_ref().unwrap(),
                         &mut layer,
                         &mut overlay,
+                        &mut pictures.sharp,
                         native,
                         &picture.0,
                         picture.1,

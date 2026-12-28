@@ -48,6 +48,11 @@ pub struct Settings {
     pub interpolation: bool,
     pub smooth_fonts: bool,
     pub show_alignment: bool,
+    pub map_see_through: bool,
+    pub map_always_see_through: bool,
+    // Modern: full-length cards with the skills to the side. Traditional: the
+    // skills on the portraits and short cards in menus, as on the 3DS.
+    pub modern_battle_ui: bool,
     pub camera: mido::camera::Settings,
     pub volume: u8,
     pub mute: bool,
@@ -66,6 +71,9 @@ impl Default for Settings {
             interpolation: true,
             smooth_fonts: false,
             show_alignment: false,
+            map_see_through: false,
+            map_always_see_through: false,
+            modern_battle_ui: true,
             camera: Default::default(),
             volume: 100,
             mute: false,
@@ -112,6 +120,11 @@ impl Settings {
         p.show_alignment = flag("show_alignment").unwrap_or(false);
         p.smooth_fonts = d.get("font_rendering").and_then(|v| v.as_str()) == Some("smooth");
         p.interpolation = flag("interpolation").unwrap_or(true);
+        p.map_see_through = flag("map_see_through").unwrap_or(false);
+        p.map_always_see_through = flag("map_always_see_through").unwrap_or(false);
+        // The older pair of settings decides until this one is saved.
+        p.modern_battle_ui = flag("modern_battle_ui")
+            .unwrap_or_else(|| !flag("skills_on_portraits").unwrap_or(false));
         p.camera.free_camera = flag("free_camera").unwrap_or(true);
         p.camera.invert_mouse_y = flag("invert_mouse_y").unwrap_or(false);
         if let Some(n) = d.get("mouse_sensitivity").and_then(|v| v.as_integer()) {
@@ -196,6 +209,15 @@ impl Settings {
                 "original"
             });
         }
+        if old.map_see_through != self.map_see_through {
+            d["map_see_through"] = value(self.map_see_through);
+        }
+        if old.map_always_see_through != self.map_always_see_through {
+            d["map_always_see_through"] = value(self.map_always_see_through);
+        }
+        if old.modern_battle_ui != self.modern_battle_ui {
+            d["modern_battle_ui"] = value(self.modern_battle_ui);
+        }
         if old.interpolation != self.interpolation {
             d["interpolation"] = value(self.interpolation);
         }
@@ -255,6 +277,8 @@ pub enum Row {
     Aspect,
     Interpolation,
     FontRendering,
+    MapOverlap,
+    BattleUi,
     Volume,
     Mute,
     Camera,
@@ -278,13 +302,15 @@ pub enum Row {
     Alignment,
     Quit,
 }
-pub const ROWS: [Row; 13] = [
+pub const ROWS: [Row; 15] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
     Row::Aspect,
     Row::Interpolation,
     Row::FontRendering,
+    Row::MapOverlap,
+    Row::BattleUi,
     Row::Volume,
     Row::Mute,
     Row::Camera,
@@ -534,6 +560,18 @@ impl Menu {
                 p.interpolation = !p.interpolation
             }
             Row::FontRendering => p.smooth_fonts = !p.smooth_fonts,
+            Row::MapOverlap => {
+                // Hide, then see-through behind signs, then always see-through.
+                let now = if p.map_always_see_through {
+                    2
+                } else {
+                    i32::from(p.map_see_through)
+                };
+                let next = (now + if delta < 0 { -1 } else { 1 }).rem_euclid(3);
+                p.map_see_through = next == 1;
+                p.map_always_see_through = next == 2;
+            }
+            Row::BattleUi => p.modern_battle_ui = !p.modern_battle_ui,
             Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
             Row::Mute => p.mute = !p.mute,
             Row::Camera if accept => {
@@ -736,7 +774,7 @@ mod tests {
         assert!(menu.apply(Confirm).is_none());
         assert!(menu.confirm);
         // Pick the underlying row outside the modal button bounds.
-        assert!(menu.click(442, TOP + menu.row_height() * 9).is_none());
+        assert!(menu.click(442, TOP + menu.row_height() * 11).is_none());
         assert!(menu.apply(Confirm).is_none());
         assert!(!menu.confirm);
         menu.apply(Confirm);

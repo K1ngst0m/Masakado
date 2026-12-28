@@ -383,6 +383,11 @@ impl Desktop {
         self.prefs = menu.prefs;
         ui.smooth_fonts(self.prefs.smooth_fonts);
         ui.show_alignment(self.prefs.show_alignment);
+        ui.map_see_through(
+            self.prefs.map_see_through,
+            self.prefs.map_always_see_through,
+        );
+        ui.battle_ui(self.prefs.modern_battle_ui);
         ui.bindings(self.prefs.bindings);
         if let Some(stream) = &self.audio {
             stream.set_gain(self.prefs.gain())?;

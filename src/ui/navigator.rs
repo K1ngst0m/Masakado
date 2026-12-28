@@ -264,6 +264,8 @@ pub(super) struct SignFade {
     fade: u8,
     painted: (u8, Option<i32>),
     gate: Option<i32>,
+    pub(super) see_through: bool,
+    pub(super) always: bool,
 }
 impl SignFade {
     pub(super) fn sample(&mut self, field: bool) {
@@ -297,7 +299,7 @@ impl SignFade {
         std::mem::replace(&mut self.painted, now) != now
     }
     fn apply(&self, canvas: &mut Pixmap) {
-        if self.fade == 0 {
+        if self.fade == 0 && !self.always {
             return;
         }
         let t = f32::from(self.fade) / 12.;
@@ -305,7 +307,14 @@ impl SignFade {
         let [x, y, w, h] = MINI_FRAME.map(|v| v as usize);
         // Keep the cached panel opaque. A gate covers only the rows below
         // its projected top. A ladder needs the entire panel clear.
-        let alpha = 255 - (255. * fade).round() as u16;
+        let cover = if self.see_through { 0.5 } else { 1. };
+        // Always see-through ignores the signs: the whole panel stays at half.
+        let (dim, gate) = if self.always {
+            (0.5, None)
+        } else {
+            (fade * cover, self.gate)
+        };
+        let alpha = 255 - (255. * dim).round() as u16;
         let stride = canvas.width() as usize * 4;
         for (line, row) in canvas
             .data_mut()
@@ -314,7 +323,7 @@ impl SignFade {
             .skip(y)
             .take(h)
         {
-            if self.gate.is_some_and(|top| (line as i32) < top) {
+            if gate.is_some_and(|top| (line as i32) < top) {
                 continue;
             }
             for byte in &mut row[4 * x..4 * (x + w)] {
@@ -414,7 +423,7 @@ impl Ui {
     pub(super) fn mini_hit(&mut self) {
         self.hits.retain(|(_, i)| *i != Intent::Key(Pad::ZL));
         let mut hit = MINI_FRAME;
-        if self.sign.fade == 12 {
+        if self.sign.fade == 12 && !self.sign.see_through && !self.sign.always {
             hit[3] = (self.sign.gate.unwrap_or(hit[1]) - hit[1]).clamp(0, hit[3]);
         }
         if hit[3] > 0 {
