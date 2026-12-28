@@ -111,6 +111,13 @@ pub fn boot(
         return Err("This code mod is not verified for the USA update. Disable the code mod or remove the update.".into());
     }
     let revised = digest == UPDATE_CODE || russian;
+    if ::mido::support::diagnostics::enabled() {
+        ::mido::support::diagnostics::facts(&[
+            ("update_mounted", updated as u64),
+            ("dlc_mounted", s.dlc.len() as u64),
+        ]);
+        ::mido::support::backend("active-code-sha256-prefix", &digest[..16]);
+    }
     println!("active_code_sha256={digest}");
     let mut hooks = Vec::new();
     if o.aspect != projection::BASE {

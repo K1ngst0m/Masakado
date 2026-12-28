@@ -3,10 +3,7 @@
 use crate::{iv, Result};
 #[cfg(test)]
 use std::fs;
-use std::{
-    env,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub fn default_data() -> Result<PathBuf> {
     if let Some(data) = mido::profile::launcher() {
@@ -70,7 +67,7 @@ pub fn prepare() -> Result<()> {
     let mut addons = crate::addons::Addons::default();
     let mut optional = Vec::new();
     let mut extras = Vec::new();
-    let mut args = env::args_os().skip(1);
+    let mut args = ::mido::support::diagnostics::arguments();
     while let Some(arg) = args.next() {
         let text = arg.to_str().ok_or("Invalid setup option")?;
         if text == "--prepare" {

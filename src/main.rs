@@ -69,7 +69,7 @@ fn run() -> Result<()> {
         return setup::prepare();
     }
     // Never open a dialog for command-line, verification or replay jobs.
-    let mut o = if std::env::args_os().len() == 1 {
+    let mut o = if ::mido::support::diagnostics::arguments().next().is_none() {
         let Some(path) = setup::standalone()? else {
             return Ok(());
         };
@@ -81,6 +81,10 @@ fn run() -> Result<()> {
         iv::verify(&o.game)?;
         o
     };
+    ::mido::support::diagnostics::facts(&[
+        ("update_selected", o.addons.update.is_some() as u64),
+        ("dlc_selected", o.addons.dlc.is_some() as u64),
+    ]);
     o.addons.check(false)?;
     if o.verify {
         packages::Active::load(&o)?;
@@ -151,6 +155,8 @@ fn play_session(
         log::warn!("Mods skipped: {e}");
     }
     let hardware = renderer != presenter::Renderer::Software;
+    packages::textures::Library::diagnose(&o.data);
+    ::mido::support::diagnostics::facts(&[("hd_textures", o.prefs.mods.hd as u64)]);
     let pack = if !hardware || o.safe_mode || active.selection.failure().is_some() {
         None
     } else {
@@ -161,6 +167,7 @@ fn play_session(
             Some(o.resolution),
         )?
     };
+    active.selection.diagnose();
     let mut s = iv::boot(
         o,
         &mut active,
@@ -212,6 +219,23 @@ fn play_session(
         s.gpu.sprite_transform = Some((projection::BASE / o.aspect, projection::sprites));
     }
     s.gpu.set_texture_pack(pack.clone());
+    use ::mido::support::diagnostics as diag;
+    diag::display(
+        &s.gpu,
+        o.resolution,
+        o.fullscreen,
+        o.safe_mode,
+        o.prefs.volume,
+        o.prefs.mute,
+    );
+    diag::language("text", o.prefs.text_locale);
+    diag::language("ui", o.prefs.ui_locale);
+    diag::facts(&[
+        ("filter", o.prefs.effects.style as u64),
+        ("filter_layers", o.prefs.effects.mask as u64),
+        ("smooth_fonts", o.prefs.smooth_fonts as u64),
+        ("texture_pack", pack.is_some() as u64),
+    ]);
     ui.localize(
         o.prefs.ui_locale,
         o.prefs.text_locale,

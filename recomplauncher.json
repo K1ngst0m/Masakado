@@ -145,6 +145,7 @@
     "{data}/user"
   ],
   "folders": {
+    "diagnostics": [{"path": "{data}/diagnostics"}],
     "saves": [
       {
         "path": "{data}/user"
@@ -227,6 +228,17 @@
             "--safe-mode"
           ]
         }
+      ],
+      "group": "Launch"
+    },
+    {
+      "id": "diagnostics",
+      "label": "Diagnostics",
+      "help": "Turn on, reproduce the issue, then quit. The game opens the local ZIP folder. Turn off after testing. Nothing is uploaded.",
+      "in": "args",
+      "choices": [
+        {"label": "Off", "args": []},
+        {"label": "On", "args": ["--diagnose"]}
       ],
       "group": "Launch"
     },
@@ -683,6 +695,13 @@
     ],
     "options": [
       {
+        "id": "diagnose",
+        "label": "Create a setup diagnostic ZIP",
+        "note": "Only for setup problems. Leave unchecked for normal installation.",
+        "default": false,
+        "args": ["--diagnose"]
+      },
+      {
         "id": "payout",
         "label": "Install Payout",
         "note": "Adds 100 Macca to the battle reward. Manage in F6 or L3 after installation.",
@@ -703,6 +722,7 @@
     ]
   },
   "actions": [
+    {"id": "reports", "label": "Open Diagnostic Reports", "open": "diagnostics"},
     {
       "id": "saves",
       "label": "Open Saves Folder",

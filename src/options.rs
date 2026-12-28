@@ -3,7 +3,7 @@ use crate::{
     settings::{Settings, ASPECTS},
     Result,
 };
-use std::{collections::BTreeSet, env, path::PathBuf};
+use std::{collections::BTreeSet, path::PathBuf};
 pub const HELP: &str = "masakado    Select or reopen a verified USA .3ds, .cci or .cia file
 masakado --install-mod FILE_OR_FOLDER [--install-mod FILE_OR_FOLDER ...] [--data DIR]
 masakado --prepare --game FILE [--update CIA] [--dlc CIA] [--data DIR] [--mod ZIP] [--textures ZIP_OR_FOLDER]
@@ -14,6 +14,7 @@ masakado --game FILE [--update CIA] [--dlc CIA] [--verify] [--data DIR] [--conso
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation] [--free-camera]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
+    --diagnose   Save a local support ZIP for this run. Use --logs to open the reports folder.
     --record NEW_FILE --data DIR    Record live guest input until exit or restart. Play with --raw-replay.
 masakado --data DIR [--backup | --list-backups | --restore ID]";
 #[derive(Clone, Default)]
@@ -43,7 +44,7 @@ pub struct Options {
 impl Options {
     pub fn parse(mut game: Option<PathBuf>, restarting: bool) -> Result<Option<Self>> {
         use crate::saves::Operation;
-        let mut args = env::args_os().skip(1);
+        let mut args = ::mido::support::diagnostics::arguments();
         let mut movies = None;
         let mut show_alignment = false;
         let mut smooth_fonts = None;
