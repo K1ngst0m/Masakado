@@ -1,5 +1,11 @@
 # <img src="scripts/masakado.svg" width="40" height="40" alt=""> Masakado
 
+> 💬 **Single-screen UI feedback**
+>
+> Adapting the 3DS layouts and controls to a single screen takes a lot of work. With limited time, I’ve been able to polish some screens more than others. A few are still basic while I look for a better approach.
+>
+> If something looks off or feels awkward to use, please [open an issue](https://github.com/K1ngst0m/Masakado/issues). Design ideas are welcome too. Your feedback helps me refine the UI.
+
 Native PC port of *Shin Megami Tensei IV* (真・女神転生IV) for Linux, Steam Deck and Windows.
 
 https://github.com/user-attachments/assets/20f82ba8-b629-4dd1-b60a-d34fb0ec13e3
@@ -125,13 +131,20 @@ If the game closes unexpectedly during startup or the opening after naming your 
 
 To request the separate device directly, set the environment variable `MIDO_RENDERER=upload`. In Steam on Linux, enter `MIDO_RENDERER=upload %command%` in Launch Options. Remove the override to restore automatic selection. As a last resort, `MIDO_RENDERER=software` runs at 1×. Slow systems may skip pictures and stretch or briefly repeat audio while rendering catches up.
 
-### Reporting a startup problem
+### Reporting a problem
+
+To [report a bug](https://github.com/K1ngst0m/Masakado/issues/new?template=bug.yml), capture one run with the same settings and mods.
+
+- **RecompLauncher** — Select **Launch → Diagnostics → On** in game settings, then press **Play**. For a setup failure, tick **Create a setup diagnostic ZIP** during Easy Setup instead.
+- **Standalone or Steam** — Add `--diagnose` to your usual launch arguments. For example, use `.\masakado.exe --diagnose` on Windows or `./masakado --diagnose` on Linux.
+
+Reproduce the problem and quit. The diagnostics folder opens automatically on desktop. You can also select **Open Diagnostic Reports** in RecompLauncher or run `--logs` in standalone mode. After a crash, relaunch to find the interrupted run. Turn off Diagnostics or remove the flag when done. The ZIP under **diagnostics** includes local session events, selected technical settings and runtime counters. It excludes raw commands, personal paths, saves and game files. Review it before attaching it to your issue. Nothing is uploaded automatically.
 
 Run `masakado --logs` to open the report folder, even if the game never reaches the title screen. On Windows you can also open `%APPDATA%\Mido\reports\Masakado`. On Linux use `$XDG_DATA_HOME/Mido/reports/Masakado` (normally `~/.local/share/Mido/reports/Masakado`).
 
 The error dialog offers **Open logs** and **Copy report**. For a sudden exit, look for the session at the time of the failure. The next launch marks an unfinished session as `interrupted`. A forced exit can also leave that marker. A failure before the program starts can leave no report.
 
-Review the file before attaching it to an issue. Include what you did, your OS, whether you used Steam Game Mode or RecompLauncher, and the exact build. Reports stay local. The game keeps up to ten recent logs, each limited to 32 KiB. Please keep game files and saves private.
+If you cannot generate a ZIP, describe the problem and include your OS, build and launch method. Reports stay local. The game keeps up to ten recent logs, each limited to 32 KiB. Please keep game files and saves private.
 
 ## Playthrough status
 
