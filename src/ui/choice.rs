@@ -365,7 +365,7 @@ impl Ui {
                     [x - 4, bottom, WIDTH + 8, 76],
                     1.,
                 );
-                let top = if lines[1].is_empty() { 22 } else { 5 };
+                let top = if lines[1].is_empty() { 26 } else { 9 };
                 for (i, line) in lines.iter().enumerate() {
                     self.iv_text(
                         [x + 10, bottom + top + i as i32 * 32, WIDTH - 20, 30],
