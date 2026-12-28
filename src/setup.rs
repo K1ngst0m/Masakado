@@ -1,46 +1,23 @@
 //! Standalone selection follows Dagda's preferences.rs. RecompLauncher
 //! preparation runs independently, before the profile or saves are opened.
 use crate::{iv, Result};
+#[cfg(test)]
+use std::fs;
 use std::{
-    env, fs,
-    io::Write,
+    env,
     path::{Path, PathBuf},
 };
-use toml_edit::{value, DocumentMut};
 
 pub fn default_data() -> Result<PathBuf> {
-    let path = |key| {
-        env::var_os(key)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-    };
-    if let Some(data) = path("RECOMPLAUNCHER_DATA") {
+    if let Some(data) = mido::profile::launcher() {
         return Ok(data);
     }
-    let root = if cfg!(windows) {
-        path("APPDATA").or_else(|| path("LOCALAPPDATA"))
-    } else if cfg!(target_os = "macos") {
-        path("HOME").map(|home| home.join("Library/Application Support"))
-    } else {
-        path("XDG_DATA_HOME")
-            .filter(|p| p.is_absolute())
-            .or_else(|| path("HOME").map(|home| home.join(".local/share")))
-    };
+    let root = mido::profile::data_root();
     Ok(root.ok_or("Supply --data")?.join("masakado"))
 }
 
-fn stage(data: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
-    fs::create_dir_all(data)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(data)?;
-    tmp.write_all(contents.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    Ok(tmp)
-}
-
 pub(crate) fn recalled(data: &Path) -> Option<PathBuf> {
-    let raw = fs::read_to_string(data.join("game.toml")).ok()?;
-    let doc = raw.parse::<DocumentMut>().ok()?;
-    let game = PathBuf::from(doc.get("path")?.as_str()?);
+    let game = crate::content::read(data, "game.toml").ok()??;
     (game.is_absolute() && game.is_file()).then_some(game)
 }
 
@@ -58,71 +35,34 @@ pub(crate) fn pick_file(
     name: &str,
     pattern: &str,
 ) -> Result<Option<PathBuf>> {
-    use sdl3::dialog::{show_open_file_dialog, DialogError, DialogFileFilter};
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    let (tx, rx) = channel();
-    let callback: sdl3::dialog::DialogCallback = Box::new(move |result, _| {
-        let _ = tx.send(match result {
-            Ok(paths) => Ok(paths.into_iter().find(|p| !p.as_os_str().is_empty())),
-            Err(DialogError::Canceled) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        });
-    });
-    if pattern.is_empty() {
-        sdl3::dialog::show_open_folder_dialog(None::<PathBuf>, false, None, callback);
-    } else {
-        show_open_file_dialog(
-            &[
-                DialogFileFilter { name, pattern },
-                DialogFileFilter {
-                    name: "All files",
-                    pattern: "*",
-                },
-            ],
-            None::<PathBuf>,
-            false,
-            None,
-            callback,
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    loop {
-        events.pump_events();
-        match rx.recv_timeout(std::time::Duration::from_millis(25)) {
-            Ok(result) => return Ok(result?),
-            Err(RecvTimeoutError::Disconnected) => return Err("File picker disconnected".into()),
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-    }
+    mido::profile::pick_file(None, "All files", events, name, pattern)
 }
 
-pub fn standalone() -> Result<Option<(PathBuf, Vec<u8>)>> {
+pub fn standalone() -> Result<Option<PathBuf>> {
     select(&default_data()?, pick, iv::verify)
 }
 
 fn select(
     data: &Path,
     picker: impl FnOnce() -> Result<Option<PathBuf>>,
-    verify: impl Fn(&Path) -> Result<Vec<u8>>,
-) -> Result<Option<(PathBuf, Vec<u8>)>> {
+    verify: impl Fn(&Path) -> Result<()>,
+) -> Result<Option<PathBuf>> {
     if let Some(path) = recalled(data) {
-        if let Ok(code) = verify(&path) {
-            return Ok(Some((path, code)));
+        if verify(&path).is_ok() {
+            return Ok(Some(path));
         }
     }
     let Some(game) = picker()? else {
         return Ok(None);
     };
     let path = std::path::absolute(game)?;
-    let code = verify(&path).map_err(|e| {
+    verify(&path).map_err(|e| {
         format!(
             "Choose your decrypted USA copy of Shin Megami Tensei IV (.3ds, .cci or .cia).\n{e}"
         )
     })?;
-    let mut doc = DocumentMut::new();
-    doc["path"] = value(path.to_str().ok_or("Invalid game filename")?);
-    stage(data, &doc.to_string())?.persist(data.join("game.toml"))?;
-    Ok(Some((path, code)))
+    crate::content::remember(data, "game.toml", Some(&path))?;
+    Ok(Some(path))
 }
 
 pub fn prepare() -> Result<()> {
@@ -165,11 +105,11 @@ pub fn prepare() -> Result<()> {
         .and_then(iv::verify);
     if let Err(e) = result {
         let line = e.to_string().replace(['\r', '\n'], " ");
-        println!("wrong-input game {line}");
+        mido::profile::wrong_input("game", &line);
         return Err(line.into());
     }
     let data = data.map_or_else(default_data, Ok)?;
-    addons.check(true)?;
+    let content = addons.check(true)?;
     let _lock = crate::saves::Session::lock(&data)?;
     let mut batch = ::mido::mods::transaction::Batch::new(&data);
     if !optional.is_empty() || !extras.is_empty() {
@@ -193,10 +133,7 @@ pub fn prepare() -> Result<()> {
                 Ok(Some(addon)) => addon.enable(&mut next.mods),
                 Ok(None) => {}
                 Err(e) => {
-                    println!(
-                        "wrong-input {key} {}",
-                        e.to_string().replace(['\r', '\n'], " ")
-                    );
+                    mido::profile::wrong_input(&key, &e);
                     return Err(e);
                 }
             }
@@ -216,10 +153,7 @@ pub fn prepare() -> Result<()> {
                 &extras,
                 &mut batch,
             ) {
-                println!(
-                    "wrong-input mod {}",
-                    e.to_string().replace(['\r', '\n'], " ")
-                );
+                mido::profile::wrong_input("mod", &e);
                 return Err(e);
             }
         }
@@ -227,12 +161,9 @@ pub fn prepare() -> Result<()> {
             next.save_in(old, &data, Some(&mut batch))?;
         }
     }
-    let receipt = format!(
-        "{{\"version\":\"{}\",\"usa\":\"{}\"}}\n",
-        env!("CARGO_PKG_VERSION"),
-        iv::CODE
-    );
-    batch.publish(&data.join("setup.json"), stage(&data, &receipt)?)?;
+    batch.receipt(
+        serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"usa":iv::CODE,"content":content}),
+    )?;
     batch.finish()?;
     println!("progress 1 Ready");
     Ok(())
@@ -242,12 +173,12 @@ pub fn prepare() -> Result<()> {
 mod tests {
     use super::*;
 
-    fn verify(path: &Path) -> Result<Vec<u8>> {
+    fn verify(path: &Path) -> Result<()> {
         let code = fs::read(path)?;
         if code != b"valid" {
             return Err("Wrong input".into());
         }
-        Ok(code)
+        Ok(())
     }
 
     #[test]
@@ -272,7 +203,7 @@ mod tests {
         select(&data, || Ok(Some(a.clone())), verify)?;
         assert_eq!(
             select(&data, || panic!("unnecessary picker"), verify)?,
-            Some((a.clone(), b"valid".to_vec()))
+            Some(a.clone())
         );
         let stored = fs::read(data.join("game.toml"))?;
         fs::write(&a, "wrong game")?;

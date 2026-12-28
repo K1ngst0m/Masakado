@@ -1,20 +1,10 @@
 //! Change the game's perspective at camera setup and at direct matrix construction.
-use zakuro_aot::{AotExecContext, OverrideFn, PluginState};
-pub const BASE: f32 = 400. / 240.;
-pub const TALL: f32 = 16. / 10.;
-pub const WIDE: f32 = 16. / 9.;
-pub const ULTRA: f32 = 21. / 9.;
+pub use mido::camera::projection::{matches_top, state, BASE, TALL, ULTRA, WIDE};
+use zakuro_aot::{AotExecContext, OverrideFn};
 pub const HOOKS: &[(u32, OverrideFn)] = &[(0x2c1ffc, camera), (0x2b761c, perspective)];
 
-pub const RU_HOOKS: &[(u32, OverrideFn)] = &[(0x2c1e30, ru_camera), (0x2b72dc, ru_perspective)];
-
-pub fn state(aspect: f32) -> PluginState {
-    PluginState([aspect.to_bits() as u64, 0, 0, 0])
-}
-
-fn matches_top(aspect: f32) -> bool {
-    (aspect - BASE).abs() < 0.001
-}
+pub const UPDATE_HOOKS: &[(u32, OverrideFn)] =
+    &[(0x2c1e30, updated_camera), (0x2b72dc, updated_perspective)];
 
 // On the Tokyo map, camera setup builds two projections. Visibility tests
 // use the first (+0xa8), which changes guest work and even the audio mix.
@@ -34,11 +24,16 @@ fn visibility_aspect(lr: u32, saved: u64) -> Option<u32> {
 
 /// The AOT entry expects the original PC, ARM state, and one live guest call.
 /// Do not retain a Rust borrow while the original can call another override.
-unsafe fn run<const RU: bool>(ec: *mut AotExecContext, body: *const u8, index: usize, s: usize) {
+unsafe fn run<const UPDATED: bool>(
+    ec: *mut AotExecContext,
+    body: *const u8,
+    index: usize,
+    s: usize,
+) {
     let context = &mut *ec;
     let cpu = &mut context.ctx;
-    cpu.r[15] = if RU { RU_HOOKS } else { HOOKS }[index].0;
-    let lr = match (RU, cpu.r[14]) {
+    cpu.r[15] = if UPDATED { UPDATE_HOOKS } else { HOOKS }[index].0;
+    let lr = match (UPDATED, cpu.r[14]) {
         (true, 0x2663ac) => 0x2665d8,
         (true, 0x2c1e70) => 0x2c203c,
         (true, _) => 0,
@@ -70,21 +65,21 @@ unsafe fn run<const RU: bool>(ec: *mut AotExecContext, body: *const u8, index: u
     }
 }
 macro_rules! export {
-    ($name:ident,$i:expr,$s:expr,$ru:literal) => {
+    ($name:ident,$i:expr,$s:expr,$updated:literal) => {
         #[cfg(target_arch = "x86_64")]
         unsafe extern "sysv64" fn $name(ec: *mut AotExecContext, body: *const u8) {
-            run::<$ru>(ec, body, $i, $s)
+            run::<$updated>(ec, body, $i, $s)
         }
         #[cfg(target_arch = "aarch64")]
         unsafe extern "C" fn $name(ec: *mut AotExecContext, body: *const u8) {
-            run::<$ru>(ec, body, $i, $s)
+            run::<$updated>(ec, body, $i, $s)
         }
     };
 }
 export!(camera, 0, 3, false);
 export!(perspective, 1, 1, false);
-export!(ru_camera, 0, 3, true);
-export!(ru_perspective, 1, 1, true);
+export!(updated_camera, 0, 3, true);
+export!(updated_perspective, 1, 1, true);
 
 #[cfg(test)]
 mod tests {

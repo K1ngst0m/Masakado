@@ -69,6 +69,8 @@ impl Ui {
         let toggle = |on| if on { "On" } else { "Off" }.to_owned();
         for (i, row) in rows.iter().enumerate() {
             let (title, value) = match row {
+                Row::Update => ("Game update", toggle(o.addons.update.is_some())),
+                Row::Dlc => ("DLC", toggle(o.addons.dlc.is_some())),
                 Row::Alignment => (crate::i18n::IV_ALIGNMENT, toggle(p.show_alignment)),
                 Row::Movies => ("Movies", crate::i18n::language(p.movie_policy)),
                 Row::Interface => ("PC interface", crate::i18n::language(p.ui_locale)),
@@ -173,7 +175,7 @@ impl Ui {
             if !value.is_empty() {
                 let fg = if selected { 0xadff3b } else { 0x131313 };
                 self.iv_text([450, content + 7, 253, 30], fg, &value, 0.5);
-                if *row != Row::Packages
+                if !matches!(row, Row::Packages | Row::Update | Row::Dlc)
                     && (*row != Row::Interpolation || menu.interpolation_available)
                 {
                     for (x, arrow) in [(423, 279), (716, 278)] {
@@ -270,6 +272,9 @@ impl Ui {
             "Settings could not be saved. Go back to resume without saving."
         } else {
             match rows[menu.index] {
+                Row::Update | Row::Dlc => {
+                    "Shows current use. Choose or remove a decrypted USA CIA for next launch."
+                }
                 Row::Alignment => crate::i18n::IV_ALIGNMENT_HELP,
                 Row::Interface => "Choose the interface language. Restart to apply.",
                 Row::Text => "Other languages require a matching game text package.",

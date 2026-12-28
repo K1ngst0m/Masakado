@@ -633,7 +633,7 @@ impl Inventory {
             if j >= count.min(capacity) {
                 return None;
             }
-            let at = base + stride * j;
+            let at = crate::addons::item(m, id.try_into().ok()?).unwrap_or(base + stride * j);
             let (check, icon) = match kind {
                 10 => (96, byte(m, at + 108)? as u16),
                 12 => (32, 22),

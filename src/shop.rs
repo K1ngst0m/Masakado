@@ -62,7 +62,9 @@ impl Item {
             _ => return None,
         };
         let (base, n) = table(m, 8, section, stride)?;
-        let record = if section == 4 {
+        let record = if let Some(item) = crate::addons::item(m, id) {
+            item
+        } else if section == 4 {
             (0..n.min(800))
                 .map(|i| base + i * stride)
                 .find(|&at| half(m, at + 32) == Some(id))?

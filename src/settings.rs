@@ -1,11 +1,9 @@
 //! Host preferences share Dagda's field names. A launch override must
 //! never get copied back to disk by an unrelated edit in the pause menu.
 use crate::{projection, Result};
-use std::{
-    fs,
-    io::{ErrorKind, Write},
-    path::Path,
-};
+#[cfg(test)]
+use std::fs;
+use std::path::Path;
 use toml_edit::{value, DocumentMut};
 
 pub const ASPECTS: [(&str, f32); 4] = [
@@ -37,6 +35,7 @@ pub fn language<'a>(choices: &[&'a str], code: &str) -> Result<&'a str> {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
+    pub effects: crate::display::Effects,
     pub text_locale: &'static str,
     pub ui_locale: &'static str,
     pub movie_policy: &'static str,
@@ -60,6 +59,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            effects: Default::default(),
             text_locale: "en",
             ui_locale: "en",
             movie_policy: "auto",
@@ -83,19 +83,13 @@ impl Default for Settings {
 pub(crate) use ::mido::pacing::steam_deck;
 
 fn document(data: &Path) -> Result<DocumentMut> {
-    let path = data.join("settings.toml");
-    match fs::read_to_string(&path) {
-        Ok(text) => text
-            .parse()
-            .map_err(|e| format!("{}: {e}", path.display()).into()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(DocumentMut::new()),
-        Err(e) => Err(e.into()),
-    }
+    mido::profile::read_settings(data)
 }
 impl Settings {
     pub fn load(data: &Path) -> Result<Self> {
         let d = document(data)?;
         let mut p = Self {
+            effects: crate::display::Effects::read(&d),
             bindings: crate::desktop::bindings::Bindings::load(&d),
             ..Self::default()
         };
@@ -236,9 +230,7 @@ impl Settings {
         if old.mute != self.mute {
             d["mute"] = value(self.mute);
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(data)?;
-        tmp.write_all(d.to_string().as_bytes())?;
-        tmp.as_file().sync_all()?;
+        let tmp = mido::mods::transaction::stage_text(data, &d.to_string())?;
         if let Some(batch) = batch {
             batch.publish(&data.join("settings.toml"), tmp)?;
         } else {
@@ -261,11 +253,7 @@ impl Settings {
         }
     }
     pub fn gain(self) -> f32 {
-        if self.mute {
-            0.
-        } else {
-            self.volume as f32 / 100.
-        }
+        ::mido::pacing::gain(self.volume, self.mute)
     }
 }
 
@@ -299,6 +287,8 @@ pub enum Row {
     Text,
     Packages,
     Packs,
+    Update,
+    Dlc,
     Alignment,
     Quit,
 }
@@ -319,7 +309,7 @@ pub const ROWS: [Row; 15] = [
     Row::Mods,
     Row::Quit,
 ];
-const MOD_ROWS: [Row; 12] = [
+const MOD_ROWS: [Row; 14] = [
     Row::Return,
     Row::Voice,
     Row::Textures,
@@ -331,6 +321,8 @@ const MOD_ROWS: [Row; 12] = [
     Row::Packages,
     Row::Remove,
     Row::Packs,
+    Row::Update,
+    Row::Dlc,
     Row::Alignment,
 ];
 pub struct Menu {
@@ -503,6 +495,13 @@ impl Menu {
             Row::Packages if accept && !self.manager.safe => {
                 self.manager.packages();
             }
+            Row::Update | Row::Dlc if accept => {
+                self.manager.content = Some(if rows[self.index] == Row::Update {
+                    crate::addons::Kind::Update
+                } else {
+                    crate::addons::Kind::Dlc
+                })
+            }
             Row::Alignment => p.show_alignment = !p.show_alignment,
             Row::Movies if self.installed[0] || p.movie_policy == "ja" => {
                 p.movie_policy = cycle(MOVIE_POLICIES, p.movie_policy, delta);
@@ -620,6 +619,22 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_content_rows_request_the_correct_picker() {
+        let mut menu = Menu::new(Settings::default(), true);
+        menu.mods_page = true;
+        for (row, kind) in [
+            (Row::Update, crate::addons::Kind::Update),
+            (Row::Dlc, crate::addons::Kind::Dlc),
+        ] {
+            let idx = MOD_ROWS.iter().position(|r| *r == row).unwrap();
+            menu.apply(
+                menu.click(480, TOP + idx as i32 * menu.row_height() + 10)
+                    .unwrap(),
+            );
+            assert_eq!(menu.manager.content.take(), Some(kind));
+        }
+    }
     #[test]
     fn camp_alignment_is_opt_in_and_reversible() -> Result<()> {
         let dir = tempfile::tempdir()?;

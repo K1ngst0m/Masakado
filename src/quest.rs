@@ -15,7 +15,7 @@ pub struct QuestRow {
 pub struct Sheet {
     pub client: String,
     pub reward: String,
-    pub stars: u16,
+    pub half_stars: u16,
     pub task: String,
     pub body: Vec<Vec<(String, bool)>>,
     pub tally: String,
@@ -118,6 +118,9 @@ fn hunt_progress(id: u16, accepted: u16, count: u16) -> u16 {
 
 // Consumables, equipment and valuables use separate ID ranges in table 8.
 fn item_name(m: &Memory, id: u32) -> Option<String> {
+    if let Some(at) = crate::addons::item(m, id.try_into().ok()?) {
+        return string(m, at, 32);
+    }
     let (section, first, stride, check) = match id {
         1..=60 => (1, 1, 128, 96),
         61..=830 => (2, 61, 168, 80),
@@ -139,10 +142,15 @@ fn item_name(m: &Memory, id: u32) -> Option<String> {
 fn delivery_progress(m: &Memory, s: u32, at: u32) -> Option<(u32, u16, u16)> {
     let id = u32::from(half(m, at + 366)?);
     let need = half(m, at + 368)?;
-    if half(m, at + 364)? != 1 || !(831..=950).contains(&id) || need == 0 {
+    if half(m, at + 364)? != 1 || need == 0 {
         return None;
     }
-    let have = half(m, s + 0x9874 + 2 * (id - 831))?;
+    let bank = match id {
+        1..=60 => 0x9964 + 2 * (id - 1),
+        831..=950 => 0x9874 + 2 * (id - 831),
+        _ => return None,
+    };
+    let have = half(m, s + bank)?;
     Some((id, have, need))
 }
 
@@ -219,12 +227,13 @@ impl Challenges {
         let mut selected = None;
         for i in start..n.min(start + 10) {
             let id = half(m, list + 2 * i)?;
-            if id == 0 || id > 230 {
-                return None;
-            }
-            let at = (0..len)
-                .map(|r| base + 436 * r)
-                .find(|&a| half(m, a) == Some(id))?;
+            let at = match id {
+                1..=230 => (0..len)
+                    .map(|r| base + 436 * r)
+                    .find(|&a| half(m, a) == Some(id))?,
+                351..=378 if !main => crate::addons::quest(m, id)?,
+                _ => return None,
+            };
             let flags = m.plain_read32(s + 0xbba4 + 4 * u32::from(id))?;
             let delivery = if main {
                 None
@@ -241,9 +250,13 @@ impl Challenges {
                 // The type icon and unread tag coexist, even on the quest
                 // just accepted. NEW is cleared only after moving away.
                 new: flags & 32 != 0,
-                icon: crate::pages::byte(m, at + 6)
-                    .filter(|v| *v < 7)
-                    .map(|n| 27 + u16::from(n)),
+                icon: if id >= 351 {
+                    Some(50) // DL
+                } else {
+                    crate::pages::byte(m, at + 6)
+                        .filter(|v| *v < 7)
+                        .map(|n| 27 + u16::from(n))
+                },
                 done: flags & 8 != 0,
                 status: status(main, id == taken, ready, flags),
             });
@@ -273,7 +286,12 @@ impl Challenges {
                 if have >= need {
                     body.push(vec![]);
                     body.push(vec![("The requested items are ready.".into(), false)]);
-                    body.push(vec![("Deliver them to K's Tavern.".into(), false)]);
+                    let destination = if target <= 60 {
+                        "Deliver to a Hunter Association or K's Tavern."
+                    } else {
+                        "Deliver them to K's Tavern."
+                    };
+                    body.push(vec![(destination.into(), false)]);
                 }
             }
         } else if !main && brief && half(m, at + 364)? == 2 {
@@ -294,7 +312,7 @@ impl Challenges {
             brief,
             client: string(m, at + 184, 48)?,
             reward: reward(m, at, flags & 8 != 0).unwrap_or_default(),
-            stars: half(m, at + 336)?.saturating_sub(1).clamp(1, 8),
+            half_stars: half(m, at + 336)?.min(16),
         };
         Some(Self {
             main,

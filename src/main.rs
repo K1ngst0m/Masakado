@@ -8,7 +8,11 @@ mod chart;
 mod controls;
 mod damage;
 mod desktop;
+#[path = "../engine/adapters/display.rs"]
+mod display;
 mod game;
+#[path = "../engine/adapters/hid.rs"]
+mod hid;
 mod iv;
 mod iv_art;
 mod manager;
@@ -57,25 +61,25 @@ fn save(path: &Path, (pixels, w, h): &zakuro_core::Screen) -> Result<()> {
     f.flush()?;
     Ok(())
 }
+#[path = "../engine/adapters/content.rs"]
+mod content;
+
 fn run() -> Result<()> {
     if std::env::args_os().any(|arg| arg == "--prepare") {
         return setup::prepare();
     }
     // Never open a dialog for command-line, verification or replay jobs.
-    let (mut o, code) = if std::env::args_os().len() == 1 {
-        let Some((path, code)) = setup::standalone()? else {
+    let mut o = if std::env::args_os().len() == 1 {
+        let Some(path) = setup::standalone()? else {
             return Ok(());
         };
-        (
-            Options::parse(Some(path))?.ok_or("Missing launch options")?,
-            code,
-        )
+        Options::parse(Some(path), false)?.ok_or("Missing launch options")?
     } else {
-        let Some(o) = Options::parse(None)? else {
+        let Some(o) = Options::parse(None, false)? else {
             return Ok(());
         };
-        let code = iv::verify(&o.game)?;
-        (o, code)
+        iv::verify(&o.game)?;
+        o
     };
     o.addons.check(false)?;
     if o.verify {
@@ -84,16 +88,20 @@ fn run() -> Result<()> {
     }
     // Keep the lock until guest archives and their remaining file handles close.
     let _session = saves::Session::acquire(&o.data)?;
-    while let Some(restart) = play(&o, &code)? {
+    while let Some(restart) = play(&o)? {
         // The old guest, file handles, SDL window and renderer are now gone.
         // Keep the profile locked across the directory swap and next boot.
         if let Restart::Restore(restore) = restart {
             restore.commit(&o.data)?;
         }
-        let next = Options::parse(Some(o.game.clone()))?.ok_or("Missing launch options")?;
+        if o.record.is_some() {
+            println!("Recording ended at restart");
+        }
+        let next = Options::parse(Some(o.game.clone()), true)?.ok_or("Missing launch options")?;
         if next.data != o.data || next.game != o.game {
             return Err("Profile or game changed during restart".into());
         }
+        next.addons.check(false)?;
         o = next;
         o.manage_mods = false;
         println!("restarting");
@@ -105,7 +113,7 @@ enum Restart {
     Restore(saves::Prepared),
     Mods,
 }
-fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
+fn play(o: &Options) -> Result<Option<Restart>> {
     if !o.headless && o.replay.is_none() && !o.console {
         if let Some(id) = saves::backup(&o.data)? {
             println!("startup_backup={id}");
@@ -116,13 +124,12 @@ fn play(o: &Options, code: &[u8]) -> Result<Option<Restart>> {
             .then(|| desktop::Desktop::new(o, renderer))
             .transpose()?;
         startup.opened(desktop.as_ref().is_some_and(|d| d.shared.is_some()));
-        play_session(o, code, &mut desktop, startup, renderer)
+        play_session(o, &mut desktop, startup, renderer)
     })
 }
 
 fn play_session(
     o: &Options,
-    code: &[u8],
     desktop: &mut Option<desktop::Desktop>,
     startup: &mut presenter::Startup,
     renderer: presenter::Renderer,
@@ -131,8 +138,9 @@ fn play_session(
     let mut pictures = desktop::Pictures::default();
     let mut layer = None;
     let mut overlay = None;
+    ::mido::support::stage("load game and content");
     let mut replay = o.replay.as_deref().map(Replay::open).transpose()?;
-    let clock = replay.as_ref().map(Replay::clock).or(o.clock);
+    let clock = hid::clock(replay.as_ref(), o.clock, o.record.is_some());
     fs::create_dir_all(&o.data)?;
     let capture = o.data.join("captures");
     if !o.dump.is_empty() {
@@ -157,10 +165,12 @@ fn play_session(
         o,
         &mut active,
         clock,
-        code,
         desktop.as_ref().and_then(|d| d.shared.clone()),
         hardware,
     )?;
+    if let Some(d) = desktop.as_mut() {
+        d.playback.renderer(s.gpu.draws_on_gpu());
+    }
     let scene = scene::Scene::begin(o.headless && o.replay.is_some(), developer_env, &mut s)?;
     let mut pcm = Sha256::new();
     let mut audio = 0;
@@ -181,8 +191,16 @@ fn play_session(
     // Diagnostic and headless captures still need standalone images.
     if hardware && desktop.is_some() && !o.console {
         s.gpu.compose_transfers();
+        s.gpu.prewarm_fragments(
+            include_str!("../profiles/usa.fragments"),
+            o.prefs.effects.mask != 0,
+        );
+        o.prefs
+            .effects
+            .install(&mut s, include_str!("../profiles/usa.layers"));
     }
     let mut ui = ui::Ui::with_pack(
+        Some(&o.data),
         s.title.as_ref().filter(|_| !o.console),
         o.aspect,
         pack.clone(),
@@ -214,7 +232,7 @@ fn play_session(
     let mut view = game::View::read(&s.memory);
     let mut file_menu = None;
     // Only for someone actually playing, never for replays or headless jobs.
-    let mut presence = (desktop.is_some() && replay.is_none() && !o.console)
+    let mut presence = (desktop.is_some() && replay.is_none() && o.record.is_none() && !o.console)
         .then(presence::Presence::from_env)
         .flatten();
     let mut controls = controls::Controls::default();
@@ -246,11 +264,26 @@ fn play_session(
     let mut restart = None;
     let mut completed = scene.start;
     let mut faults = Vec::new();
+    let mut after_name = false;
+    let mut recorder = hid::start(o.record.as_deref(), clock, startup)?;
     for frame in scene.start + 1..=o.frames {
         let mut started = std::time::Instant::now();
         let live = if let Some(d) = desktop.as_mut() {
             // Only the non-interactive boot sequence may be retried.
             startup.frame(frame);
+            // The name prompt is followed by a film and a second 3D setup.
+            // If the process dies in this transition, try a separate device
+            // on next launch. Never restart a session that has received input.
+            if !after_name && matches!(view, game::View::Name { phase, .. } if phase != 2) {
+                after_name = true;
+                ::mido::support::stage("opening after name");
+            } else if after_name
+                && matches!(view, game::View::Actions(_))
+                && !game::movie(&s.memory)
+            {
+                after_name = false;
+                ::mido::support::stage("opening complete");
+            }
             if let Some(t) = &mut d.stages {
                 *t = [0; 4];
             }
@@ -260,6 +293,7 @@ fn play_session(
             };
             if std::mem::take(&mut d.open_settings) && replay.is_none() && !o.console {
                 startup.interactive();
+                d.naming(false);
                 match d.pause_menu(&mut ui, o, &mut s)? {
                     settings::Exit::Resume => (),
                     settings::Exit::Quit => break,
@@ -307,7 +341,7 @@ fn play_session(
                 device.filter(|d| !d.inspect && !d.mapper && pointer.is_some() && click.is_none());
             let mapped = mapper.apply(&view, &mut input, click, drag);
             if !mapped {
-                controls.apply(&view, &mut input, click);
+                controls.apply_with_text(&view, &mut input, click, device.map_or("", |d| &d.typed));
             }
             let (dx, attack) = gesture
                 .filter(|_| !mapped)
@@ -361,6 +395,9 @@ fn play_session(
             s.recompiled.as_mut().unwrap().plugin_state().unwrap().0[0] =
                 u64::from(aspect.to_bits());
         }
+        if let Some(recorder) = &mut recorder {
+            recorder.record(input);
+        }
         s.set_input(input);
         let input_us = timing.as_ref().map_or(0, |_| started.elapsed().as_micros());
         let outcome = s.run_frame();
@@ -374,6 +411,9 @@ fn play_session(
         completed = frame;
         if !o.console || o.trace {
             view.refresh(&s.memory, &mut file_menu);
+            if let Some(d) = desktop.as_mut().filter(|_| replay.is_none() && !o.console) {
+                d.naming(matches!(view, game::View::Name { phase: 2, .. }));
+            }
             mapper.sync(&mut view);
             if let Some(p) = &mut presence {
                 p.update(&view);
@@ -524,6 +564,9 @@ fn play_session(
                 )?;
             }
         }
+        if desktop.is_some() && !o.console {
+            s.gpu.stage_replacements();
+        }
         scene.finish_frame(&o.data, &mut s, frame)?;
         if let Some(d) = desktop.as_mut() {
             if let Some(trace) = &mut metrics {
@@ -631,13 +674,5 @@ fn play_session(
 }
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    if let Err(e) = run() {
-        eprintln!("masakado: {e}");
-        if std::env::args_os().len() == 1 {
-            use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
-            let _ =
-                show_simple_message_box(MessageBoxFlag::ERROR, "Masakado", &e.to_string(), None);
-        }
-        std::process::exit(1)
-    }
+    ::mido::support::run("Masakado", env!("CARGO_PKG_VERSION"), run);
 }

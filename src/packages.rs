@@ -13,9 +13,9 @@ pub(crate) const RUSSIAN: install::Translation = install::Translation {
 pub(crate) use install::translation_layout;
 const TRANSLATIONS: &[install::Translation] = &[RUSSIAN];
 
-// The Russian v1.0 executable uses a different function layout. The
+// The USA update and Russian v1.0 share the revised function layout. The
 // settlement, enemy and skill records have the same field offsets.
-pub(crate) fn russian_address(pc: u32) -> u32 {
+pub(crate) fn update_address(pc: u32) -> u32 {
     match pc {
         hooks::REWARD_PC => 0x29e620,
         hooks::BATTLE_RETURN => 0x18c310,

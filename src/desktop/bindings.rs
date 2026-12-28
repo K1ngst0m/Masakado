@@ -80,17 +80,24 @@ impl Default for Bindings {
     }
 }
 
-// If the requested binding is in use, exchange it with the old one.
-// A partial hand-edited profile cannot strand an action without a key.
-fn assign<T: Eq>(slots: &mut [T], row: usize, to: T) {
-    if let Some(other) = slots.iter().position(|v| *v == to) {
-        slots.swap(row, other)
-    } else {
-        slots[row] = to;
-    }
-}
-
+use mido::assign;
 impl Bindings {
+    // While editing a name, printable keys belong to SDL text input.
+    // Keep the player's gamepad positions and legends.
+    pub fn naming(mut self) -> Self {
+        self.keys = Self::default().keys;
+        for (i, (_, pad, _, _)) in ACTIONS.iter().enumerate() {
+            self.keys[i] = match *pad {
+                Pad::A => Key::KpEnter,
+                Pad::B => Key::Backspace,
+                Pad::Y => Key::Return,
+                Pad::R => Key::F2,
+                _ => self.keys[i],
+            };
+        }
+        self
+    }
+
     pub fn with_buttons(mut self, buttons: &str) -> Self {
         let layout = match buttons {
             "normal" => Layout::Normal,

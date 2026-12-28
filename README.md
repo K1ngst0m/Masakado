@@ -37,11 +37,17 @@ Single-screen captures from the recorded playthrough during development.
 2. Run `masakado` or `masakado.exe`. Pick your decrypted USA game file. Masakado remembers its location after verification. Keep that file in place.
 3. Start a new game. Press **L3** or **F6** to open settings, remap controls or quit. Save in the game before quitting.
 
-For optional decrypted USA add-ons, select the update and DLC in RecompLauncher or pass `--update FILE.cia` and `--dlc FILE.cia` at launch. Only the supported USA executable works. Translations that replace the executable with a different revision are unsupported.
+### Optional USA update and DLC
+
+In standalone play, open **Mods → Game update** or **Mods → DLC** and choose a decrypted USA CIA. Open the same row to replace or remove a choice. The indicator shows what is running. Save and restart for changes to take effect. Keep the CIA in place. Removing a selection leaves the original file intact.
+
+RecompLauncher uses the files selected during setup, including empty slots. For a single session use `masakado --game "Game.3ds" --update "Update.cia" --dlc "DLC.cia"`. Use `--no-update` or `--no-dlc` to skip an existing selection. Automated replays require explicit files. If a saved file is unavailable, replace it before loading a dependent save.
+
+Once Challenge Quests unlock, open **Quest → Challenge** to find DL entries. The title-screen Add-On Content shop requires online services.
 
 On **Steam Deck**, extract the Linux x64 archive in Desktop Mode. Run `masakado` once to pick your game, then add that same executable to Steam as a non-Steam game. Start with **2× at 16:10**. Leave Proton disabled for the Linux version. To set the shortcut icon, download [masakado.png](https://raw.githubusercontent.com/K1ngst0m/Masakado/main/scripts/masakado.png) and select it in the shortcut’s Properties in Steam.
 
-For the **AppImage**, allow execution in the file properties or run `chmod +x Masakado-x86_64.AppImage`. If the AppImage exits on launch in Steam Game Mode, open **Properties → Launch Options** for the shortcut and enter `APPIMAGE_EXTRACT_AND_RUN=1 %command%`. This runs the AppImage without a FUSE mount.
+For the **AppImage**, allow execution in the file properties or run `chmod +x Masakado-x86_64.AppImage`. The release AppImage can start in Steam Game Mode without the system `fusermount` helper. To force extraction, set **Properties → Launch Options** to `APPIMAGE_EXTRACT_AND_RUN=1 %command%`.
 
 To supply the game path directly, run the following from the extracted folder.
 
@@ -75,6 +81,9 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 
 ## Controls
 
+In a 3D area with the Camera command, move the mouse in Free mode or drag with the right button in Classic. Left-click attacks when Attack is available. These controls work in Naraku before you obtain Mapper.
+
+
 | Action | Steam Deck | Keyboard and mouse |
 | --- | --- | --- |
 | Move relative to the camera | Left stick | WASD |
@@ -94,6 +103,14 @@ See the [mod guide](docs/mods.md) for profiles, scripts, patches, language files
 
 Hold **Alt** to use the cursor while exploring. Open **F6 or L3 → Camera** to adjust mouse sensitivity, invert Y or switch to Classic right-drag controls. Click the minimap to open Mapper. When a gate prompt covers the minimap, click the location name. Use [the full controls guide](docs/controls.md) for inventory, Mapper and backup operations.
 
+Type directly on the in-game name grid with your keyboard. Backspace deletes a character and Enter confirms.
+
+Choose **Display style** in RecompLauncher or set `filter = "lcd"` or `filter = "crt"` in `settings.toml` before starting the game. The default is `"off"`. On Vulkan, `filter_scene` and `filter_actors` default to true and `filter_ui` to false. They apply to recognized game textures. PC menus and separately drawn touch panels stay clear. Set `filter_gain` from 10 to 13 and `sharpness` from 0 to 100.
+
+The game caches decoded UI sheets and generated language fonts under `cache/` in your data directory. You can remove this directory with the game closed. The next launch rebuilds it from your game and enabled mods.
+
+To record a session, use `--data DIR --record NEW_FILE` with a separate copy of your saves. Play back from the same starting saves with `--raw-replay NEW_FILE`. Recording includes the game clock and button inputs, including name entry. Existing files are never overwritten.
+
 ## Saves and New Game Plus
 
 Standalone profiles live in `~/.local/share/masakado` on Linux (`$XDG_DATA_HOME/masakado` when set) and `%APPDATA%\\masakado` on Windows. Use `--data DIR` for a separate profile. Keep `user/savedata` and `user/extdata` together when copying a save.
@@ -101,6 +118,20 @@ Standalone profiles live in `~/.local/share/masakado` on Linux (`$XDG_DATA_HOME/
 Masakado automatically backs up existing saves at launch. Open **Save backups** in the pause menu to inspect or restore a copy. Restore replaces both slots and ExtData. A backup of the current saves is made first.
 
 Save clear data to the other slot if you want to keep your pre-ending save. After the credits, choose a restart type, finish saving and use **Load Game** to begin the next cycle.
+
+### Recovering from a graphics crash
+
+If the game closes unexpectedly during startup or the opening after naming your character, launch it again. After an interrupted start with shared Vulkan, the next interactive launch tries a separate Vulkan device. If that start also fails, the game can try software rendering. Your saved graphics settings stay unchanged.
+
+To request the separate device directly, set the environment variable `MIDO_RENDERER=upload`. In Steam on Linux, enter `MIDO_RENDERER=upload %command%` in Launch Options. Remove the override to restore automatic selection. As a last resort, `MIDO_RENDERER=software` runs at 1×. Slow systems may skip pictures and stretch or briefly repeat audio while rendering catches up.
+
+### Reporting a startup problem
+
+Run `masakado --logs` to open the report folder, even if the game never reaches the title screen. On Windows you can also open `%APPDATA%\Mido\reports\Masakado`. On Linux use `$XDG_DATA_HOME/Mido/reports/Masakado` (normally `~/.local/share/Mido/reports/Masakado`).
+
+The error dialog offers **Open logs** and **Copy report**. For a sudden exit, look for the session at the time of the failure. The next launch marks an unfinished session as `interrupted`. A forced exit can also leave that marker. A failure before the program starts can leave no report.
+
+Review the file before attaching it to an issue. Include what you did, your OS, whether you used Steam Game Mode or RecompLauncher, and the exact build. Reports stay local. The game keeps up to ten recent logs, each limited to 32 KiB. Please keep game files and saves private.
 
 ## Playthrough status
 
@@ -124,6 +155,16 @@ For an existing checkout, run `git submodule sync -- engine` followed by `git su
 - `./scripts/build-linux.sh` builds the portable x86-64 executable with Podman and stable Rust against Ubuntu 22.04.
 - `./scripts/build-windows.sh` cross-compiles with MinGW-w64, the Rust `x86_64-pc-windows-gnu` target and static winpthreads.
 - [Replay and timing diagnostics](docs/diagnostics.md) explains how to compare runs without touching your player profile.
+
+### Linux ARM64 (experimental)
+
+Build on ARM64 Linux with the dependencies in `engine/scripts/linux-packages.txt`. For cross-compilation on Debian or Ubuntu, install the ARM64 versions of the development libraries, `gcc-aarch64-linux-gnu` and `g++-aarch64-linux-gnu`. The output is a Linux tarball.
+
+```sh
+rustup target add aarch64-unknown-linux-gnu
+./scripts/build-linux-arm64.sh
+python3 scripts/package.py linux target/aarch64-unknown-linux-gnu/release/masakado --arm64
+```
 
 ## Acknowledgments
 

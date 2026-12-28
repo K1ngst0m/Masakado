@@ -13,7 +13,7 @@ impl Desktop {
         );
         self.cadence.sampling(
             crate::developer_env("SAMPLING").as_deref(),
-            self.deck_play && self.prefs.interpolation,
+            self.ramp_play && self.prefs.interpolation,
         );
     }
 
@@ -25,7 +25,7 @@ impl Desktop {
             return Ok(());
         }
         self.fast = active;
-        self.fast_draw = false;
+        self.fast_phase = 0;
         self.cadence.pending = 0;
         self.cadence.recovery = Duration::ZERO;
         self.playback.suspend();
@@ -64,8 +64,7 @@ impl Desktop {
     pub fn draw_frame(&mut self, started: Instant, required: bool) -> bool {
         self.playback.measured = (0, 0);
         if self.fast {
-            self.fast_draw = !self.fast_draw;
-            let draw = self.fast_draw || required;
+            let draw = mido::pacing::fast_picture(&mut self.fast_phase, 20) || required;
             self.playback.started = draw.then_some(started);
             return draw;
         }
@@ -94,47 +93,25 @@ impl Desktop {
         let submit = Instant::now();
         self.canvas.present();
         #[cfg(target_os = "linux")]
-        if !self.fast && self.cadence.scanout.target_us > 0 {
-            // SAFETY: SDL updates the renderer property on this same thread.
-            let lag = unsafe {
-                sdl3::sys::properties::SDL_GetNumberProperty(
-                    sdl3::sys::render::SDL_GetRendererProperties(self.canvas.raw()),
-                    c"dagda.present_us".as_ptr(),
-                    0,
-                )
-            };
-            let mut aligned = self.deadline;
-            self.cadence
-                .scanout
-                .align(&mut aligned, lag, self.presented < 24);
-            // Negative corrections refill the queue. Positive ones cost
-            // audio even if SDL_RenderPresent itself returns immediately.
-            if aligned <= self.deadline
-                || self.presented < 24
-                || aligned - self.deadline <= spare_time(self.playback.reserve)
-            {
-                self.deadline = aligned;
-            }
+        if !self.fast {
+            self.cadence.align_submit(
+                &self.canvas,
+                &mut self.deadline,
+                self.presented < 24,
+                spare_time(self.playback.reserve),
+            );
         }
         let done = Instant::now();
         self.playback.record_present(ready, submit, done);
         if let Some(started) = self.playback.started.take() {
             if self.fifo && !self.fast {
-                // A one-off wait on a GPU fence can also happen before
-                // SDL_RenderPresent. Avoid building permanent FIFO latency
-                // after either kind of stall. Keep overload on its clock.
-                let since = if self.playback.work < STEP * 19 / 20 {
-                    started.max(self.deadline)
-                } else {
-                    submit
-                };
-                let due = self.deadline;
-                self.deadline = after_present(due, since, done, spare_time(self.playback.reserve));
-                if done.saturating_duration_since(since) >= STEP * 2 {
-                    self.cadence.recovery = done
-                        .saturating_duration_since(self.deadline + STEP / 2)
-                        .min(STEP * 2);
-                }
+                self.deadline = self.cadence.fifo_deadline(
+                    &self.playback,
+                    self.deadline,
+                    started,
+                    submit,
+                    done,
+                );
             }
             let work = ready.duration_since(started);
             self.work_time += work;

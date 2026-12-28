@@ -13,69 +13,8 @@ fn half(d: &[u8], i: usize) -> u16 {
     u16::from_le_bytes(d[i..i + 2].try_into().unwrap())
 }
 pub use mido::art::decompress;
-pub(crate) fn read(title: &Title, path: &str) -> Option<Vec<u8>> {
-    if let Some((_, replacement)) = title
-        .layered
-        .as_ref()
-        .and_then(|l| l.modded_files(|p| p.eq_ignore_ascii_case(path)).pop())
-    {
-        return Some(replacement.to_vec());
-    }
-    let file = title.romfs.as_ref()?.lookup(path).ok()?;
-    if file.data_size > 16 << 20 {
-        return None;
-    }
-    Some(
-        title
-            .read_romfs(&file, 0, file.data_size as usize)?
-            .to_vec(),
-    )
-}
-pub(crate) fn texture(d: &[u8]) -> Option<(TextureFormat, u32, u32, &[u8])> {
-    if d.len() < 128 || &d[..4] != b"STEX" {
-        return None;
-    }
-    let (w, h) = (word(d, 12), word(d, 16));
-    if !(8..=4096).contains(&w) || !(8..=4096).contains(&h) || w % 8 != 0 || h % 8 != 0 {
-        return None;
-    }
-    let fmt = match (word(d, 20), word(d, 24)) {
-        (0x8034, _) => TextureFormat::Rgba5551,
-        (0x8033, _) => TextureFormat::Rgba4,
-        (0x8363, _) => TextureFormat::Rgb565,
-        (0x1401, 0x6752) => TextureFormat::Rgba8,
-        (0x1401, 0x6758) => TextureFormat::La8,
-        (0x1401, 0x675b) => TextureFormat::Etc1A4,
-        (0x1401, 0x675a) => TextureFormat::Etc1,
-        (0x1401, 0x6757) => TextureFormat::A8,
-        _ => return None,
-    };
-    let pixels = d.get(word(d, 32) as usize..)?;
-    let len = (w * h * fmt.bits_per_pixel() / 8) as usize;
-    Some((fmt, w, h, pixels.get(..len)?))
-}
-
-fn decode(d: &[u8]) -> Option<Pixmap> {
-    let (fmt, w, h, pixels) = texture(d)?;
-    let mut out = Pixmap::new(w, h)?;
-    let rgba = out.data_mut().as_chunks_mut::<4>().0;
-    if !zakuro_gpu::raster::decode_texture(fmt, w, h, pixels, rgba) {
-        return None;
-    }
-    premultiply(rgba);
-    Some(out)
-}
-fn premultiply(rgba: &mut [[u8; 4]]) {
-    // Keep the original straight-to-premultiplied rounding, including
-    // transparent sprite edges. Pixels are valid before handing back to skia.
-    for [r, g, b, a] in rgba {
-        let mul = |v: u8| ((v as u16 * u16::from(*a) + 127) / 255) as u8;
-        *r = mul(*r);
-        *g = mul(*g);
-        *b = mul(*b);
-    }
-}
-
+pub(crate) use mido::art::{read, texture};
+use mido::{art::premultiply, cache::Assets};
 struct Sheet<'a> {
     name: &'a str,
     entries: &'a [u8],
@@ -163,12 +102,22 @@ pub(crate) fn sheet_image(
     name: &str,
     pack: Option<&Pack>,
 ) -> Option<SheetImage> {
+    cached_sheet(t, bank, name, pack, None)
+}
+fn cached_sheet(
+    t: &Title,
+    bank: &str,
+    name: &str,
+    pack: Option<&Pack>,
+    cache: Option<&Assets>,
+) -> Option<SheetImage> {
     for ext in ["stex", "cmp"] {
-        if let Some(mut d) = read(t, &format!("tex/stex/{bank}/{name}.{ext}")) {
-            if d.first() == Some(&17) {
-                d = decompress(&d)?;
-            }
+        let path = format!("tex/stex/{bank}/{name}.{ext}");
+        if let Some(mut d) = read(t, &path) {
             if let Some(pack) = pack {
+                if d.first() == Some(&17) {
+                    d = decompress(&d)?;
+                }
                 let (fmt, w, h, pixels) = texture(&d)?;
                 // The UI canvas is 720p. Keep two samples per original texel
                 // for cards and small text, four for wide faces and panels.
@@ -180,8 +129,9 @@ pub(crate) fn sheet_image(
                     return Some(img);
                 }
             }
+            let (w, h, bytes) = mido::art::decode_sheet(&d, cache.map(|a| (a, path.as_str())))?;
             return Some(SheetImage {
-                pixels: decode(&d)?,
+                pixels: Pixmap::from_vec(bytes, tiny_skia::IntSize::from_wh(w, h)?)?,
                 scale: 1,
             });
         }
@@ -415,7 +365,11 @@ impl Atlas {
     pub(crate) fn layer(&self, bank: &str, group: u16, index: u16) -> Option<&Pixmap> {
         self.sprites.get(bank)?.get(&(group, index))
     }
-    pub fn load(t: &Title, pack: Option<Arc<Pack>>) -> Self {
+    pub fn load(t: &Title, pack: Option<Arc<Pack>>, data: Option<&std::path::Path>) -> Self {
+        let cache = data.map(|path| Assets::new(path, t.program_id()));
+        let sheet_image = |t: &Title, bank: &str, name: &str, pack: Option<&Pack>| {
+            cached_sheet(t, bank, name, pack, cache.as_ref())
+        };
         let mut a = Self {
             pack,
             models: models(t).unwrap_or_default(),
@@ -488,7 +442,7 @@ impl Atlas {
                         continue;
                     }
                     if bank == "quest"
-                        && !matches!(index,5|6|42|43|125..=127|130..=132|140|142..=147|150|151)
+                        && !matches!(index,5..=7|42|43|125..=127|130..=132|140|142..=147|150|151)
                     {
                         continue;
                     }
@@ -601,11 +555,14 @@ impl Atlas {
                             }
                         }
                         if bank == "quest" {
+                            // Cells 5–7 share a mask. The guest fills half a
+                            // star for odd difficulty values.
+                            let half = (index == 7).then(|| tint(pic.clone(), [255, 212, 0]));
                             pic = tint(
                                 pic,
                                 match index {
                                     5 => [255, 212, 0],
-                                    6 => [126, 125, 128],
+                                    6 | 7 => [126, 125, 128],
                                     42 => [66, 148, 23],
                                     43 => [216, 136, 24],
                                     125..=127 | 142 | 143 => [0, 0, 0],
@@ -615,6 +572,16 @@ impl Atlas {
                                     _ => [255; 3],
                                 },
                             );
+                            if let Some(full) = half {
+                                let w = pic.width() as usize;
+                                for (row, gold) in pic
+                                    .pixels_mut()
+                                    .chunks_exact_mut(w)
+                                    .zip(full.pixels().chunks_exact(w))
+                                {
+                                    row[..w / 2].copy_from_slice(&gold[..w / 2]);
+                                }
+                            }
                         }
                         if bank == "fusion" {
                             pic = match index {

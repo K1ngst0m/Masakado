@@ -125,7 +125,11 @@ impl Ui {
                 &mut self.canvas,
                 "quest",
                 0,
-                if i < sheet.stars { 5 } else { 6 },
+                match sheet.half_stars.saturating_sub(i * 2) {
+                    0 => 6,
+                    1 => 7,
+                    _ => 5,
+                },
                 [580 + i as i32 * 27, 50, 25, 25],
                 1.,
             );
@@ -463,7 +467,7 @@ fn quest_scroll_hits_use_absolute_rows_and_keep_the_sort_modal() {
         sheet: Sheet {
             client: "K".into(),
             reward: "0 Macca".into(),
-            stars: 1,
+            half_stars: 2,
             task: "Task".into(),
             body: vec![vec![("Test".into(), false)]],
             tally: String::new(),

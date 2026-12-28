@@ -49,12 +49,24 @@ impl FieldMouse {
 }
 
 impl Camera {
+    // Before Mapper is installed there is no Chart. The guest still
+    // publishes a full 3D field strip on the first visit to Naraku.
+    fn field_keys(view: &View) -> Option<&[crate::game::Action]> {
+        let keys = match view {
+            View::Field(c, keys) if !c.open && !c.city() => keys,
+            View::Actions(keys) if keys.iter().any(|k| k.0 == Pad::A && k.1 == "OK") => keys,
+            _ => return None,
+        };
+        keys.iter()
+            .any(|k| k.0 == Pad::B && k.1 == "Camera")
+            .then_some(keys)
+    }
     pub fn field(view: &View) -> bool {
-        matches!(view, View::Field(chart, keys)
-            if !chart.open && !chart.city() && keys.iter().any(|k| k.1 == "Camera"))
+        Self::field_keys(view).is_some()
     }
     pub fn attack(view: &View) -> bool {
-        matches!(view, View::Field(_, keys) if keys.iter().any(|k| k.0 == Pad::X && k.1 == "Attack"))
+        Self::field_keys(view)
+            .is_some_and(|keys| keys.iter().any(|k| k.0 == Pad::X && k.1 == "Attack"))
     }
     pub fn apply(&mut self, view: &View, input: &mut InputState, stick: f32, dx: f32, click: bool) {
         let free = Self::field(view)
@@ -105,7 +117,7 @@ pub struct Controls {
     down: bool,
     consumed: bool,
     pulse: u8,
-    taps: std::collections::VecDeque<(u16, u16)>,
+    taps: std::collections::VecDeque<NameKey>,
     tap_tick: u8,
     goal: Option<Intent>,
     page: Option<(&'static str, usize)>,
@@ -188,8 +200,36 @@ fn entry_point(index: usize) -> Option<(u16, u16)> {
     }
 }
 
+enum NameKey {
+    Touch((u16, u16)),
+    Button(Pad),
+}
+
+impl NameKey {
+    fn typed(keys: &[String], ch: char) -> Option<Self> {
+        let index = match ch {
+            '\n' => return Some(Self::Button(Pad::Y)),
+            '\u{8}' => return Some(Self::Button(Pad::B)),
+            ' ' => 90,
+            _ => keys.iter().take(90).position(|s| s.chars().eq([ch]))?,
+        };
+        entry_point(index).map(Self::Touch)
+    }
+}
+
 impl Controls {
+    #[cfg(test)]
     pub fn apply(&mut self, view: &View, i: &mut InputState, click: Option<Intent>) {
+        self.apply_with_text(view, i, click, "");
+    }
+
+    pub fn apply_with_text(
+        &mut self,
+        view: &View,
+        i: &mut InputState,
+        click: Option<Intent>,
+        typed: &str,
+    ) {
         if matches!(view, View::Title { audio: false, .. } | View::Files { .. }) {
             for (a, b) in [(Pad::LEFT, Pad::UP), (Pad::RIGHT, Pad::DOWN)] {
                 if i.buttons.contains(a) {
@@ -269,21 +309,30 @@ impl Controls {
                 return;
             }
         }
-        // A pointer click should behave like one touch even if the cursor
-        // is on the far side of the keyboard. Any other input cancels the queue.
+        // IV edits names on its own touch grid. Keep text, deletion and
+        // confirmation in order even if a paste arrives in a single tick.
         if let View::Name { phase: 2, keys, .. } = view {
+            self.taps.extend(
+                typed
+                    .chars()
+                    .filter_map(|ch| NameKey::typed(keys, ch))
+                    .take(16usize.saturating_sub(self.taps.len())),
+            );
             if let Some(Intent::Name(n)) = click {
                 if let Some(point) =
                     entry_point(n).filter(|_| keys.get(n).is_some_and(|s| !s.is_empty()))
                 {
-                    self.taps.push_back(point);
+                    self.taps.push_back(NameKey::Touch(point));
                 }
             }
             if matches!(click, None | Some(Intent::Name(_))) && !self.taps.is_empty() {
                 // Span the guest's two-tick poll on both press and release.
                 self.cooldown = 0;
                 if self.tap_tick < 3 {
-                    i.touch = self.taps.front().copied();
+                    match self.taps.front().unwrap() {
+                        NameKey::Touch(point) => i.touch = Some(*point),
+                        NameKey::Button(button) => i.buttons = *button,
+                    }
                 }
                 self.tap_tick += 1;
                 if self.tap_tick == 6 {
@@ -649,6 +698,23 @@ impl Controls {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn field_camera_before_mapper_is_not_a_dialogue() {
+        use super::*;
+        use crate::game::Action;
+        let mut keys = vec![
+            Action(Pad::Y, "Menu"),
+            Action(Pad::X, "Attack"),
+            Action(Pad::B, "Camera"),
+            Action(Pad::A, "OK"),
+        ];
+        assert!(Camera::field(&View::Actions(keys.clone())));
+        assert!(Camera::attack(&View::Actions(keys.clone())));
+        keys.remove(1);
+        assert!(!Camera::attack(&View::Actions(keys.clone())));
+        keys[1] = Action(Pad::B, "Back");
+        assert!(!Camera::field(&View::Actions(keys)));
+    }
     use super::*;
     #[test]
     fn field_pointer_covers_both_phases_and_cancels_on_exit() {

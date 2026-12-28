@@ -75,6 +75,8 @@ impl Desktop {
         self.clicked = false;
         self.mapper = false;
         self.await_release = true;
+        self.mouse_look
+            .release(self.canvas.window(), &self._sdl.mouse());
         let mut menu = Menu::new(self.prefs, s.gpu.shows_directly());
         menu.scan_mods(&o.data);
         menu.manager.data = o.data.clone();
@@ -103,6 +105,28 @@ impl Desktop {
         let mut shown = None;
         log::debug!("Settings opened");
         loop {
+            if let Some(kind) = menu.manager.content.take() {
+                if !crate::content::local_session(!o.safe_mode) {
+                    menu.notice =
+                        Some("Use RecompLauncher setup or start normally outside safe mode.");
+                } else {
+                    match kind.change(self.canvas.window(), &mut self.events, &o.data) {
+                        Ok(true) => menu.notice = Some(
+                            "Saved for next launch. Explicit command line options take priority.",
+                        ),
+                        Ok(false) => (),
+                        Err(e) => {
+                            let _ = sdl3::messagebox::show_simple_message_box(
+                                sdl3::messagebox::MessageBoxFlag::ERROR,
+                                "Selection unchanged",
+                                &e.to_string(),
+                                Some(self.canvas.window()),
+                            );
+                        }
+                    }
+                }
+                dirty = true;
+            }
             menu.manager.textures.hd_off = !menu.prefs.mods.hd;
             menu.manager.poll_file();
             menu.manager.poll_textures();

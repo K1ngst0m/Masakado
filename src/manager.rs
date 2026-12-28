@@ -40,6 +40,7 @@ pub mod packs {
 }
 #[derive(Default)]
 pub struct Menu {
+    pub content: Option<crate::addons::Kind>,
     pub page: Page,
     pub row: usize,
     pub mods: Selection,
