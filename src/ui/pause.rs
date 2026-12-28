@@ -1,7 +1,7 @@
 //! A full-screen host page with the game's own paper, masks and glyphs.
 //! Render to an isolated texture; guest overlays and hit regions stay cached.
 use super::*;
-use crate::settings::{Menu, Row, Window, ASPECTS, STEP, TOP};
+use crate::settings::{Menu, Row, Window, ASPECTS, CRT_SPEEDS, STEP, TOP};
 
 impl Ui {
     pub fn pause_page(
@@ -148,6 +148,10 @@ impl Ui {
                         "Traditional"
                     }
                     .to_owned(),
+                ),
+                Row::CrtSpeed => (
+                    "Gauntlet BG Effect Speed",
+                    CRT_SPEEDS[p.crt_speed].0.to_owned(),
                 ),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
@@ -311,6 +315,7 @@ impl Ui {
                     "Full-length cards, with skills listed on the right."
                 }
                 Row::BattleUi => "Skills on the portraits and short cards, as on the 3DS.",
+                Row::CrtSpeed => "How fast the lines and dots move on the battle portraits.",
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
                 Row::Camera | Row::CameraMode if p.camera.free_camera => {

@@ -1,13 +1,25 @@
 //! The bottom screen's moving lines and drifting dots, drawn by us under our
 //! own see-through cards, as the lowest layer.
-//! Paths are measured from a recording of that screen; the motion is slowed
-//! a little from it, to be easier on the eyes.
+//! Paths are measured from a recording of that screen. The normal setting
+//! moves them a little slower than it, to be easier on the eyes.
+use crate::settings::{CRT_NORMAL, CRT_SPEEDS};
+
 type Box2 = [i32; 4];
 
 /// Where the effects show this paint, in canvas pixels.
-#[derive(Default)]
 pub(super) struct Crt {
     pub cards: Vec<Box2>,
+    /// How fast everything moves, against the original's 1.
+    pub pace: f32,
+}
+
+impl Default for Crt {
+    fn default() -> Self {
+        Self {
+            cards: Vec::new(),
+            pace: CRT_SPEEDS[CRT_NORMAL].1,
+        }
+    }
 }
 
 // Canvas pixels for each of the guest's.
@@ -38,8 +50,6 @@ const DOTS: [[f32; 4]; 9] = [
     [100., 75., 2.6, 0.96],
 ];
 
-// How fast everything moves, against the original's 1.
-const PACE: f32 = 0.7;
 // How much of each strength is drawn, before the see-through card covers it.
 const LINE_GAIN: f32 = 3.;
 const DOT_GAIN: f32 = 1.5;
@@ -64,7 +74,7 @@ impl Crt {
     pub fn rects(&self, tick: u64) -> Vec<([f32; 4], u8)> {
         let mut out = Vec::new();
         // Long enough to repeat rarely, short enough to stay exact as f32.
-        let t = (tick % 1_000_000) as f32 * PACE;
+        let t = (tick % 1_000_000) as f32 * self.pace;
         for &[x, y, w, h] in &self.cards {
             // Guest row 41 is the top of a face, 56 rows down our card.
             let zero = (y + 56) as f32 - 41. * SCALE;

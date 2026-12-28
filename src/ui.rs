@@ -415,6 +415,9 @@ impl Ui {
         self.skills_on_portraits = !modern;
         self.full_length_cards = modern;
     }
+    pub fn crt_speed(&mut self, speed: usize) {
+        self.crt.pace = crate::settings::CRT_SPEEDS[speed].1;
+    }
     pub fn map_see_through(&mut self, enabled: bool, always: bool) {
         self.hints_changed |= self.sign.see_through != enabled;
         self.sign.see_through = enabled;
