@@ -136,6 +136,13 @@ impl Item {
     }
 }
 
+// The merchant's offer is a run of three half words: a tag, the item and
+// how many of it are sold.
+fn appraised(m: &Memory, q: u32, i: u32) -> Option<(u16, u16)> {
+    let at = q + 0x9d1c + 6 * i;
+    Some((half(m, at + 2)?, half(m, at + 4)?))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
     pub caption: &'static str,
@@ -346,9 +353,9 @@ impl Shop {
                 }
                 page.count = n as usize;
                 for i in 0..n.min(10) {
-                    let at = q + 0x9d1c + 8 * i;
-                    let mut item = Item::read(m, s, half(m, at + 2)?, false)?;
-                    item.have = u32::from(half(m, at + 4)?);
+                    let (id, count) = appraised(m, q, i)?;
+                    let mut item = Item::read(m, s, id, false)?;
+                    item.have = count.into();
                     page.items.push(item);
                 }
             }
@@ -647,6 +654,21 @@ mod tests {
         assert_eq!(at(&ui, 562., 389.), None);
         assert_eq!(at(&ui, 230., 415.), Some(Intent::Move(0)));
         assert_eq!(at(&ui, 230., 450.), Some(Intent::Move(1)));
+    }
+
+    #[test]
+    fn every_appraised_relic_keeps_its_own_item_and_count() {
+        use zakuro_core::memory::{MemoryRegion, MemoryState, Permission};
+        const W: u32 = 0x08000000;
+        let mut m = Memory::new(false, 0x0400_0000);
+        let block = m.phys.allocate(MemoryRegion::Application, 0xa000).unwrap();
+        m.map(W, block.addr, 0xa000, Permission::RW, MemoryState::Private);
+        // Gold Ore, Aquamarine and Sapphire, as Q lists them.
+        let list = [0x042f, 1454, 1, 0x0430, 1459, 1, 0x0430, 1460, 2u16];
+        let bytes: Vec<u8> = list.iter().flat_map(|v| v.to_le_bytes()).collect();
+        m.write_bytes(W + 0x9d1c, &bytes);
+        let read = [0, 1, 2].map(|i| appraised(&m, W, i));
+        assert_eq!(read, [Some((1454, 1)), Some((1459, 1)), Some((1460, 2))]);
     }
 
     #[test]
