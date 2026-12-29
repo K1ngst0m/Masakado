@@ -176,6 +176,31 @@ pub(crate) fn tint_vertical(img: &mut Pixmap, top: [u8; 3], bottom: [u8; 3]) {
         }
     }
 }
+/// Kept apart from the game's own numbers: its "Party" in black, and the two
+/// empty gauges of a card, each as its label, its middle and its end.
+pub(crate) const DARK_PARTY: u16 = 400;
+pub(crate) const GAUGES: u16 = 401;
+
+fn gauge_parts(sheet: &Pixmap) -> [Option<Pixmap>; 6] {
+    // The sheet is 45 by 19.
+    let x = |v: u32| (sheet.width() * v / 45) as i32;
+    let y = |v: u32| (sheet.height() * v / 19) as i32;
+    std::array::from_fn(|i| {
+        let (l, r) = [(0, 16), (16, 40), (40, 45)][i % 3];
+        let (t, b) = [(0, 10), (10, 19)][i / 3];
+        let size = [x(r) - x(l), y(b) - y(t)].map(|v| v as u32);
+        sheet.clone_rect(IntRect::from_xywh(x(l), y(t), size[0], size[1])?)
+    })
+}
+
+/// Removes the foot of the picture above, which reaches into "Active" in the
+/// sharper sheet.
+fn clear_top(img: &mut Pixmap) {
+    let rows = img.height() as usize / 28;
+    let stride = img.width() as usize * 4;
+    img.data_mut()[..rows * stride].fill(0);
+}
+
 pub(crate) fn tint(mut img: Pixmap, tone: [u8; 3]) -> Pixmap {
     for px in img.data_mut().chunks_exact_mut(4) {
         for (c, k) in px[..3].iter_mut().zip(tone) {
@@ -340,6 +365,8 @@ pub struct Atlas {
     pub(crate) pack: Option<Arc<Pack>>,
     guest_faces: HashMap<u16, u16>,
     eyes: Vec<Option<Pixmap>>,
+    /// What the bars beside a portrait are cut from.
+    bars: [Option<SheetImage>; 4],
     sprites: HashMap<&'static str, HashMap<(u16, u16), Pixmap>>,
     captions: HashMap<(&'static str, bool), [u16; 2]>,
     commands: HashMap<(&'static str, bool), [Pixmap; 2]>,
@@ -349,6 +376,17 @@ pub struct Atlas {
     afflicted: HashMap<(u16, [u8; 3]), Pixmap>,
 }
 impl Atlas {
+    pub(crate) fn bars(&self, sheet: usize) -> Option<&SheetImage> {
+        self.bars.get(sheet)?.as_ref()
+    }
+
+    /// Whether they are any finer than what the game draws itself.
+    pub(crate) fn has_bars(&self) -> bool {
+        self.bars
+            .iter()
+            .all(|v| v.as_ref().is_some_and(|v| v.scale > 1))
+    }
+
     pub(crate) fn hd_eyes(&self) -> bool {
         self.eyes.iter().flatten().any(|img| img.width() > 32)
     }
@@ -382,6 +420,13 @@ impl Atlas {
             bust: read(t, "tex/stbustup.ttd").unwrap_or_default(),
             ..Self::default()
         };
+        for (slot, (bank, group)) in a.bars.iter_mut().zip(crate::ui::bars::SHEETS) {
+            let raw = read(t, &format!("tex/{bank}.ttd"));
+            *slot = raw.as_deref().and_then(|raw| {
+                let name = sheet(raw, group)?.name;
+                cached_sheet(t, bank, name, a.pack.as_deref(), None, 4)
+            });
+        }
         if let Some(data) = read(t, "battle/GuestParamData.tbb") {
             for (section, id) in crate::battle::GUEST_IDS.into_iter().enumerate() {
                 let Some(group) = guest_face(&data, section) else {
@@ -410,7 +455,7 @@ impl Atlas {
             ("buttonhelp", &[0]),
             ("icon", &[0, 1, 3, 7]),
             ("levelupresult", &[0]),
-            ("NUMBERFONT", &[2]),
+            ("NUMBERFONT", &[1, 2]),
             ("saveload", &[0]),
             ("quest", &[0]),
             ("shop", &[0]),
@@ -422,9 +467,11 @@ impl Atlas {
             let sprites = a.sprites.entry(bank).or_default();
             for &g in groups {
                 let Some(meta) = sheet(&raw, g) else { continue };
-                let Some(img) = sheet_image(t, bank, meta.name, a.pack.as_deref()) else {
-                    continue;
-                };
+                // The digits of a card's gauges are drawn large.
+                let outlined = bank == "NUMBERFONT" && g == 1;
+                let limit = if outlined { 4 } else { samples(bank) };
+                let img = cached_sheet(t, bank, meta.name, a.pack.as_deref(), None, limit);
+                let Some(img) = img else { continue };
                 for (index, r) in meta.entries.chunks_exact(20).enumerate() {
                     if (bank == "entry" && !matches!(index, 23 | 41..=43))
                         || (bank == "event" && !matches!(index, 5..=8 | 17..=20 | 30 | 48))
@@ -432,6 +479,9 @@ impl Atlas {
                             && !matches!(index, 71..=73 | 90..=113 | 125 | 126 | 131..=138 | 141..=143
                                 | 147 | 148 | 150 | 170 | 192 | 194 | 195 | 201..=204 | 207 | 209))
                     {
+                        continue;
+                    }
+                    if outlined && !(48..58).contains(&index) {
                         continue;
                     }
                     if bank == "mapnavi"
@@ -455,7 +505,9 @@ impl Atlas {
                         continue;
                     }
                     if let Some(mut pic) = tile(&img, r) {
-                        if bank == "shop" && index == 148 {
+                        if bank == "quest" && index == 142 {
+                            clear_top(&mut pic);
+                        } else if bank == "shop" && index == 148 {
                             pic = tint(pic, [239, 24, 33]);
                         } else if bank == "icon" && index == 47 {
                             // The mark on a worn piece in the lists.
@@ -490,6 +542,9 @@ impl Atlas {
                                     _ => [0; 3],
                                 },
                             );
+                        } else if bank == "commandmenu" && g == 1 && matches!(index, 265..=271) {
+                            // Titles of Equip's lists.
+                            pic = tint(pic, [247, 150, 0]);
                         } else if bank == "entry" {
                             pic = tint(pic, if index == 23 { [255, 171, 0] } else { [0; 3] });
                         } else if bank == "event" {
@@ -553,6 +608,23 @@ impl Atlas {
                                 40 => pic = tint(pic, [174, 173, 174]),
                                 _ => (),
                             }
+                        }
+                        if bank == "partypanel" && g == 0 {
+                            match index {
+                                4 => {
+                                    let parts = gauge_parts(&pic).into_iter().zip(GAUGES..);
+                                    sprites.extend(parts.filter_map(|(p, i)| Some(((g, i), p?))));
+                                }
+                                32 => {
+                                    let dark = tint(pic.clone(), [0; 3]);
+                                    sprites.insert((g, DARK_PARTY), dark);
+                                }
+                                _ => (),
+                            }
+                        }
+                        if outlined {
+                            let red = tint(pic.clone(), [255, 57, 49]);
+                            sprites.insert((g, index as u16 + 100), red);
                         }
                         if bank == "NUMBERFONT" && g == 2 {
                             // The four digit sets use independent vertex gradients.
@@ -666,10 +738,10 @@ impl Atlas {
             ("battlelow", 6, [255, 235, 57]),
             ("battlelow", 7, [107, 186, 41]),
             ("battlelow", 221, [74, 74, 74]),
-            ("battlelow", 222, [125, 224, 12]),
+            ("battlelow", 222, [114, 224, 39]),
             ("battlelow", 291, [239, 97, 0]),
             ("commandmenu", 34, [74, 74, 74]),
-            ("commandmenu", 35, [125, 224, 12]),
+            ("commandmenu", 35, [114, 224, 39]),
         ] {
             if let Some(image) = a.sprites.get_mut(bank).and_then(|b| b.get_mut(&(0, index))) {
                 if index == 34 || index == 221 {
@@ -685,6 +757,14 @@ impl Atlas {
                     }
                 } else {
                     *image = tint(image.clone(), color);
+                }
+            }
+        }
+        // The words under the chosen battle command are its own green.
+        if let Some(bank) = a.sprites.get_mut("battlelow") {
+            for index in 231..=238 {
+                if let Some(word) = bank.get_mut(&(0, index)) {
+                    *word = tint(word.clone(), [114, 224, 39]);
                 }
             }
         }
@@ -737,6 +817,20 @@ impl Atlas {
             ("Fusion", 246),
         ] {
             a.icon(label, true, "battlelow", id);
+        }
+        // So are the words under the chosen Camp command. Labels share some.
+        let words: std::collections::HashSet<u16> = a
+            .captions
+            .iter()
+            .filter(|((_, battle), _)| !battle)
+            .map(|(_, pair)| pair[1])
+            .collect();
+        if let Some(bank) = a.sprites.get_mut("commandmenu") {
+            for index in words {
+                if let Some(word) = bank.get_mut(&(0, index)) {
+                    *word = tint(word.clone(), [114, 224, 39]);
+                }
+            }
         }
         // The 32x16 strips are a separate painting, not a crop of the bust.
         a.eyes.push(
@@ -813,6 +907,9 @@ impl Atlas {
             .get(&species)
             .and_then(|&group| self.bust_crop(t, group));
         self.portraits.insert(species, pic);
+    }
+    pub fn has(&self, species: u16) -> bool {
+        self.portraits.contains_key(&species)
     }
     /// Save previews and party rows use species IDs. Slot 0 is Flynn.
     pub fn eye(&self, dst: &mut impl Surface, species: u16, rect: Box2, opacity: f32) -> bool {
@@ -897,6 +994,27 @@ impl Atlas {
         };
         self.sprites.get(bank)?.get(&(id / 1000, id % 1000))
     }
+    /// A sprite brightened `light` 256ths past its own colors, as far as white.
+    pub fn lit_sprite(
+        &self,
+        dst: &mut impl Surface,
+        bank: &str,
+        index: u16,
+        rect: Box2,
+        light: u16,
+    ) -> bool {
+        let Some(image) = self.sprites.get(bank).and_then(|b| b.get(&(0, index))) else {
+            return false;
+        };
+        let mut image = image.clone();
+        for px in image.data_mut().chunks_exact_mut(4) {
+            let alpha = u32::from(px[3]);
+            for c in &mut px[..3] {
+                *c = (u32::from(*c) * (256 + u32::from(light)) / 256).min(alpha) as u8;
+            }
+        }
+        blit(dst, &image, rect, 1.)
+    }
     pub fn sprite(
         &self,
         dst: &mut impl Surface,
@@ -915,6 +1033,31 @@ impl Atlas {
 #[cfg(test)]
 mod scaled_tests {
     use super::*;
+
+    #[test]
+    fn a_status_word_loses_only_the_sliver_above_it() {
+        for (height, gone) in [(14, 0), (28, 1), (56, 2)] {
+            let mut word = Pixmap::new(8, height).unwrap();
+            word.fill(tiny_skia::Color::WHITE);
+            clear_top(&mut word);
+            for y in 0..height {
+                let alpha = word.pixel(3, y).unwrap().alpha();
+                assert_eq!(alpha, if y < gone { 0 } else { 255 });
+            }
+        }
+    }
+
+    #[test]
+    fn a_cards_gauges_come_apart_without_a_seam() {
+        for scale in [1, 2, 4] {
+            let sheet = Pixmap::new(45 * scale, 19 * scale).unwrap();
+            let parts = gauge_parts(&sheet).map(Option::unwrap);
+            for row in parts.chunks_exact(3) {
+                assert_eq!(row.iter().map(|p| p.width()).sum::<u32>(), 45 * scale);
+            }
+            assert_eq!(parts[0].height() + parts[3].height(), 19 * scale);
+        }
+    }
     #[test]
     fn atlas_crop_scales_coordinates_before_applying_flip_flags() {
         let mut pixels = Pixmap::new(8, 8).unwrap();

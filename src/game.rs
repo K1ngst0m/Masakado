@@ -155,6 +155,18 @@ fn dialogue_window(m: &Memory) -> Option<(u8, bool)> {
     Some((phase, hidden))
 }
 
+/// Whether the speech box is open, neither hidden nor on its way in or out,
+/// and whether its line is over and no longer waits for Next.
+pub(crate) fn speech(m: &Memory) -> Option<[bool; 2]> {
+    let w = ptr(m, 0x43e18c)?;
+    let phase = m.plain_read32(w + 8)? as u8;
+    let hidden = m.plain_read32(w + 0x80)? & 0x0200_0000 != 0;
+    let waits = m.plain_read32(w + 0x5c)? != 0;
+    // The picture is a little behind, so it still counts in phase 3.
+    let over = phase == 3 || phase == 4 && !waits;
+    Some([matches!(phase, 1 | 4) && !hidden, over])
+}
+
 pub(crate) fn entry_prompt(m: &Memory) -> bool {
     dialogue_window(m) == Some((1, false))
 }
@@ -329,7 +341,23 @@ impl View {
     pub fn refresh(&mut self, m: &Memory, file_menu: &mut Option<crate::camp::Camp>) {
         let returning =
             matches!(self, Self::Mido(v) if matches!(v.tag, "fusion_recommended" | "mido"));
-        let mut next = Self::read_after(m, returning);
+        let next = Self::read_after(m, returning);
+        // A tab stays as it was until the next one is in place. Note that one
+        // too, for the way there.
+        let tabs = match (&*self, &next) {
+            (Self::Status(old), Self::Status(new)) => {
+                Some((old.clone(), Some(Box::new(new.clone()))))
+            }
+            (Self::Status(old), _) => Some((old.clone(), None)),
+            _ => None,
+        };
+        self.accept(next, m, file_menu);
+        if let (Self::Status(page), Some((old, new))) = (self, tabs) {
+            page.follow(m, &old, new);
+        }
+    }
+
+    fn accept(&mut self, mut next: Self, m: &Memory, file_menu: &mut Option<crate::camp::Camp>) {
         if let (Self::Scan(old), Self::Scan(new)) = (&*self, &mut next) {
             new.present_after(old);
         }

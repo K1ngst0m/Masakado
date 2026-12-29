@@ -50,6 +50,17 @@ pub(super) struct Fonts {
 impl Fonts {
     // Keep the existing align() layout boxes, including their inset, but
     // choose IV's UI strikes before falling back for unsupported characters.
+    fn face(&self, px: f32) -> (&Face, i32) {
+        let height = match px as i32 {
+            0..=24 => (px * 0.86).round() as i32,
+            25..=29 => 22,
+            30..=37 => 30,
+            _ => (px * 0.86).round() as i32,
+        };
+        let small = height <= 22;
+        (if small { &self.small } else { &self.text }, height)
+    }
+
     pub(super) fn label(
         &self,
         dst: &mut impl Surface,
@@ -59,13 +70,7 @@ impl Fonts {
         text: &str,
         align: f32,
     ) -> bool {
-        let height = match px as i32 {
-            0..=24 => (px * 0.86).round() as i32,
-            25..=29 => 22,
-            30..=37 => 30,
-            _ => (px * 0.86).round() as i32,
-        }
-        .min(h);
+        let height = self.face(px).1.min(h);
         let face = if height <= 22 {
             &self.small
         } else {
@@ -80,6 +85,12 @@ impl Fonts {
             align,
             self.smooth,
         )
+    }
+    /// How wide `label` sets a text, without its margins.
+    pub(super) fn label_width(&self, text: &str, px: f32) -> Option<f32> {
+        let (face, height) = self.face(px);
+        let width = face.span(text, self.smooth)?;
+        (face.h > 0).then(|| width * height as f32 / face.h as f32)
     }
     /// How wide `label` sets a key's text when it has all the room it wants.
     pub(super) fn key_label(&self, text: &str) -> Option<i32> {
@@ -204,6 +215,35 @@ fn alpha(img: &Pixmap, x: usize, y: usize, w: usize, h: usize, s: usize) -> Vec<
     }
     mask
 }
+// Of the `margin` columns either side of a letter, keep those its own ink
+// runs into. Past a gap is a neighbour.
+fn overhang(mask: &mut [u8], pitch: usize, margin: usize) {
+    let peak = |mask: &[u8], x: usize| mask[x..].iter().step_by(pitch).copied().max();
+    for right in [false, true] {
+        let column = |i: usize| if right { pitch - 1 - i } else { i };
+        let mut joined = peak(mask, column(margin)) >= Some(128);
+        for x in (0..margin).rev().map(column) {
+            joined &= peak(mask, x) >= Some(8);
+            if !joined {
+                mask[x..].iter_mut().step_by(pitch).for_each(|a| *a = 0);
+            }
+        }
+    }
+}
+#[test]
+fn a_letter_keeps_its_own_overhang_only() {
+    // Two rows of three margin columns around two of the letter.
+    let mut mask = vec![9, 0, 90, 255, 255, 200, 0, 70, 0, 0, 0, 255, 200, 0, 0, 0];
+    overhang(&mut mask, 8, 3);
+    assert_eq!(
+        mask,
+        [0, 0, 90, 255, 255, 200, 0, 0, 0, 0, 0, 255, 200, 0, 0, 0]
+    );
+    // Nothing joins a letter that stops short of its slot.
+    let mut mask = vec![90, 0, 255, 0, 90];
+    overhang(&mut mask, 5, 1);
+    assert_eq!(mask, [0, 0, 255, 0, 0]);
+}
 impl Face {
     fn rodin(d: &[u8], pack: Option<&Pack>, codec: Option<&TextCodec>, limit: u32) -> Option<Self> {
         if d.get(..4)? != b"CFNT" || d.get(20..24)? != b"FINF" || *d.get(35)? != 2 {
@@ -292,6 +332,14 @@ impl Face {
             };
             let edges = (c.is_ascii_graphic() && g > 0)
                 .then(|| bearings(&mask, g as i32 * scale, scale, left, advance));
+            // Sharper letters may reach a little past the guest's slot, as Q does.
+            let (mut mask, mut left, mut g) = (mask, left, g);
+            if let Some(img) = sheet.as_ref().filter(|_| edges.is_some() && x + g < w) {
+                let s = img.scale as usize;
+                mask = alpha(&img.pixels, x - 1, y, g + 2, h, s);
+                overhang(&mut mask, (g + 2) * s, s);
+                (left, g) = (left - 1, g + 2);
+            }
             face.glyphs.entry(c).or_insert(Glyph {
                 edges,
                 left: i32::from(left),

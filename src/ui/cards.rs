@@ -749,6 +749,25 @@ pub(super) fn pulse(frame: u64) -> u8 {
     }) as u8
 }
 
+/// How far the chosen command is brightened, in 256ths: a steady rise to 1.8
+/// times its own green and a slower fall, brightest along with the outline.
+/// The guest moves it every other tick.
+pub(super) fn beat(frame: u64) -> u16 {
+    let t = ((frame & !1) + 124 - 10) % 124;
+    (if t < 42 {
+        t * 205 / 42
+    } else {
+        (124 - t) * 205 / 82
+    }) as u16
+}
+
+/// How far down the chosen command has dipped, in lower-screen pixels: a
+/// quick bob every 34 ticks, on a clock of its own.
+pub(super) fn dip(frame: u64) -> i32 {
+    const DIPS: [i32; 17] = [3, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2];
+    DIPS[((frame / 2 + 9) % 17) as usize]
+}
+
 fn header_on(
     (pixels, width, height): &zakuro_core::Screen,
     slot: usize,

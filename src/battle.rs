@@ -609,7 +609,7 @@ pub(crate) fn revival_help(m: &Memory, s: u32, q: u32) -> Option<[String; 2]> {
     let name = string(m, record, 32)?;
     let count = half(m, s + 0x9962 + 2 * id)?;
     let help = crate::camp::description(m, id, record).unwrap_or_default();
-    Some([format!("{name} ×{count}"), help.replace('\n', "    ")])
+    Some([format!("{name} x{count}"), help.replace('\n', "    ")])
 }
 fn items(m: &Memory, q: u32, battle: &mut Battle) -> Option<(Vec<Entry>, usize)> {
     let start = m.plain_read32(q + 0x2c4)?;

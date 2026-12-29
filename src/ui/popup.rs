@@ -53,6 +53,7 @@ pub(super) enum Kind {
     Goods,
     Town,
     Answers,
+    Files,
 }
 
 impl Kind {
@@ -62,6 +63,7 @@ impl Kind {
             View::Shop(v) if v.tag == "shop_home" => Self::Home,
             View::Shop(_) => Self::Goods,
             View::Town(_) => Self::Town,
+            View::Files { .. } => Self::Files,
             View::Choice {
                 battle: false,
                 keys,
@@ -71,7 +73,7 @@ impl Kind {
         }
     }
 
-    fn full(self) -> u32 {
+    pub(super) fn full(self) -> u32 {
         match self {
             Self::Town => Popups::TOWN,
             _ => Popups::PAGE,
@@ -114,12 +116,30 @@ pub(super) struct Popups {
     pub number: Slide,
     pub total: Slide,
     pub menu: Slide,
+    // The speech box and the question over the apps.
+    pub talk: Slide,
+    pub ask: Slide,
+    pub asked: Option<(Vec<String>, usize)>,
     // The last ones shown, to paint them while they leave.
     pub counted: Option<(shop::Lower, Quote)>,
     pub hung: Option<Hung>,
     // Keys of the last list of goods. The game shows them a moment longer
     // than the list.
     pub shut: Vec<Action>,
+    // Keys of the Camp menu, and until when the game may still show them.
+    pub left: Vec<Action>,
+    until: u64,
+}
+
+/// How much shows at `y` of a list whose rows drop in one after another,
+/// under a title that ends at `head`.
+pub(super) fn dropped(level: f32, head: f32, step: f32, rows: usize, y: f32) -> f32 {
+    let row = ((y - head) / step).floor().min(rows as f32 - 1.);
+    if row < 0. {
+        (level / 2.).min(1.)
+    } else {
+        ((level - 2. * row) / 4.).clamp(0., 1.)
+    }
 }
 
 impl Popups {
@@ -127,6 +147,8 @@ impl Popups {
     pub const TOWN: u32 = 16;
     pub const NUMBER: u32 = 8;
     pub const SORT: u32 = 14;
+    pub const TALK: u32 = 8;
+    const KEYS: u64 = 60;
 
     pub(super) fn sample(&mut self, view: &View, tick: u64) -> bool {
         let kind = Kind::of(view);
@@ -139,6 +161,16 @@ impl Popups {
             };
         }
         changed |= self.page.sample(kind != Kind::Other, kind.full(), tick);
+        if let View::Camp(c) = view {
+            self.until = tick + Self::KEYS;
+            if !c.keys.is_empty() {
+                let own = |a: &&Action| !matches!(a.0, Pad::A | Pad::B);
+                self.left = c.keys.iter().filter(own).cloned().collect();
+            }
+        } else if tick > self.until && !self.left.is_empty() {
+            self.left.clear();
+            changed = true;
+        }
         let goods = match view {
             View::Shop(v) if kind == Kind::Goods => Some(v),
             _ => None,
@@ -154,22 +186,44 @@ impl Popups {
             View::Hidden => (),
             _ => self.shut.clear(),
         }
+        if let View::Apps(v) = view {
+            changed |= self.talk.sample(v.speaking, Self::TALK, tick);
+            changed |= self.ask.sample(v.confirm.is_some(), Self::TALK, tick);
+            if v.confirm.is_some() {
+                self.asked.clone_from(&v.confirm);
+            }
+        } else {
+            self.talk = Slide::default();
+            self.ask = Slide::default();
+            self.asked = None;
+        }
+        let sorting = match view {
+            View::Apps(v) => v.sort.is_some(),
+            View::Inventory(v) => v.sort.is_some(),
+            _ => false,
+        };
         if goods.is_none() {
             self.number = Slide::default();
-            self.menu = Slide::default();
+            // Those over the apps and items go at once.
+            if !sorting {
+                self.menu = Slide::default();
+            }
         }
         let listed = goods.filter(|v| !(v.fitting && v.message()));
         let counted = listed.is_some_and(|v| v.quote.is_some());
         let total = counted && listed.is_some_and(|v| v.tag == "shop_quantity");
         let full = match goods {
             Some(v) if v.tag == "shop_sort" => Self::SORT,
+            None => Self::SORT,
             _ => Self::PAGE,
         };
         changed |= self.number.sample(counted, Self::NUMBER, tick);
         changed |= self.total.sample(total, Self::NUMBER, tick);
-        changed |= self
-            .menu
-            .sample(goods.is_some_and(|v| v.menu.is_some()), full, tick);
+        changed |= self.menu.sample(
+            sorting || goods.is_some_and(|v| v.menu.is_some()),
+            full,
+            tick,
+        );
         changed
     }
 
@@ -180,6 +234,12 @@ impl Popups {
         } else {
             kind.full()
         }
+    }
+
+    /// Whether a page will still be leaving at `tick`.
+    pub(super) fn going(&self, view: &View, tick: u64) -> bool {
+        let since = self.ghost.as_ref().map(|g| g.since);
+        self.leaving(view) && since.is_some_and(|since| tick.saturating_sub(since) < LEAVE)
     }
 
     /// Whether a page is still leaving, which needs a sharp canvas.

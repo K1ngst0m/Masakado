@@ -763,6 +763,7 @@ mod tests {
         let mut c = Controls::default();
         let page = |row| {
             View::Status(crate::status::Status {
+                turn: None,
                 tag: "enemy_status",
                 row,
                 name: "???".into(),

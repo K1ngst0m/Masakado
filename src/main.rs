@@ -141,7 +141,7 @@ fn play_session(
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
     let mut layer = None;
-    let mut overlay = None;
+    let mut overlay = desktop::Overlay::default();
     ::mido::support::stage("load game and content");
     let mut replay = o.replay.as_deref().map(Replay::open).transpose()?;
     let clock = hid::clock(replay.as_ref(), o.clock, o.record.is_some());
@@ -258,6 +258,7 @@ fn play_session(
     ui.map_see_through(o.prefs.map_see_through, o.prefs.map_always_see_through);
     ui.battle_ui(o.prefs.modern_battle_ui);
     ui.crt_speed(o.prefs.crt_speed);
+    ui.town_list(o.prefs.town_list);
     ui.undub = o.prefs.mods.japanese;
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
@@ -293,6 +294,9 @@ fn play_session(
     };
     let mut layout = layout_for(&view, &s.memory);
     let mut restart = None;
+    let mut town_return = town::Return::default();
+    let mut closing = camp::Closing::default();
+    let mut camp_seen = None;
     let mut completed = scene.start;
     let mut faults = Vec::new();
     let mut after_name = false;
@@ -397,6 +401,7 @@ fn play_session(
             }
         }
         if !o.console {
+            ui.watch_bars(&view);
             s.gpu.immediate_transform = match &view {
                 game::View::Battle(_) => Some((ui.action_label_y(), ui::observe_battle)),
                 // The first battle caption arrives while the outgoing placement
@@ -412,9 +417,9 @@ fn play_session(
                 game::View::Hidden | game::View::Actions(_) | game::View::Choice { .. } => {
                     Some((o.aspect, ui::observe_dialogue))
                 }
-                game::View::Shop(v) if v.fitting || v.equipment => {
-                    Some((o.aspect, projection::outfit))
-                }
+                game::View::Shop(v) if v.equipment => Some((o.aspect, projection::outfit::<true>)),
+                game::View::Shop(v) if v.fitting => Some((o.aspect, projection::outfit::<false>)),
+                game::View::Shop(_) => Some((o.aspect, ui::fit_dialogue)),
                 game::View::Book(_) => Some((o.aspect, projection::profile::<true>)),
                 _ if ui::sheet(&view)
                     || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open") =>
@@ -447,6 +452,11 @@ fn play_session(
         completed = frame;
         if !o.console || o.trace {
             view.refresh(&s.memory, &mut file_menu);
+            town_return.settle(&mut view, &s.memory, frame);
+            ui.kept = closing.settle(&mut view, &s.memory, frame);
+            if camp::open(&s.memory) {
+                camp_seen = Some(frame);
+            }
             if let Some(d) = desktop.as_mut().filter(|_| replay.is_none() && !o.console) {
                 d.naming(matches!(view, game::View::Name { phase: 2, .. }));
             }
@@ -456,6 +466,7 @@ fn play_session(
             }
             layout = layout_for(&view, &s.memory);
             if !o.console {
+                s.gpu.omit_sprites(camp::omitted(&s.memory));
                 ui.inspect(
                     frame,
                     &view,
@@ -534,7 +545,9 @@ fn play_session(
             }
             ui_us = audio_end.elapsed().as_micros();
             let aspect = layout;
-            let native = (!peek && !o.console && view != game::View::Hidden).then_some(&ui);
+            // The game takes a moment to bring the scene back after Camp.
+            let melt = camp_seen.filter(|seen| frame - seen < 60).map(|_| frame);
+            let native = (!peek && !o.console && !ui.blank()).then_some(&ui);
             if dump && !o.console {
                 if let Some(d) = desktop.as_mut() {
                     d.capture = Some(capture.join(format!("screen-{frame}.ppm")))
@@ -545,14 +558,14 @@ fn play_session(
                     Some(d) => {
                         let creator = creator.as_ref().unwrap();
                         let shown =
-                            d.compose(&mut s, creator, &mut pictures, native, aspect, false)?;
+                            d.compose(&mut s, creator, &mut pictures, native, aspect, melt, false)?;
                         if shown && d.sample_due() && s.gpu.next_sample() {
                             // The additional presentation shares a guest tick with
                             // the preceding frame. Capture it separately for motion QA.
                             if dump && developer_env("DUMP_EXTRA").is_some() {
                                 d.capture = Some(capture.join(format!("extra-{frame}.ppm")));
                             }
-                            d.compose(&mut s, creator, &mut pictures, native, aspect, true)?;
+                            d.compose(&mut s, creator, &mut pictures, native, aspect, melt, true)?;
                         }
                         shown
                     }
@@ -586,6 +599,8 @@ fn play_session(
                         &mut layer,
                         &mut overlay,
                         &mut pictures.sharp,
+                        [&mut pictures.held, &mut pictures.cover],
+                        &mut pictures.glass,
                         native,
                         &picture.0,
                         picture.1,

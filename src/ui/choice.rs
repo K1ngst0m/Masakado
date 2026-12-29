@@ -47,19 +47,27 @@ thread_local! {
     static SPEAKERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static LIT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
-pub(crate) fn observe_dialogue(
+/// Keeps the speech box and its text in their proportions. Every view that
+/// can have the box needs this, or it changes width from one to the next.
+pub(crate) fn fit_dialogue(
     aspect: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
-    use zakuro_common::memory_map::FCRAM_PADDR;
-    use zakuro_gpu::registers::{
-        REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
-    };
+    fit_caption(aspect, regs, vs, vertices);
+}
+
+pub(crate) fn fit_caption(
+    aspect: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) -> bool {
+    use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
     let caption = CAPTION.replace(false);
     if vertices.len() != 4 {
-        return;
+        return false;
     }
     let [x, y, z, _] = vertices[0][0];
     let [right, bottom, ..] = vertices[3][0];
@@ -67,10 +75,14 @@ pub(crate) fn observe_dialogue(
     let depth = z * 256.;
     let frame =
         sheet == 0x0200_0080 && depth == 245. && [x, y, right, bottom] == [-190., -43., 189., 42.];
+    // A shop's Macca comes right after the text, from the same sheet. It is
+    // at the top, where no part of the box is.
+    let above = vs.float_uniforms[1][3] == 1. && y < 120.;
     let follows = caption
+        && !above
         && matches!(
             (sheet, depth),
-            (0x0200_0080, 245. | 237. | 235. | 205.) | (0x0080_0200, 0.)
+            (0x0200_0080, 245. | 237. | 235. | 230. | 205.) | (0x0080_0200, 0.)
         );
     if (frame || follows) && vs.float_uniforms[1][0] == -0.005 {
         CAPTION.set(true);
@@ -82,8 +94,26 @@ pub(crate) fn observe_dialogue(
                 [crate::projection::BASE / aspect, 1.],
             );
         }
+        return true;
+    }
+    false
+}
+
+pub(crate) fn observe_dialogue(
+    aspect: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_common::memory_map::FCRAM_PADDR;
+    use zakuro_gpu::registers::{
+        REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
+    };
+    if fit_caption(aspect, regs, vs, vertices) || vertices.len() != 4 {
         return;
     }
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
     // In the bar IV puts both busts in perspective. The speaker uses
     // full vertex colour while the listener is darkened to 127/255.
     let m = vs.float_uniforms[1];
@@ -531,7 +561,10 @@ impl Ui {
                         self.rect([x + 18 - extra + k, mid - 12 + k, 1, 25 - 2 * k], LIME, 255);
                     }
                 } else {
-                    self.arrow([x + 18 - extra, mid - 12, 12, 24]);
+                    self.arrow(
+                        [x + 18 - extra, mid - 12, 12, 24],
+                        destinations::Motion::Sways,
+                    );
                 }
             }
             let line_h = step / label.len() as i32;
@@ -558,6 +591,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_speech_box_is_as_wide_with_a_shops_menu_and_pages() {
+        use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+        let mut vs = zakuro_gpu::shader::ShaderUnit::new();
+        vs.float_uniforms[0] = [0., -1. / 120., 0., 1.];
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        vs.float_uniforms[3] = [0., 0., 0., 1.];
+        type Hook =
+            fn(f32, &[u32], &zakuro_gpu::shader::ShaderUnit, &mut [[zakuro_gpu::shader::Vec4; 16]]);
+        let run = |hook: Hook| {
+            [
+                (0x0200_0080, 245., [-190., -43., 189., 42.]),
+                (0x0200_0080, 230., [362., 225., 397., 238.]),
+                (0x0080_0200, 0., [84., 168., 92., 184.]),
+                // The Macca box, which stays with its number.
+                (0x0200_0080, 245., [260., 2., 310., 20.]),
+            ]
+            .map(|(sheet, depth, [x, y, r, b])| {
+                let mut regs = [0; 256];
+                regs[REG_TEXTURE0_DIMENSIONS] = sheet;
+                let mut v = [[[0.; 4]; 16]; 4];
+                v[0][0] = [x, y, depth / 256., 1.];
+                v[3][0] = [r, b, depth / 256., 1.];
+                hook(16. / 9., &regs, &vs, &mut v);
+                [v[0][0][0], v[3][0][0]]
+            })
+        };
+        let talk = run(observe_dialogue);
+        assert!((talk[2][0] - (200. - 116. * 15. / 16.)).abs() < 0.001);
+        assert_eq!(talk[3], [260., 310.]);
+        assert_eq!(run(fit_dialogue), talk);
+        assert_eq!(run(crate::projection::outfit::<false>), talk);
+    }
+
+    #[test]
     fn caption_fit_stops_before_the_next_pages_text() {
         use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
         let mut vs = zakuro_gpu::shader::ShaderUnit::new();
@@ -576,6 +643,10 @@ mod tests {
         let glyph = || draw(0x0080_0200, 0., 84., 0., 92., 16.);
         assert_eq!(glyph(), 84.);
         assert!((draw(0x0200_0080, 245., -190., -43., 189., 42.) + 190. * 5. / 7.).abs() < 0.001);
+        assert!((glyph() - 60.).abs() < 0.001);
+        // The stamp of a question comes between the box and its text.
+        let stamp = draw(0x0200_0080, 230., 362., 225., 397., 238.);
+        assert!((stamp - 362. * 5. / 7.).abs() < 0.001);
         assert!((glyph() - 60.).abs() < 0.001);
         draw(0x0100_0100, 17., 0., 0., 10., 10.);
         assert_eq!(glyph(), 84.);

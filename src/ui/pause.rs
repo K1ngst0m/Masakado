@@ -1,7 +1,7 @@
 //! A full-screen host page with the game's own paper, masks and glyphs.
 //! Render to an isolated texture; guest overlays and hit regions stay cached.
 use super::*;
-use crate::settings::{Menu, Row, Window, ASPECTS, CRT_SPEEDS, STEP, TOP};
+use crate::settings::{Menu, Row, Window, ASPECTS, CRT_SPEEDS, STEP, TOP, TOWN_LISTS};
 
 impl Ui {
     pub fn pause_page(
@@ -146,6 +146,7 @@ impl Ui {
                     "Gauntlet BG Effect Speed",
                     CRT_SPEEDS[p.crt_speed].0.to_owned(),
                 ),
+                Row::TownList => ("Town list design", TOWN_LISTS[p.town_list].to_owned()),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
                 Row::Camera | Row::CameraMode => (crate::i18n::CAMERA, p.camera.mode().to_owned()),
@@ -304,7 +305,15 @@ impl Ui {
                 Row::MapOverlap => {
                     "Hide or fade the minimap behind field signs, or always fade it."
                 }
-                Row::CrtSpeed => "How fast the lines and dots move on the battle portraits.",
+                Row::CrtSpeed => {
+                    "How fast the lines and dots move on the battle portraits and menus."
+                }
+                Row::TownList => match TOWN_LISTS[p.town_list] {
+                    "A" => "Like the bottom screen, fading out on the right.",
+                    "B" => "Like the bottom screen, fading out on the left.",
+                    "C" => "The bottom screen's rows inside a dark frame.",
+                    _ => "Glossy rows inside a dark frame, with green text.",
+                },
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
                 Row::Camera | Row::CameraMode if p.camera.free_camera => {

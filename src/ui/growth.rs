@@ -239,7 +239,7 @@ impl Ui {
         self.art
             .sprite(&mut self.canvas, "common", 0, 0, [0, 612, width, 60], 1.);
         for (i, line) in v.help.iter().enumerate() {
-            self.iv_text([10, 614 + 28 * i as i32, width - 20, 27], 0, line, 0.);
+            self.iv_text([10, 617 + 25 * i as i32, width - 20, 27], 0, line, 0.);
         }
         self.actions_at(&v.keys, width - 5, 676);
     }

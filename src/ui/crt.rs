@@ -69,6 +69,26 @@ impl Crt {
         self.cards.clear();
     }
 
+    /// The same all over a page: the lower screen's 320 by 240 on its size.
+    pub fn across(&self, [w, h]: [u32; 2], tick: u64) -> Vec<([f32; 4], u8)> {
+        let t = (tick % 1_000_000) as f32 * self.pace;
+        let [w, h] = [w as f32, h as f32];
+        let scale = h / 240.;
+        let mut out = Vec::new();
+        for (speed, start, alpha) in LINES {
+            let row = bounce(start + speed * t, 239.);
+            out.push(([0., row * scale, w, scale], alpha + alpha / 2));
+        }
+        for [x0, y0, dx, dy] in DOTS {
+            let cx = bounce(x0 + dx * t, 319.) * w / 320.;
+            let cy = bounce(y0 + dy * t, 239.) * scale;
+            for (half, alpha) in [(2.5 * scale, 100), (1.5 * scale, 190)] {
+                out.push(([cx - half, cy - half, 2. * half, 2. * half], alpha));
+            }
+        }
+        out
+    }
+
     /// White rectangles to blend under the HUD at `tick`: left, top, width and
     /// height in canvas pixels, then opacity.
     pub fn rects(&self, tick: u64) -> Vec<([f32; 4], u8)> {

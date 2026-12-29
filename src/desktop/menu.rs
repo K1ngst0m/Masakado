@@ -413,6 +413,7 @@ impl Desktop {
         );
         ui.battle_ui(self.prefs.modern_battle_ui);
         ui.crt_speed(self.prefs.crt_speed);
+        ui.town_list(self.prefs.town_list);
         ui.bindings(self.prefs.bindings);
         if let Some(stream) = &self.audio {
             stream.set_gain(self.prefs.gain())?;

@@ -6,6 +6,7 @@ use crate::{
     stock::Stock,
 };
 use zakuro_core::memory::Memory;
+use zakuro_gpu::Omission;
 
 mod skills;
 use skills::{field_skill, skill_window};
@@ -35,6 +36,82 @@ fn command_section(rail: u8, section: u32) -> u32 {
     } else {
         section
     }
+}
+
+/// The label and the figures of the macca the game shows as Camp opens. Other things on
+/// their sheets lie elsewhere.
+const LABEL: Omission = Omission {
+    picture: 0xa66c_6dd4_5468_379e,
+    rows: [1., 20.5],
+};
+const FIGURES: Omission = Omission {
+    picture: 0x8dfe_fdfb_5d0c_c864,
+    rows: [1., 20.5],
+};
+
+/// The game puts the upper half of a page away well before Camp is ready to
+/// follow it. The page stays whole until then.
+#[derive(Default)]
+pub struct Closing {
+    page: Option<View>,
+    since: Option<u64>,
+}
+
+impl Closing {
+    /// Ticks after which the view is taken as it is.
+    const LATEST: u64 = 40;
+
+    /// Whether the picture before is to stay on show.
+    pub fn settle(&mut self, view: &mut View, m: &Memory, tick: u64) -> bool {
+        let camp = ptr(m, 0x43da90);
+        let modes = camp.and_then(|c| Some([m.plain_read32(c + 0x18)?, m.plain_read32(c + 0x20)?]));
+        self.step(view, modes, tick)
+    }
+
+    fn step(&mut self, view: &mut View, modes: Option<[u32; 2]>, tick: u64) -> bool {
+        // On the way back (5, 1, 2) to the commands of Camp (6). Status first
+        // loses its keys, as it also does from one tab to another.
+        let leaving = match modes {
+            Some([1 | 2 | 5, 6]) => true,
+            Some([20, 6]) => {
+                self.page.is_some()
+                    && matches!(view, View::Status(s) if s.tag == "status_transition" && s.turn.is_none())
+            }
+            _ => false,
+        };
+        if leaving {
+            if let Some(page) = &self.page {
+                let since = *self.since.get_or_insert(tick);
+                if tick.saturating_sub(since) <= Self::LATEST {
+                    *view = page.clone();
+                    return true;
+                }
+            }
+        }
+        self.since = None;
+        self.page = match view {
+            View::Skills(s) if !s.keys.is_empty() => Some(view.clone()),
+            View::Shop(s) if s.equipment && !s.keys.is_empty() => Some(view.clone()),
+            View::Status(s) if modes.is_some() && !s.keys.is_empty() => Some(view.clone()),
+            _ => None,
+        };
+        false
+    }
+}
+
+/// Sprites the upper screen goes without. Our menu has macca of its own, and
+/// with the game's there would be two.
+pub fn omitted(m: &Memory) -> &'static [Omission] {
+    const MACCA: &[Omission] = &[LABEL, FIGURES];
+    if open(m) {
+        MACCA
+    } else {
+        &[]
+    }
+}
+
+pub fn open(m: &Memory) -> bool {
+    ptr(m, 0x43da90).is_some()
 }
 
 fn commands(
@@ -169,7 +246,10 @@ impl Camp {
         let s = ptr(m, 0x43e2ac)?;
         let g = ptr(m, 0x43dcf0)?;
         let stock = Stock::read(g, s, ptr(m, 0x43dd24), mode, |a| m.plain_read32(a))?;
-        if mode == 6 && stock.phase == 0 && section != 5 {
+        // Over a town the squares of the game are well on their way by now.
+        // Elsewhere they start later, and the menu would get ahead of them.
+        let entering = section == 0 && strip == 1 && crate::town::Town::behind(m);
+        if mode == 6 && stock.phase == 0 && section != 5 && !entering {
             return None;
         }
         let (parent, labels, row) = match (mode, section) {
@@ -289,6 +369,67 @@ impl Camp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_stays_whole_until_camp_is_back() {
+        let page = |keys: usize| {
+            View::Skills(Skills {
+                keys: vec![Action(zakuro_core::services::hid::PadState::B, "Back"); keys],
+                ..Default::default()
+            })
+        };
+        let mut c = Closing::default();
+        let mut at = |modes, mut view: View, tick| {
+            let kept = c.step(&mut view, modes, tick);
+            (kept, view)
+        };
+        assert_eq!(at(Some([14, 14]), page(1), 1), (false, page(1)));
+        // Its keys go first, and then the page.
+        for (tick, mode) in [(2, 5), (3, 5), (4, 1), (5, 2)] {
+            assert_eq!(at(Some([mode, 6]), page(0), tick), (true, page(1)));
+        }
+        assert_eq!(at(Some([2, 6]), View::Hidden, 6), (true, page(1)));
+        assert_eq!(at(Some([6, 6]), View::Hidden, 7), (false, View::Hidden));
+        // Nothing is kept on the way in, on to another page, or for too long.
+        assert_eq!(at(Some([4, 14]), View::Hidden, 8), (false, View::Hidden));
+        assert_eq!(at(Some([14, 14]), page(1), 9), (false, page(1)));
+        assert_eq!(at(Some([4, 21]), page(0), 10), (false, page(0)));
+        assert_eq!(at(Some([14, 14]), page(1), 11), (false, page(1)));
+        assert_eq!(at(Some([5, 6]), page(0), 12), (true, page(1)));
+        assert_eq!(at(Some([5, 6]), page(0), 53), (false, page(0)));
+        assert_eq!(at(None, View::Hidden, 54), (false, View::Hidden));
+    }
+    #[test]
+    fn a_tab_of_status_is_not_taken_for_the_way_back() {
+        use crate::status::{Content, Status, Turn};
+        let page = |tag, turn: Option<Turn>| {
+            View::Status(Status {
+                tag,
+                name: "Flynn".into(),
+                keys: match tag {
+                    "status" => vec![Action(zakuro_core::services::hid::PadState::R, "Skill")],
+                    _ => vec![],
+                },
+                help: Default::default(),
+                row: 0,
+                content: Content::Equipment(vec![]),
+                turn,
+            })
+        };
+        let turn = Turn {
+            back: false,
+            to: None,
+        };
+        let mut c = Closing::default();
+        let at = Some([20, 6]);
+        assert!(!c.step(&mut page("status", None), at, 1));
+        let mut leaving = page("status_transition", None);
+        assert!(c.step(&mut leaving, at, 2));
+        assert!(leaving == page("status", None));
+        assert!(!c.step(&mut page("status", None), at, 3));
+        let mut turning = page("status_transition", Some(turn));
+        assert!(!c.step(&mut turning, at, 4));
+        assert!(matches!(turning, View::Status(s) if s.turn.is_some()));
+    }
     #[test]
     fn empty_relic_hint_requires_the_entire_quantity_bank() {
         assert!(relics_empty(|offset| (0x9fe0..0xa170)
@@ -533,14 +674,14 @@ pub(crate) fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
                             for (value, name) in [(0x17ce, "Resist"), (0x0832, "Weak")] {
                                 for (i, element) in names.iter().enumerate() {
                                     if half(m, record + 116 + 2 * i as u32)? == value {
-                                        effects.push(format!("{element} {name}"))
+                                        effects.push(format!("{element}:{name}"))
                                     }
                                 }
                             }
                             if effects.is_empty() {
                                 return None;
                             }
-                            out.push_str(&effects.join("    "));
+                            out.push_str(&effects.join(" "));
                         }
                         13 if id == 661 => out.push_str("None"),
                         code @ 2..=6 if (61..=830).contains(&id) => {
@@ -715,7 +856,7 @@ impl Inventory {
 }
 
 // Keep the controller order, including repeated skills owned by different units.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Skills {
     /// Have uses the selected owner's learned order. Only All can cast.
     pub have: bool,

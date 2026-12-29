@@ -3,23 +3,34 @@ use crate::play_log::PlayLog;
 
 impl Ui {
     pub(super) fn play_log(&mut self, v: &PlayLog) {
-        self.canvas
-            .data_mut()
-            .copy_from_slice(self.panel.backdrop.data());
+        self.page(glass::PAGE);
         self.rect([42, 12, 1196, 48], 0, 255);
-        self.iv_name([77, 19, 540, 34], 0xffaf00, "Play Log", 0.);
+        self.iv_name([77, 19, 540, 34], 0xffa000, "Play Log", 0.);
         if let Some(p) = &v.escort {
             self.escort_strip(p, 906, 21);
         }
         for (i, (label, value)) in v.lines.iter().enumerate() {
             let y = 79 + i as i32 * 117;
-            self.rect([105, y + 4, 1050, 103], 0x050305, 166);
-            self.silver_paper([104, y, 1050, 102]);
+            for shadow in [[1154, y + 5, 5, 104], [109, y + 104, 1045, 5]] {
+                self.rect(shadow, 0x101010, 150);
+            }
             self.rect([104, y, 1050, 51], 0, 255);
-            self.iv_text([137, y + 9, 982, 33], 0xffaf00, label, 0.);
-            self.iv_text([137, y + 59, 982, 32], 0, value, 1.);
+            for frame in [
+                [104, y + 51, 4, 53],
+                [1150, y + 51, 4, 53],
+                [108, y + 100, 1042, 4],
+            ] {
+                self.rect(frame, 0, 255);
+            }
+            self.rect([108, y + 51, 1042, 3], 0x5a585a, 255);
+            for j in 0..46 {
+                let light = 0xbc + j as u32 * 0x3c / 45;
+                self.rect([108, y + 54 + j, 1042, 1], light * 0x010101, 222);
+            }
+            self.iv_text([137, y + 9, 982, 33], 0xe39a0c, label, 0.);
+            self.iv_text([137, y + 61, 982, 32], 0, value, 1.);
         }
-        self.scroll_track([1177, 77, 40, 570], v.first, 5, v.count);
+        self.scroll_track([1177, 77, 40, 584], v.first, 5, v.count);
         if !v.keys.is_empty() {
             if v.first > 0 {
                 self.hits.push(([1158, 65, 80, 286], Intent::Key(Pad::UP)))
@@ -29,7 +40,7 @@ impl Ui {
                     .push(([1158, 351, 80, 305], Intent::Key(Pad::DOWN)))
             }
         }
-        self.actions_at(&v.keys, 1238, 674);
+        self.every_key(&v.keys, 1238, 677);
     }
 }
 

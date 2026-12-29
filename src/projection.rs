@@ -167,6 +167,9 @@ pub fn sheet_footer(
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
     use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
+    if vertices.len() == 4 && vs.float_uniforms[1] == [-0.005, 0., 0., 1.] {
+        cover_scene(vertices, 127.);
+    }
     if vertices.len() != 4
         || regs[REG_TEXTURE_CONFIG] & 1 == 0
         || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100
@@ -181,6 +184,39 @@ pub fn sheet_footer(
         for vertex in vertices {
             vertex[0][0] = x;
         }
+    }
+}
+
+// The white over the scene ends behind the name's band and the navigation
+// band. With the latter gone, and nothing over its top, it covers all of it.
+fn cover_scene(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], depth: f32) {
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
+    if z != depth / 256. || right - x != 444. || (y, bottom) != (33., 219.) {
+        return;
+    }
+    for vertex in vertices {
+        vertex[0][1] = if vertex[0][1] == y { -4. } else { 244. };
+    }
+}
+
+// The level's plate and the row of affinities each end in a clear texel, and
+// the next picture of the sheet starts right behind it. Away from their own
+// size some of that would show as a line.
+fn trim_plate(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]]) {
+    let [u, v, ..] = vertices[0][2].map(|v| v * 256.);
+    let [edge, end, ..] = vertices[3][2].map(|v| v * 256.);
+    if !matches!(
+        [u, v, edge, end],
+        [62., 0., 138., 17.] | [102., 70., 256., 102.]
+    ) {
+        return;
+    }
+    let right = vertices[3][0][0];
+    let texel = (right - vertices[0][0][0]) / (edge - u);
+    for vertex in vertices.iter_mut().filter(|v| v[0][0] == right) {
+        vertex[0][0] -= texel;
+        vertex[2][0] -= 1. / 256.;
     }
 }
 
@@ -248,26 +284,47 @@ fn keep_portrait_and_other_screens_in_the_same_band() {
 
 // The fitting room shares the status bars with profiles, but the narrow
 // column at x181..216 carries live deltas. Leave it attached to each stat.
-// The 3D actor, scenery, money/name band and dialogue use the full surface.
-pub fn outfit(
+// The 3D actor, scenery and money/name band use the full surface.
+pub fn outfit<const GEAR: bool>(
     aspect: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
     use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+    // The shopkeeper's speech box is still there as the page comes in.
+    if !GEAR && crate::ui::fit_caption(aspect, regs, vs, vertices) {
+        return;
+    }
     if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
+    crate::ui::bars::drawn();
     let [x, y, z, _] = vertices[0][0];
+    // Equip's sheet and keys take the place of the navigation band. The
+    // cells beside the stats are not the empty ones of a profile.
+    if GEAR && z != 40. / 256. {
+        sheet_footer(1., regs, vs, vertices);
+        // Behind the wearer's model these two lie deeper, and before that
+        // the band slides in.
+        cover_scene(vertices, 255.);
+        let [u, v, ..] = vertices[0][2];
+        let deep = z == 127. / 256. || z == 255. / 256.;
+        if deep && vertices[3][0][0] - x == 444. && [u, v * 256.] == [0., 24.] {
+            vertices.iter_mut().for_each(|a| a[0][0] = x);
+            return;
+        }
+    }
     let [right, bottom, ..] = vertices[3][0];
+    let dim = regs[REG_TEXTURE0_DIMENSIONS];
     // Current equipment uses the same depth and textures as the status
     // bars. Its seven row backgrounds start at x221, beyond the rightmost
     // comparison delta (x216). Keep them with their native labels.
-    if x >= 221. || !attribute_quad(x, y, right, bottom, z, regs[REG_TEXTURE0_DIMENSIONS]) {
+    if x >= 221. || !attribute_quad(x, y, right, bottom, z, dim) {
         return;
     }
     position_bars(aspect, vertices, true);
+    hand_over(aspect, regs, vertices);
 }
 
 fn attribute_quad(x: f32, y: f32, right: f32, bottom: f32, z: f32, dim: u32) -> bool {
@@ -291,6 +348,9 @@ pub fn profile<const BOOK: bool>(
     use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
     if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
+    }
+    if !BOOK {
+        crate::ui::bars::drawn();
     }
     let [x, y, z, _] = vertices[0][0];
     // Registration draws the signed stat comparisons against a black
@@ -329,6 +389,56 @@ pub fn profile<const BOOK: bool>(
         return;
     }
     position_bars(aspect, vertices, false);
+    if !BOOK {
+        hand_over(aspect, regs, vertices);
+    }
+}
+
+// Leave a quad of the bars to the canvas, if it takes it.
+fn hand_over(aspect: f32, regs: &[u32], vertices: &mut [[zakuro_gpu::shader::Vec4; 16]]) {
+    use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
+    let dim = regs[REG_TEXTURE0_DIMENSIONS];
+    let textured = regs[REG_TEXTURE_CONFIG] & 1 != 0;
+    if crate::ui::bars::take(|| bar_piece(aspect, dim, textured, vertices)) {
+        let corner = vertices[0][0];
+        vertices.iter_mut().for_each(|v| v[0] = corner);
+    }
+}
+
+// The same quad on the canvas of host controls, in the middle of the screen.
+fn bar_piece(
+    aspect: f32,
+    dim: u32,
+    textured: bool,
+    vertices: &[[zakuro_gpu::shader::Vec4; 16]],
+) -> Option<crate::ui::bars::Piece> {
+    let (w, h) = crate::ui::extent(aspect);
+    let (w, h) = (w as f32, h as f32);
+    let place = |v: usize| {
+        let [x, y, ..] = vertices[v][0];
+        [
+            x * w / 400. - (w - 1280.) / 2.,
+            y * h / 240. - (h - 720.) / 2.,
+        ]
+    };
+    let ([l, t], [r, b]) = (place(0), place(3));
+    let from = if textured {
+        let size = [dim >> 16, dim & 0xffff].map(|v| v as f32);
+        let texel = |v: usize| [vertices[v][2][0] * size[0], vertices[v][2][1] * size[1]];
+        let ([u, v], [edge, end]) = (texel(0), texel(3));
+        // Nothing here is mirrored.
+        if edge <= u || end <= v {
+            return None;
+        }
+        Some((crate::ui::bars::sheet_of(dim, edge - u)?, [u, v, edge, end]))
+    } else {
+        None
+    };
+    Some(crate::ui::bars::Piece {
+        area: [l, t, r, b],
+        from,
+        colors: std::array::from_fn(|i| vertices[i][1]),
+    })
 }
 
 // Logical coordinates share the same 1280 x 720 safe area as the ledger.
@@ -354,6 +464,7 @@ fn position_bars(aspect: f32, vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], c
         (35., 192., 214., 266., 252., 268., 202.)
     };
     let start = top + h * line / 240.;
+    trim_plate(vertices);
     let y = vertices[0][0][1];
     // IV slides the five rows in from off screen at different speeds.
     // Moving the rows beside the vitals also moves their left clip edge.
@@ -430,6 +541,85 @@ mod profile_tests {
         quad[3][0] = [r, b, z / 256., 1.];
         profile::<false>(aspect, &regs, &vs, &mut quad);
         [quad[0][0][0], quad[0][0][1], quad[3][0][0], quad[3][0][1]]
+    }
+
+    #[test]
+    fn the_white_covers_the_whole_scene_and_nothing_else_moves() {
+        for shift in [0., 120.] {
+            let white = [-22. - shift, 33., 422. - shift, 219.];
+            let [x, top, right, end] = draw(WIDE, white, 127., [0., 0.], false);
+            assert_eq!([x, right], [white[0], white[2]]);
+            assert!(top <= 0. && end >= 240.);
+        }
+        for (bounds, z) in [
+            ([-22., 11., 422., 35.], 127.),
+            ([-25., 0., 425., 240.], 245.),
+            ([-22., 33., 422., 219.], 125.),
+            ([-22., 33., 422., 57.], 127.),
+        ] {
+            assert_eq!(draw(WIDE, bounds, z, [0., 0.], false), bounds);
+        }
+    }
+
+    #[test]
+    fn equip_has_no_navigation_band_and_white_to_the_edges() {
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        let quad = |[l, t, r, b]: [f32; 4], z: f32, v: f32| {
+            let mut quad = [[[0.; 4]; 16]; 4];
+            for (i, a) in quad.iter_mut().enumerate() {
+                let (x, y) = ([l, r][i & 1], [t, b][i >> 1]);
+                a[0] = [x, y, z / 256., 1.];
+                a[2] = [0., v / 256., 0., 1.];
+            }
+            quad
+        };
+        for z in [127., 255.] {
+            for top in [180., 219.] {
+                let mut band = quad([-22., top, 422., top + 16.], z, 24.);
+                outfit::<true>(WIDE, &regs, &vs, &mut band);
+                assert_eq!(band[0][0][0], band[3][0][0]);
+            }
+            let mut name = quad([-22., 11., 422., 35.], z, 0.);
+            let before = name;
+            outfit::<true>(WIDE, &regs, &vs, &mut name);
+            assert_eq!(name, before);
+            let mut white = quad([-22., 33., 422., 219.], z, 0.);
+            outfit::<true>(WIDE, &regs, &vs, &mut white);
+            assert!(white[0][0][1] <= 0. && white[3][0][1] >= 240.);
+        }
+        // The fitting room keeps both.
+        let mut band = quad([-22., 219., 422., 235.], 255., 24.);
+        let before = band;
+        outfit::<false>(WIDE, &regs, &vs, &mut band);
+        assert_eq!(band, before);
+    }
+
+    #[test]
+    fn plates_end_before_the_next_picture() {
+        for (area, uv) in [
+            ([-22., 38., 54., 55.], [62., 0., 138., 17.]),
+            ([9., 83., 163., 115.], [102., 70., 256., 102.]),
+            ([5., 64., 97., 82.], [0., 71., 92., 89.]),
+        ] {
+            let mut quad = [[[0.; 4]; 16]; 4];
+            for (i, a) in quad.iter_mut().enumerate() {
+                let (h, v) = (2 * (i & 1), 1 + (i & 2));
+                a[0] = [area[h], area[v], 40. / 256., 1.];
+                a[2] = [uv[h] / 256., uv[v] / 256., 0., 1.];
+            }
+            let before = quad;
+            trim_plate(&mut quad);
+            let cut = if uv[0] == 0. { 0. } else { 1. };
+            for (a, b) in before.iter().zip(quad) {
+                let cut = if a[0][0] == area[2] { cut } else { 0. };
+                assert_eq!(b[0], [a[0][0] - cut, a[0][1], a[0][2], 1.]);
+                assert_eq!(b[2][0], a[2][0] - cut / 256.);
+            }
+        }
     }
 
     #[test]
@@ -521,7 +711,7 @@ mod profile_tests {
                 quad[0][0] = [x, y, 35. / 256., 1.];
                 quad[3][0] = [x + 169., y + h, 35. / 256., 1.];
                 let before = quad;
-                outfit(aspect, &regs, &vs, &mut quad);
+                outfit::<false>(aspect, &regs, &vs, &mut quad);
                 assert_eq!(quad, before);
             }
         }
@@ -541,7 +731,7 @@ mod profile_tests {
                 quad[0][0] = [181., y, 40. / 256., 1.];
                 quad[3][0] = [216., y + 14., 40. / 256., 1.];
                 quad[0][2] = [9. / 256., 21. / 256., 0., 1.];
-                outfit(aspect, &regs, &vs, &mut quad);
+                outfit::<false>(aspect, &regs, &vs, &mut quad);
                 let [l, t, ..] = quad[0][0];
                 let [r, b, ..] = quad[3][0];
                 assert!(t >= 38. && b > t);
@@ -553,7 +743,7 @@ mod profile_tests {
             let mut weapons = [[[0.; 4]; 16]; 4];
             weapons[0][0] = [0., 199., 40. / 256., 1.];
             weapons[3][0] = [216., 218., 40. / 256., 1.];
-            outfit(aspect, &regs, &vs, &mut weapons);
+            outfit::<false>(aspect, &regs, &vs, &mut weapons);
             let [r, b, ..] = weapons[3][0];
             assert!(r * w as f32 / 400. - (w as f32 - 1280.) * 0.5 < 342.);
             assert!(

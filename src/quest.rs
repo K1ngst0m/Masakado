@@ -165,7 +165,7 @@ fn reward(m: &Memory, at: u32, repeat: bool) -> Option<String> {
     let qty = half(m, r + 4)?;
     match half(m, r)? {
         3 => Some(format!("{qty} Macca")),
-        1 => Some(format!("{} ×{qty}", item_name(m, id)?)),
+        1 => Some(format!("{} x{qty}", item_name(m, id)?)),
         4 => {
             // Sets are zero-based indices, including Recovery Set A.
             let (p, n) = table(m, 28, 1, 80)?;
@@ -250,7 +250,9 @@ impl Challenges {
                 // The type icon and unread tag coexist, even on the quest
                 // just accepted. NEW is cleared only after moving away.
                 new: flags & 32 != 0,
-                icon: if id >= 351 {
+                icon: if main {
+                    Some(32) // Its speech bubble, whatever the type.
+                } else if id >= 351 {
                     Some(50) // DL
                 } else {
                     crate::pages::byte(m, at + 6)

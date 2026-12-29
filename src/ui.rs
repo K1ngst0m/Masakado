@@ -1,17 +1,19 @@
 pub(crate) const MENU_FONT: &[u8] = include_bytes!("../engine/vendor/menu-font.ttf");
 mod apps;
+pub(crate) mod bars;
 mod book;
 mod camp;
 mod cards;
 mod change;
 mod choice;
-pub(crate) use choice::observe_dialogue;
+pub(crate) use choice::{fit_caption, fit_dialogue, observe_dialogue};
 mod combat;
 pub(crate) use combat::observe_battle;
 mod destinations;
 mod entrance;
 mod entry;
 mod fill;
+mod gear;
 mod growth;
 mod hints;
 mod ink;
@@ -26,14 +28,19 @@ mod prologue;
 mod reserve;
 mod roster;
 mod scene;
+mod scenery;
+pub(crate) use fade::{Kind, Sheet};
 pub(crate) use scene::{sheet, Region};
 mod crt;
+mod fade;
+mod glass;
 mod sharp;
 mod shop;
 mod skills;
 mod sprites;
 mod status;
 mod surface;
+mod tabs;
 pub(crate) use surface::{place, Surface};
 mod swap;
 mod title;
@@ -116,27 +123,59 @@ pub struct Ui {
     history_flash: crate::motion::Flash<3>,
     entrance: entrance::Entrance,
     popups: popup::Popups,
+    fade: fade::Fade,
+    /// The picture before is to stay, as the game has begun to close the page.
+    pub kept: bool,
     // The row of a menu that is on its way out.
     still: Option<usize>,
-    // The next keys lie on a dark bar of the game's own.
-    bare_keys: bool,
     // Show Back and OK beside the other keys, as the lower screen does.
     all_keys: bool,
+    /// Keys go in the lower screen's white frames, below a sheet's cards.
+    /// It is where their row begins.
+    framed: Option<i32>,
+    /// Ticks since such keys began to come up.
+    key_rise: Option<f32>,
+    /// The keys last seen under a list.
+    steady: Vec<Action>,
+    tabs: tabs::Tabs,
+    /// How much of their width the labels of keys keep, to fit a sheet.
+    squeeze: Option<f32>,
     // The pointer of the menu on show: its leftmost place, and how far it
     // was painted from there.
-    arrow: Option<(Box2, i32)>,
+    arrow: Option<(Box2, destinations::Motion, i32)>,
+    // Which of settings::TOWN_LISTS a town uses.
+    town_list: usize,
+    /// The view beside it, and whether that has to be painted again.
+    scenery: scenery::Scenery,
+    scenery_due: bool,
     departing: cards::Departing,
     effects_tail: u8,
     clearance: combat::Clearance,
     glow: [u8; 3],
     // The acting card's outline: its brightness, and whether one is drawn.
     pulse: u8,
+    // How bright the chosen battle command was drawn, and how far down.
+    beat: (u16, i32),
     outlined: bool,
     feedback: crate::battle::FeedbackQueue,
     impacts: cards::Impacts,
     // The guest faces on the canvas, to redraw at the window's resolution.
     sharp: Vec<sharp::Patch>,
     crt: crt::Crt,
+    openings: glass::Openings,
+    /// The part of the canvas the backdrop is yet to be laid under.
+    bare: Option<Box2>,
+    /// How wide the sheet beside a portrait is where it meets the margin
+    /// below, if it goes on there.
+    foot: Option<i32>,
+    /// What the game drew of the bars beside its portrait.
+    bars: Vec<bars::Piece>,
+    /// The next ones, and the frames they show from.
+    bars_due: std::collections::VecDeque<(u64, Vec<bars::Piece>)>,
+    /// A kind of gear, and the pictures of what L and R turn to from it.
+    gear_sides: (&'static str, [u16; 2]),
+    /// The edge of the raised row that a light runs along.
+    edge: Option<Box2>,
     tick: u64,
     // The list on the portraits and whose it is, and when it appeared.
     list_shown: Option<(usize, Vec<crate::battle::Entry>)>,
@@ -200,20 +239,37 @@ impl Ui {
             history_flash: Default::default(),
             entrance: Default::default(),
             popups: Default::default(),
+            fade: Default::default(),
+            kept: false,
             still: None,
-            bare_keys: false,
             all_keys: false,
+            framed: None,
+            key_rise: None,
+            steady: Vec::new(),
+            tabs: Default::default(),
+            squeeze: None,
             arrow: None,
+            town_list: crate::settings::TOWN_MIRRORED,
+            scenery: Default::default(),
+            scenery_due: false,
             departing: Default::default(),
             effects_tail: 0,
             clearance: Default::default(),
             glow: [0; 3],
             pulse: cards::PULSE_PEAK,
+            beat: (0, 0),
             outlined: false,
             feedback: Default::default(),
             impacts: Default::default(),
             sharp: Vec::new(),
             crt: Default::default(),
+            openings: Default::default(),
+            bare: None,
+            foot: None,
+            bars: Vec::new(),
+            bars_due: Default::default(),
+            gear_sides: Default::default(),
+            edge: None,
             tick: 0,
             list_shown: None,
             list_since: 0,
@@ -445,9 +501,6 @@ impl Ui {
         self.density = k;
     }
     /// Pixels of `layer` to a step of the grid.
-    pub fn zoom(&self) -> f32 {
-        self.canvas.zoom
-    }
     pub fn show_alignment(&mut self, enabled: bool) {
         self.hints_changed |= self.show_alignment != enabled;
         self.show_alignment = enabled;
@@ -464,6 +517,10 @@ impl Ui {
     pub fn toggle_minimap(&mut self) {
         self.close_minimap = !self.close_minimap;
         self.hints_changed = true;
+    }
+    pub fn town_list(&mut self, design: usize) {
+        self.hints_changed |= self.town_list != design;
+        self.town_list = design;
     }
     pub fn map_see_through(&mut self, enabled: bool, always: bool) {
         self.hints_changed |= self.sign.see_through != enabled;
@@ -497,6 +554,7 @@ impl Ui {
             None
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
+        self.animation[0] |= self.sample_bars(frame);
         self.animation[1] |= self
             .history_flash
             .sample(frame, status::history_intensity(view, m));
@@ -570,6 +628,9 @@ impl Ui {
                         crate::town::preview(title, id, self.art.pack.as_deref())
                     });
                 }
+                if self.scenery.sample(t.image, frame) {
+                    self.scenery_due = true;
+                }
                 (0x100000000 + u64::from(t.area), t.row)
             }
             View::Challenges(q) => (
@@ -598,10 +659,14 @@ impl Ui {
         };
         // Sample motion on every tick, including sparse screenshot runs
         // and dropped presentations. Latch the last unsent change.
+        if !matches!(view, View::Town(_)) {
+            self.scenery.leave();
+        }
         self.animation[0] |= self.motion.advance(context, row, frame);
         self.animation[1] |= self.list_motion.advance(list, entry, frame);
         self.animation[0] |= self.reveal.sample(view, frame);
         self.animation[0] |= self.popups.sample(view, frame);
+        self.animation[0] |= self.tabs.sample(view, frame);
         let actor = match view {
             View::Battle(b) => b.command_actor().map_or(usize::MAX, |actor| {
                 self.actor_fix
@@ -629,9 +694,12 @@ impl Ui {
         self.terrain.prepare(title, m, self.art.pack.as_deref());
         let members = match view {
             View::Status(v) => {
-                if let crate::status::Content::History { entries, first, .. } = &v.content {
-                    for &(id, _) in entries.iter().skip(*first).take(36) {
-                        self.art.prepare(title, id);
+                let next = v.turn.as_ref().and_then(|t| t.to.as_deref());
+                for v in std::iter::once(v).chain(next) {
+                    if let crate::status::Content::History { entries, first, .. } = &v.content {
+                        for &(id, _) in entries.iter().skip(*first).take(36) {
+                            self.art.prepare(title, id);
+                        }
                     }
                 }
                 if let crate::status::Content::Dismiss { unit, .. } = &v.content {
@@ -656,6 +724,14 @@ impl Ui {
                     self.art.prepare(title, h.species)
                 }
                 &c.members
+            }
+            // The Camp menu shows every demon at once. Have them ready, one
+            // at a time, rather than hold up its first frame.
+            View::Town(_) | View::Field(..) if frame.is_multiple_of(8) => {
+                if let Some(id) = crate::pages::owned(m).find(|&id| !self.art.has(id)) {
+                    self.art.prepare(title, id);
+                }
+                return;
             }
             _ => return,
         };
@@ -685,21 +761,17 @@ impl Ui {
         }
     }
     fn commands(&mut self, labels: &[String], selected: usize, battle: bool, enabled: bool) {
-        let step = if battle {
-            88
+        let (left, step) = if battle {
+            (combat::command_left(labels.len()), 88)
         } else {
-            161.min(1196 / labels.len().max(1) as i32)
-        };
-        let left = if battle {
-            1230 - step * labels.len() as i32
-        } else {
-            640 - step * labels.len() as i32 / 2
+            camp::command_columns(labels.len())
         };
         let y = if battle {
             527 - self.clearance.info_lift()
         } else {
             camp::COMMAND_END - 116
         };
+        self.beat = (cards::beat(self.tick), cards::dip(self.tick));
         for (i, label) in labels.iter().enumerate() {
             let active = i == selected;
             let x = left + step * i as i32;
@@ -708,10 +780,19 @@ impl Ui {
             let empty =
                 label == "Relic" && matches!(&self.previous, View::Camp(c) if c.relics_empty);
             let pressed = empty && self.hints.relic_press > 0;
-            let lift = if pressed { 0. } else { self.motion.lift(i) };
-            let side = 74 + (20. * lift).round() as i32;
+            // The guest's choice jumps to the next button at once.
+            let lift = f32::from(active && !pressed);
+            let alive = active && !empty;
+            let side = 74 + (if battle { 25. } else { 20. } * lift).round() as i32;
             let floor = y + 112;
-            let top = floor - side;
+            // The button and its icon bob; the word stays where it is.
+            let scale = if battle { 2.14 } else { 2. };
+            let bob = if alive {
+                ((cards::dip(self.tick) - 1) as f32 * scale).round() as i32
+            } else {
+                0
+            };
+            let top = floor - side + bob;
             let cx = x + step / 2;
             let box2 = [cx - side / 2, top, side, side];
             let (bank, n) = if battle {
@@ -720,19 +801,34 @@ impl Ui {
                 ("commandmenu", 34)
             };
             let opacity = if empty { 0.6 } else { 1. };
-            self.art
-                .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, opacity);
-            let size = 50 + (6. * lift).round() as i32;
+            if alive {
+                let light = cards::beat(self.tick);
+                self.art
+                    .lit_sprite(&mut self.canvas, bank, n + 1, box2, light);
+            } else {
+                self.art
+                    .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, opacity);
+            }
+            // Its icon and word rise with it there, but stay the same size.
+            let (size, icon) = if battle {
+                (50, floor - 70 - 13 * active as i32 + bob)
+            } else {
+                (50 + (6. * lift).round() as i32, top + 4)
+            };
             self.art.command(
                 &mut self.canvas,
                 label,
                 battle,
-                [cx - size / 2, top + 4, size, size],
+                [cx - size / 2, icon, size, size],
                 active,
             );
-            let width = 78 + (12. * lift).round() as i32;
-            let height = 26 + (4. * lift).round() as i32;
-            let bounds = [cx - width / 2, floor - height - 2, width, height];
+            let (width, height, rise) = if battle {
+                (78, 26, 4 * active as i32)
+            } else {
+                let width = 78 + (12. * lift).round() as i32;
+                (width, 26 + (4. * lift).round() as i32, 0)
+            };
+            let bounds = [cx - width / 2, floor - height - 2 - rise, width, height];
             if !self
                 .art
                 .caption(&mut self.canvas, label, battle, bounds, active)
@@ -754,6 +850,49 @@ impl Ui {
                 ))
             }
         }
+    }
+    // Only the chosen command changes as it pulses and bobs.
+    fn command_beat(&mut self, b: &crate::battle::Battle) {
+        let now = (cards::beat(self.tick), cards::dip(self.tick));
+        if b.mode != 1 || b.commands.is_empty() || now == self.beat {
+            return;
+        }
+        let y = (527 - self.clearance.info_lift()) as u32;
+        let left = combat::command_left(b.commands.len()).max(6) as u32;
+        let right = left + 88 * b.commands.len() as u32;
+        self.clear_patch([left - 6, y + 11, right + 6, y + 116]);
+        self.hits.retain(|(_, h)| !matches!(h, Intent::Battle(_)));
+        self.commands(&b.commands, b.row, true, true);
+    }
+    /// The same for Camp, whose buttons stand apart. The rest stays as it is.
+    fn camp_beat(&mut self, c: &crate::camp::Camp) {
+        let now = (cards::beat(self.tick), cards::dip(self.tick));
+        if now == self.beat
+            || c.targeting()
+            || c.stock.sort.is_some()
+            || c.row >= c.labels.len()
+            || c.empty_relic_selected()
+        {
+            return;
+        }
+        let (left, step) = camp::command_columns(c.labels.len());
+        let x = left + step * c.row as i32;
+        self.camp_commands(c, [x, x + step]);
+    }
+    /// Paint the commands of Camp over again, and send those columns on.
+    fn camp_commands(&mut self, c: &crate::camp::Camp, columns: [i32; 2]) {
+        let [l, r] = columns.map(|x| x.clamp(0, 1280) as u32);
+        let (top, end) = (camp::COMMAND_TOP as u32, camp::COMMAND_END as u32);
+        let columns = [l, top, r - l, end - top].map(|v| v as i32);
+        let [x, y, w, h] = place(columns, self.canvas.zoom).map(|v| v as u32);
+        self.damage = Some([[x, y, x + w, y + h]]);
+        self.revision += 1;
+        let area = [0, top as i32, 1280, (end - top) as i32];
+        let [_, top, wide, rows] = place(area, self.canvas.zoom).map(|v| v as usize);
+        self.canvas.data_mut()[top * wide * 4..(top + rows) * wide * 4].fill(0);
+        self.page(area);
+        self.hits.retain(|(_, h)| !matches!(h, Intent::Camp(_)));
+        self.commands(&c.labels, c.row, false, c.stock.phase != 0);
     }
     fn skill_rank(&mut self, right: i32, mid: i32, rank: u8) {
         if rank > 0 {
@@ -778,9 +917,6 @@ impl Ui {
                 0
             },
         );
-    }
-    fn inherited_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool) {
-        self.colored_row(entry, area, on, if on { LIME } else { 0x177711 });
     }
     fn colored_row(&mut self, entry: &crate::battle::Entry, area: Box2, on: bool, color: u32) {
         let [x, y, w, h] = area;
@@ -838,13 +974,17 @@ impl Ui {
             );
         }
     }
-    fn clear_patch(&mut self, bounds: [u32; 4]) {
+    fn clear_patch(&mut self, [l, t, r, b]: [u32; 4]) {
+        let bounds = [l, t, r - l, b - t].map(|v| v as i32);
+        let [x, y, w, h] = place(bounds, self.canvas.zoom).map(|v| v as u32);
+        let bounds = [x, y, x + w, y + h];
         self.damage = Some([bounds]);
         let [l, t, r, b] = bounds.map(|v| v as usize);
+        let wide = self.canvas.width() as usize;
         for row in self
             .canvas
             .data_mut()
-            .chunks_exact_mut(1280 * 4)
+            .chunks_exact_mut(wide * 4)
             .take(b)
             .skip(t)
         {
@@ -856,7 +996,10 @@ impl Ui {
         self.tick = frame;
         let [buttons, grid] = std::mem::take(&mut self.animation);
         let sign_changed = self.sign.changed();
-        let moving = buttons || grid || sign_changed;
+        // Coming in, a town is painted whole.
+        let scene = std::mem::take(&mut self.scenery_due) && matches!(view, View::Town(_));
+        let whole = self.popups.opened(popup::Kind::Town) >= popup::Kind::Town.full();
+        let moving = buttons || grid || sign_changed || (scene && !whole);
         let old_glow = self.glow;
         self.glow = self.ally_since.map_or(self.target_light, |start| {
             crate::targets::Targets::glow(frame.saturating_sub(start))
@@ -894,14 +1037,7 @@ impl Ui {
                     return;
                 }
                 View::Camp(c) if buttons && !c.labels.is_empty() && c.stock.sort.is_none() => {
-                    let (top, end) = (camp::COMMAND_TOP as u32, camp::COMMAND_END as u32);
-                    self.damage = Some([[0, top, 1280, end]]);
-                    self.revision += 1;
-                    let range = top as usize * 1280 * 4..end as usize * 1280 * 4;
-                    self.canvas.data_mut()[range.clone()]
-                        .copy_from_slice(&self.panel.backdrop.data()[range]);
-                    self.hits.retain(|(_, h)| !matches!(h, Intent::Camp(_)));
-                    self.commands(&c.labels, c.row, false, c.stock.phase != 0);
+                    self.camp_commands(c, [0, 1280]);
                     return;
                 }
                 _ => (),
@@ -911,7 +1047,22 @@ impl Ui {
             if let View::Shop(v) = view {
                 self.shop_shine(v, true);
             }
+            self.damage = self.damage.filter(|_| !scene);
             self.step_arrow();
+            if scene {
+                self.step_scenery();
+            }
+            match view {
+                View::Battle(b) => self.command_beat(b),
+                View::Camp(c) => self.camp_beat(c),
+                View::Apps(_)
+                | View::Inventory(_)
+                | View::Challenges(_)
+                | View::Skills(_)
+                | View::Status(_) => self.step_light(),
+                View::Shop(v) if v.equipment => self.step_light(),
+                _ => (),
+            }
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
                     if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
@@ -958,6 +1109,9 @@ impl Ui {
         self.canvas.restart(zoom);
         self.sharp.clear();
         self.crt.clear();
+        self.drop_openings();
+        self.foot = None;
+        self.edge = None;
         self.hits.clear();
         self.secondary.clear();
         self.hint_hits.clear();
@@ -1094,20 +1248,28 @@ impl Ui {
                 out.draw_pixmap(0, 0, tile.as_ref(), &paint, transform, None);
             }
         }
-        if self.previous != View::Hidden {
-            let layer = self.layer();
+        for sheet in self.sheets() {
+            let layer = sheet.pixels;
             let (x, y) = (
                 ((width - layer.width()) / 2) as i32,
-                ((height - layer.height()) / 2) as i32 + self.battle_inset(),
+                ((height - layer.height()) / 2) as i32 + sheet.inset,
             );
-            out.draw_pixmap(
-                x,
-                y,
-                layer.as_ref(),
-                &PixmapPaint::default(),
-                Transform::identity(),
-                None,
-            );
+            let (lw, lh) = (layer.width(), layer.height());
+            let whole = |s: fade::Squares| s.areas().collect();
+            let areas = sheet.squares.map_or(vec![sheet.area], whole);
+            let at = |part: f32, of: u32| (part * of as f32).round() as u32;
+            let paint = PixmapPaint {
+                opacity: sheet.opacity,
+                ..Default::default()
+            };
+            for [l, t, r, b] in areas {
+                let (l, t, r, b) = (at(l, lw), at(t, lh), at(r, lw), at(b, lh));
+                let (left, top) = (l as i32, t as i32);
+                let area = tiny_skia::IntRect::from_xywh(left, top, r - l, b - t).unwrap();
+                let tile = layer.clone_rect(area).unwrap();
+                let (x, y) = (x + left, y + top);
+                out.draw_pixmap(x, y, tile.as_ref(), &paint, Transform::identity(), None);
+            }
         }
         if (ow, oh) == (width, height) {
             return out;

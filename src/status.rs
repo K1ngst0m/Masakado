@@ -7,7 +7,7 @@ use crate::{
     shop::Item,
     stock::{Cell, Stock},
 };
-use zakuro_core::memory::Memory;
+use zakuro_core::{memory::Memory, services::hid::PadState as Pad};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
@@ -17,6 +17,16 @@ pub struct Status {
     pub help: [String; 2],
     pub row: usize,
     pub content: Content,
+    /// While it makes way for another tab.
+    pub turn: Option<Turn>,
+}
+/// L or R was pressed on a tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    /// To the one on its left.
+    pub back: bool,
+    /// The next one, once the game has it ready.
+    pub to: Option<Box<Status>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
@@ -158,6 +168,7 @@ impl Status {
             }
         };
         Some(Self {
+            turn: None,
             tag: if answers.is_empty() {
                 "delete_prompt"
             } else {
@@ -283,6 +294,7 @@ impl Status {
                 Vec::new()
             };
             return Some(Self {
+                turn: None,
                 tag: "status_sort",
                 name: "Sort".into(),
                 help,
@@ -302,6 +314,7 @@ impl Status {
             || byte(m, h + 0x3fc)? != 0
         {
             return Some(Self {
+                turn: None,
                 tag: "status_transition",
                 row,
                 name,
@@ -316,6 +329,7 @@ impl Status {
             help[0] = "Select whose status to view.".to_string();
         }
         Some(Self {
+            turn: None,
             tag,
             name,
             keys,
@@ -354,6 +368,7 @@ impl Status {
         }
         let ready = tab == 0 && !matches!(m.plain_read32(h + 0x400)?, 1 | 2);
         Some(Self {
+            turn: None,
             tag: if ready {
                 "enemy_status"
             } else {
@@ -485,6 +500,7 @@ impl Status {
             }
         };
         Some(Self {
+            turn: None,
             tag,
             name: String::new(),
             keys,
@@ -538,6 +554,7 @@ impl Status {
             normal_attack_help(m)
         };
         Some(Self {
+            turn: None,
             tag: if matches!(action, Exchange::Summon | Exchange::Delete) {
                 match (action, transition, grid.sort.is_some()) {
                     (_, true, _) => "status_transition",
@@ -750,6 +767,7 @@ impl Status {
         };
         let changing = matches!(m.plain_read32(h + 0x400)?, 1 | 2);
         Some(Self {
+            turn: None,
             tag: if changing { "status_transition" } else { tag },
             row,
             name,
@@ -757,6 +775,57 @@ impl Status {
             help,
             content,
         })
+    }
+}
+
+impl Content {
+    /// The game's number of a tab, and what the keys to it are called.
+    pub fn tab(&self) -> Option<(u8, &'static str)> {
+        match self {
+            Self::Roster { .. } => Some((0, "All")),
+            Self::Skills { .. } => Some((1, "Skill")),
+            Self::Equipment(_) => Some((2, "Equip")),
+            Self::History { .. } => Some((4, "History")),
+            Self::Profile { .. } => Some((5, "Profile")),
+            _ => None,
+        }
+    }
+}
+
+impl Status {
+    /// Note the tab that takes over from `before`, whose picture stays on
+    /// this until the game lets go of it.
+    pub fn follow(&mut self, m: &Memory, before: &Self, next: Option<Box<Self>>) {
+        let tab = ptr(m, 0x44e190).and_then(|h| byte(m, h + 0x3fc));
+        if let Some(tab) = tab {
+            self.turn_to(tab, before, next);
+        }
+        if let Some(to) = self.turn.as_mut().and_then(|t| t.to.as_mut()) {
+            if let Some(View::Actions(keys)) = read_actions(m, true) {
+                to.keys = keys;
+            }
+        }
+    }
+
+    fn turn_to(&mut self, tab: u8, before: &Self, next: Option<Box<Self>>) {
+        self.turn = None;
+        if self.tag != "status_transition" || !self.content.tab().is_some_and(|t| t.0 != tab) {
+            return;
+        }
+        let label = ["All", "Skill", "Equip", "", "History", "Profile"].get(usize::from(tab));
+        let key = |pad| {
+            let mut keys = before.keys.iter();
+            keys.any(|a| a.0 == pad && Some(&a.1) == label)
+        };
+        let back = match &before.turn {
+            Some(turn) => turn.back,
+            None => key(Pad::L) && !key(Pad::R),
+        };
+        let ready = |v: &Box<Self>| v.content.tab().is_some_and(|t| t.0 == tab);
+        self.turn = Some(Turn {
+            back,
+            to: next.filter(ready),
+        });
     }
 }
 

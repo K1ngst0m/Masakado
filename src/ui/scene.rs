@@ -46,8 +46,8 @@ impl Ui {
     }
 
     pub(crate) fn regions(&self) -> Vec<Region> {
-        let [w, h] = self.viewport;
-        let (top, left) = ((720 - h) / 2, (1280 - w) / 2);
+        let h = self.viewport[1];
+        let top = (720 - h) / 2;
         let mut out = Vec::new();
         let mut add = |source, dest| out.push(Region { source, dest });
         match &self.previous {
@@ -94,20 +94,8 @@ impl Ui {
                 );
             }
             View::Apps(v) if matches!(v.mode, 4 | 7) => {
-                add([0, 163, 400, 77], [0, 474, 1280, 246]);
-            }
-            View::Files { .. } => {
-                // Retain the complete preview above two selectable files.
-                // Extend only the outermost background column in the margins.
-                let height = 598 - top;
-                let width = (height * 400 + 112) / 224;
-                let x = (1280 - width) / 2;
-                add([399, 0, 1, 224], [left, top, x - left, height]);
-                add([0, 0, 400, 224], [x, top, width, height]);
-                add(
-                    [399, 0, 1, 224],
-                    [x + width, top, 1280 - left - (x + width), height],
-                );
+                let [x, y, w, h] = self.speech_box();
+                add([0, 163, 400, 77], [x, y, w, h]);
             }
             // Profile layers are arranged at draw time before the portrait,
             // ribbons, attributes and caption become a single texture.
@@ -249,13 +237,18 @@ impl Ui {
     ) {
         // One heading for the operation, with the two records aligned below
         // the portrait. Keep the offset common to art and click rectangles.
+        // They cover the foot of the preview, which keeps its size and place
+        // while they rise from below.
+        let away = 1. - self.popups.opened(popup::Kind::Files) as f32 / popup::Popups::PAGE as f32;
+        let rise = 122. * away * away;
+        self.canvas.shift = [0, (rise * self.canvas.zoom).round() as i32];
         self.rect([0, 598, 1280, 122], 0x101010, 255);
         for (i, slot) in slots.iter().enumerate() {
             let x = 15 + 633 * i as i32;
             // The whole card rises together, by whole pixels.
             let y = 615;
             let lift = 9. * self.motion.lift(i);
-            self.canvas.shift = [0, -(lift * self.canvas.zoom).round() as i32];
+            self.canvas.shift = [0, ((rise - lift) * self.canvas.zoom).round() as i32];
             let on = row == i;
             let area = [x, y, 617, 100];
             self.rect(area, 0xf3efc7, 255);
@@ -398,6 +391,34 @@ mod tests {
                 step: frame as u8,
             };
         }
+    }
+
+    #[test]
+    fn files_rise_over_a_preview_that_never_changes_size() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let view = View::Files {
+            slots: vec![None, None],
+            row: 0,
+            saving: false,
+            empty: String::new(),
+        };
+        let mut tops = Vec::new();
+        for frame in 1..=20 {
+            ui.animation[0] |= ui.popups.sample(&view, frame);
+            ui.inspect(frame, &view, true, Pad::empty());
+            ui.update(&view, frame, None);
+            assert!(ui.regions().is_empty());
+            // The first row of the strip behind the slots.
+            let row = ui.canvas.width() as usize * 4;
+            let half = ui.canvas.data().len() / row / 2;
+            let strip = ui.canvas.data()[half * row..].chunks_exact(row);
+            tops.push(strip.take_while(|line| line[3] == 0).count());
+            // A click lands where the slot settles.
+            assert_eq!(ui.hit((0.8, 0.9), true), Some(Intent::Files(1)));
+        }
+        assert!(tops.is_sorted_by(|a, b| a >= b), "{tops:?}");
+        assert!(tops[0] > tops[4] && tops[4] > tops[19], "{tops:?}");
+        assert_eq!(tops[19], 598 - 360);
     }
 
     #[test]

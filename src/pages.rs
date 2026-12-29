@@ -435,6 +435,14 @@ pub(crate) fn unit(m: &Memory, s: u32, index: u8) -> Option<Hero> {
     }
 }
 
+/// The species of Flynn, and of the demons with him or in stock.
+pub(crate) fn owned(m: &Memory) -> impl Iterator<Item = u16> + '_ {
+    let stock = ptr(m, 0x43e2ac)
+        .into_iter()
+        .flat_map(move |s| (0..24).filter_map(move |i| unit(m, s, i)));
+    Hero::read(m).into_iter().chain(stock).map(|h| h.species)
+}
+
 pub(crate) fn party(m: &Memory) -> Option<Vec<(usize, Hero)>> {
     let mut members = vec![(0, Hero::read(m)?)];
     let s = ptr(m, 0x43e2ac)?;
@@ -458,6 +466,11 @@ pub struct Apps {
     pub help: [String; 2],
     pub sort: Option<usize>,
     pub mode: u32,
+    /// Whether the speech box on the upper screen is open, without its own
+    /// way in and out.
+    pub speaking: bool,
+    /// Whether it carries the tag that points to the lower screen.
+    pub tagged: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct App {
@@ -521,6 +534,8 @@ pub fn apps(m: &Memory) -> Option<View> {
         None
     };
     let help = [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?];
+    let speech = crate::game::speech(m).filter(|_| matches!(mode, 4 | 7));
+    let [open, over] = speech.unwrap_or_default();
     Some(View::Apps(Apps {
         confirm,
         points,
@@ -531,6 +546,8 @@ pub fn apps(m: &Memory) -> Option<View> {
         help,
         sort,
         mode,
+        speaking: open,
+        tagged: mode == 4 && over,
     }))
 }
 

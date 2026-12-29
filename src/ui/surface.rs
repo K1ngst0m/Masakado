@@ -122,6 +122,14 @@ pub(super) fn scales(view: &View) -> bool {
             | View::FileTransfer { .. }
             | View::Title { .. }
             | View::Choice { .. }
+            | View::Camp(_)
+            | View::Inventory(_)
+            | View::Challenges(_)
+            | View::Apps(_)
+            | View::PlayLog(_)
+            | View::Skills(_)
+            | View::Status(_)
+            | View::RosterExit { .. }
     )
 }
 

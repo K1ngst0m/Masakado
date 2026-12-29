@@ -54,6 +54,8 @@ pub struct Settings {
     pub modern_battle_ui: bool,
     // Which of CRT_SPEEDS the lines and dots on the battle cards move at.
     pub crt_speed: usize,
+    // Which of TOWN_LISTS the towns' destinations are drawn as.
+    pub town_list: usize,
     pub camera: mido::camera::Settings,
     pub volume: u8,
     pub mute: bool,
@@ -77,6 +79,7 @@ impl Default for Settings {
             map_always_see_through: false,
             modern_battle_ui: false,
             crt_speed: CRT_NORMAL,
+            town_list: TOWN_MIRRORED,
             camera: Default::default(),
             volume: 100,
             mute: false,
@@ -126,6 +129,11 @@ impl Settings {
         if let Some(name) = d.get("crt_speed").and_then(|v| v.as_str()) {
             if let Some(i) = CRT_SPEEDS.iter().position(|s| s.0 == name) {
                 p.crt_speed = i;
+            }
+        }
+        if let Some(name) = d.get("town_list").and_then(|v| v.as_str()) {
+            if let Some(i) = TOWN_LISTS.iter().position(|s| *s == name) {
+                p.town_list = i;
             }
         }
         p.camera.free_camera = flag("free_camera").unwrap_or(true);
@@ -221,6 +229,9 @@ impl Settings {
         if old.crt_speed != self.crt_speed {
             d["crt_speed"] = value(CRT_SPEEDS[self.crt_speed].0);
         }
+        if old.town_list != self.town_list {
+            d["town_list"] = value(TOWN_LISTS[self.town_list]);
+        }
         if old.interpolation != self.interpolation {
             d["interpolation"] = value(self.interpolation);
         }
@@ -276,6 +287,7 @@ pub enum Row {
     FontRendering,
     MapOverlap,
     CrtSpeed,
+    TownList,
     Volume,
     Mute,
     Camera,
@@ -310,7 +322,11 @@ pub const CRT_SPEEDS: [(&str, f32); 5] = [
     ("Fast", 1.5),
 ];
 pub const CRT_NORMAL: usize = 2;
-pub const ROWS: [Row; 15] = [
+// A: as on the lower screen. B: the same, mirrored. C: its rows in a frame.
+// D: Camp's glossy rows.
+pub const TOWN_LISTS: [&str; 4] = ["A", "B", "C", "D"];
+pub const TOWN_MIRRORED: usize = 1;
+pub const ROWS: [Row; 16] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
@@ -319,6 +335,7 @@ pub const ROWS: [Row; 15] = [
     Row::FontRendering,
     Row::MapOverlap,
     Row::CrtSpeed,
+    Row::TownList,
     Row::Volume,
     Row::Mute,
     Row::Camera,
@@ -592,6 +609,10 @@ impl Menu {
                 let next = p.crt_speed as i32 + if delta < 0 { -1 } else { 1 };
                 p.crt_speed = next.rem_euclid(CRT_SPEEDS.len() as i32) as usize;
             }
+            Row::TownList => {
+                let next = p.town_list as i32 + if delta < 0 { -1 } else { 1 };
+                p.town_list = next.rem_euclid(TOWN_LISTS.len() as i32) as usize;
+            }
             Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
             Row::Mute => p.mute = !p.mute,
             Row::Camera if accept => {
@@ -667,7 +688,10 @@ mod tests {
             ("modern_battle_ui = true", true),
             ("skills_on_portraits = true", false),
             ("skills_on_portraits = false", true),
-            ("modern_battle_ui = false\nskills_on_portraits = false", false),
+            (
+                "modern_battle_ui = false\nskills_on_portraits = false",
+                false,
+            ),
         ] {
             fs::write(data.join("settings.toml"), contents)?;
             assert_eq!(Settings::load(data)?.modern_battle_ui, modern, "{contents}");
@@ -734,6 +758,27 @@ mod tests {
         menu.prefs.save_changes(saved, data)?;
         assert_eq!(Settings::load(data)?, original);
         assert_eq!(document(data)?["font_rendering"].as_str(), Some("original"));
+        Ok(())
+    }
+    #[test]
+    fn town_lists_go_round_and_are_kept() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path();
+        let start = Settings::load(data)?;
+        assert_eq!(TOWN_LISTS[start.town_list], "B");
+        let mut menu = Menu::new(start, true);
+        menu.index = ROWS.iter().position(|&r| r == Row::TownList).unwrap();
+        let mut saved = start;
+        for name in ["C", "D", "A", "B"] {
+            menu.apply(Command::Right);
+            menu.prefs.save_changes(saved, data)?;
+            saved = Settings::load(data)?;
+            assert_eq!(TOWN_LISTS[saved.town_list], name);
+        }
+        menu.apply(Command::Left);
+        assert_eq!(TOWN_LISTS[menu.prefs.town_list], "A");
+        fs::write(data.join("settings.toml"), "town_list='Z'\n")?;
+        assert_eq!(Settings::load(data)?, start);
         Ok(())
     }
     #[test]
@@ -829,7 +874,7 @@ mod tests {
         assert!(menu.apply(Confirm).is_none());
         assert!(menu.confirm);
         // Pick the underlying row outside the modal button bounds.
-        assert!(menu.click(442, TOP + menu.row_height() * 11).is_none());
+        assert!(menu.click(442, TOP + menu.row_height() * 12).is_none());
         assert!(menu.apply(Confirm).is_none());
         assert!(!menu.confirm);
         menu.apply(Confirm);

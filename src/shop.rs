@@ -286,13 +286,20 @@ impl Shop {
             Some(View::Actions(a)) => a,
             _ => vec![],
         };
+        let mut equipped = Item::equipped(m, s, k);
+        if let Some(worn) = &mut equipped {
+            worn.worn = true;
+            for item in &mut items {
+                item.worn = item.id == worn.id;
+            }
+        }
         let mut page = Self {
             tag: "equipment",
             equipment: true,
             title: GEAR[k],
             money: m.plain_read32(s + 0x8c)?,
             items,
-            equipped: Item::equipped(m, s, k),
+            equipped,
             row: row as usize,
             start: start as usize,
             count: count as usize,
@@ -649,15 +656,39 @@ mod tests {
         page.equipped = page.items.first().cloned();
         page.equipped.as_mut().unwrap().power = Some(80);
         ui.update(&View::Shop(page.clone()), 5, None);
-        assert_eq!(at(&ui, 21., 318.), None);
+        // The piece being worn, the columns' names, and then the list.
+        assert_eq!(at(&ui, 21., 305.), None);
         assert_eq!(at(&ui, 21., 336.), None);
         assert_eq!(at(&ui, 21., 355.), Some(Intent::Move(1)));
-        assert_eq!(at(&ui, 11., 579.), None);
-        assert_eq!(at(&ui, 11., 580.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 11., 569.), None);
+        assert_eq!(at(&ui, 11., 570.), Some(Intent::Move(10)));
         assert_eq!(at(&ui, 668., 580.), None);
         assert_eq!(at(&ui, 667., 580.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 516., 604.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 516., 605.), None);
+        assert_eq!(at(&ui, 516., 605.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 516., 606.), None);
+        // Nothing lies in the way of the light, which is painted by itself:
+        // once it has gone all the way along, the page is as it was.
+        for (n, len) in [10, 4].into_iter().enumerate() {
+            page.items.truncate(len);
+            page.items.iter_mut().for_each(|i| i.worn = true);
+            page.row = len - 1;
+            let view = View::Shop(page.clone());
+            let start = 1000 * (n as u64 + 1);
+            let mut run = |ticks: std::ops::RangeInclusive<u64>| {
+                for tick in ticks {
+                    ui.inspect(start + tick, &view, false, Pad::empty());
+                    ui.update(&view, start + tick, None);
+                }
+                ui.layer().data().to_vec()
+            };
+            let first = run(0..=40);
+            assert!(run(41..=80) != first);
+            assert!(run(81..=168) == first);
+            let mut again = Ui::new(None, 1.6).unwrap();
+            again.inspect(start + 40, &view, false, Pad::empty());
+            again.update(&view, start + 40, None);
+            assert!(again.layer().data() == &first[..]);
+        }
         page.equipment = false;
         page.fitting = true;
         page.row = 0;

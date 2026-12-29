@@ -1,38 +1,6 @@
 use super::{destinations::Look, ink::Strike, *};
 
-// Derive every numeric cell from the stationary right edge. A selected row
-// extends to the left, without moving its numbers or the comparison above it.
-#[derive(Clone, Copy)]
-struct Columns {
-    width: i32,
-    stat: i32,
-    change: i32,
-    value: i32,
-}
-
-impl Columns {
-    fn for_shop(v: &crate::shop::Shop) -> Self {
-        let fitting = v.fitting || v.equipment;
-        let guns = v.items.iter().any(|i| i.gun_range.is_some());
-        // Swords in Equip already use the last value field for the change.
-        // Gun target/hits and shop prices need an independent column.
-        let compare = fitting
-            && v.equipped.as_ref().is_some_and(|e| e.power.is_some())
-            && (!v.equipment || guns);
-        Self {
-            width: if fitting { 648 } else { 498 },
-            stat: if fitting { 96 } else { 66 },
-            change: if compare { 90 } else { 0 },
-            value: if fitting { 146 } else { 120 },
-        }
-    }
-
-    fn stat_left(self, right: i32) -> i32 {
-        right - 69 - self.value - self.change - self.stat
-    }
-}
-
-fn change(value: u32, equipped: u32) -> String {
+pub(super) fn change(value: u32, equipped: u32) -> String {
     match i64::from(value) - i64::from(equipped) {
         0 => "0".into(),
         delta => format!("{delta:+}"),
@@ -43,10 +11,10 @@ fn change(value: u32, equipped: u32) -> String {
 /// far one of its pixels reaches each way.
 #[derive(Clone, Copy)]
 pub(super) struct Lower {
-    x: i32,
-    y: i32,
-    wide: f32,
-    tall: f32,
+    pub x: i32,
+    pub y: i32,
+    pub wide: f32,
+    pub tall: f32,
 }
 
 // Beside the merchant.
@@ -72,7 +40,7 @@ impl Lower {
     }
 
     /// The same place, for a picture that has to keep its shape.
-    fn mark(self, l: f32, t: f32, r: f32, b: f32) -> Box2 {
+    pub fn mark(self, l: f32, t: f32, r: f32, b: f32) -> Box2 {
         let [x, y, w, h] = self.at(l, t, r, b);
         let own = ((r - l) * self.tall).round() as i32;
         [x + (w - own) / 2, y, own, h]
@@ -183,69 +151,12 @@ impl Reveal {
     }
 }
 
-/// Where the keys under the fitting page go, and whether the game's dark bar,
-/// 219 to 233 rows down its picture, is all behind them. It moves with the
-/// height of the picture, but the page above the keys does not.
-fn key_shelf(height: i32) -> (i32, bool) {
-    let at = |row: i32| 360 - height / 2 + row * height / 240;
-    let (top, end) = (at(219), at(233));
-    let y = ((top + end) / 2 - 20).clamp(674, 680);
-    (y, top <= y + 1 && y + 39 <= end)
-}
-
 fn x_end(o: Lower) -> i32 {
     let [x, _, w, _] = o.at(0., 0., 320., 1.);
     x + w
 }
 
 impl Ui {
-    fn shop_quantity(
-        &mut self,
-        x: i32,
-        y: i32,
-        width: i32,
-        quote: crate::shop::Quote,
-        editable: bool,
-    ) {
-        self.rect([x, y, width, 59], INK, 249);
-        let offset = (width - 520) / 2;
-        self.iv_text([x + 12, y + 15, 176, 30], PAPER, "Quantity", 0.);
-        self.iv_number(
-            [x + offset + 305, y + 11, 107, 36],
-            PAPER,
-            &format!("{}/{}", quote.amount, quote.limit),
-            0.5,
-        );
-        if editable {
-            for (dx, icon, key) in [(202, "−", Pad::DOWN), (425, "+", Pad::UP)] {
-                let b = [x + offset + dx, y + 4, 85, 51];
-                self.rect(b, 0xffa600, 255);
-                self.text(b, INK, 36., icon);
-                self.hits.push((b, Intent::Key(key)));
-            }
-        }
-    }
-    fn shop_help(&mut self, x: i32, y: i32, width: i32, lines: &[String; 2]) {
-        let count = if !lines[1].is_empty() {
-            2
-        } else if !lines[0].is_empty() {
-            1
-        } else {
-            return;
-        };
-        let height = 7 + count * 28;
-        self.silver_paper([x, y, width, height]);
-        self.rect([x + 6, y, 3, height - 1], 0xffa400, 255);
-        for (j, line) in lines.iter().take(count as usize).enumerate() {
-            self.iv_text(
-                [x + 16, y + 4 + j as i32 * 28, width - 29, 26],
-                0x151515,
-                line,
-                0.,
-            );
-        }
-    }
-
     // The lower screen's help under its menus: fine stripes, darker at both
     // ends, and dark letters set wide.
     fn striped_help(&mut self, [x, y, w]: [i32; 3], lines: &[String; 2]) {
@@ -311,211 +222,8 @@ impl Ui {
 
     // A raised row extends left. Prices, comparison values and quantities
     // stay anchored to the same columns through the transaction.
-    fn shop_line(
-        &mut self,
-        b: Box2,
-        item: &crate::shop::Item,
-        cols: Columns,
-        active: bool,
-        page: &crate::shop::Shop,
-        summary: bool,
-    ) {
-        let equipment = page.equipment;
-        let equipped = page.equipped.as_ref().filter(|_| !summary);
-        let [x, y, w, h] = b;
-        let r = x + w;
-        let stat_x = cols.stat_left(r);
-        let value_x = r - 69 - cols.value;
-        let top = y + (h - 24) / 2;
-        let foreground = if active { 0xffffff } else { 0x131313 };
-        if active {
-            self.rect(b, 0, 255);
-            self.rect([x, y + h - 2, w, 2], 0xe1000a, 255);
-        } else {
-            if summary {
-                self.rect(b, 0xff9c00, 255);
-            } else {
-                self.rect([x, y + h - 1, w, 1], 0xffffff, 218);
-                self.rect([x, y + h - 2, w, 1], 0x363636, 90);
-            }
-            if item.power.is_some() {
-                self.rect([stat_x, y, cols.stat, h], 0, 29);
-            }
-            self.rect([r - 69, y, 69, h], 0, 29);
-        }
-        let badge = if item.new {
-            self.art.sprite(
-                &mut self.canvas,
-                "quest",
-                0,
-                151,
-                [x - 2, top + 3, 55, 18],
-                1.,
-            );
-            self.art
-                .sprite(&mut self.canvas, "quest", 0, 150, [x, top + 4, 45, 16], 1.);
-            54
-        } else if item.worn {
-            self.iv_name(
-                [x + 3, top + 1, 20, 22],
-                if active { LIME } else { 0x006836 },
-                "E",
-                0.5,
-            );
-            25
-        } else {
-            6
-        };
-        self.art.sprite(
-            &mut self.canvas,
-            "icon",
-            1,
-            item.icon,
-            [x + badge, top, 24, 24],
-            1.,
-        );
-        let left = x + badge + 27;
-        let end = if item.power.is_some() {
-            stat_x - 4
-        } else {
-            value_x - 1
-        };
-        self.iv_name([left, top + 1, end - left, 22], foreground, &item.name, 0.);
-        let color = |v: u32, base: Option<u32>| match v.cmp(&base.unwrap_or(v)) {
-            std::cmp::Ordering::Less => {
-                if active {
-                    0xff4838
-                } else {
-                    0xe20000
-                }
-            }
-            std::cmp::Ordering::Greater => {
-                if active {
-                    0x85ff00
-                } else {
-                    0x008132
-                }
-            }
-            _ => foreground,
-        };
-        let armor = equipment && item.armor.is_some();
-        let stat = |v: &crate::shop::Item| {
-            if armor {
-                v.armor.map(|a| u32::from(a[0]))
-            } else {
-                v.power
-            }
-        };
-        let current = equipped.and_then(stat);
-        let number_h = if page.fitting || equipment {
-            (h - 3).clamp(21, 29)
-        } else {
-            24
-        };
-        let number_top = y + (h - number_h) / 2;
-        if let Some(n) = stat(item) {
-            self.iv_number(
-                [stat_x + 6, number_top, cols.stat - 12, number_h],
-                color(n, current),
-                &n.to_string(),
-                1.,
-            );
-            if let Some(base) = current.filter(|_| cols.change != 0) {
-                // Compare the two weapon records. The top Gun readout is
-                // IV's live total and includes the equipped ammunition.
-                self.iv_number(
-                    [
-                        stat_x + cols.stat + 6,
-                        number_top,
-                        cols.change - 12,
-                        number_h,
-                    ],
-                    color(n, current),
-                    &change(n, base),
-                    1.,
-                );
-            }
-        }
-        let amount = [value_x + 6, top, cols.value - 14, 24];
-        if let Some((scope, hits)) = item.gun_range.as_ref().filter(|_| equipment) {
-            self.iv_name(
-                [value_x + 2, top + 1, cols.value - 48, 22],
-                foreground,
-                scope,
-                0.5,
-            );
-            self.iv_number([r - 113, top, 42, 24], foreground, hits, 0.5);
-        } else if let Some([_, mp]) = item.armor.filter(|_| armor) {
-            self.iv_number(
-                amount,
-                color(
-                    mp.into(),
-                    equipped.and_then(|v| v.armor).map(|a| a[1].into()),
-                ),
-                &mp.to_string(),
-                1.,
-            );
-        } else if !summary {
-            if equipment {
-                if let (Some(power), Some(base)) = (item.power, current) {
-                    self.iv_number(
-                        [value_x + 6, number_top, cols.value - 14, number_h],
-                        color(power, current),
-                        &change(power, base),
-                        1.,
-                    );
-                }
-            } else {
-                let amount = if item.promotion && !page.sale {
-                    // Keep the price right aligned even when NEW and SALE coexist.
-                    let bx = value_x + 2;
-                    let by = top + 3;
-                    if self
-                        .art
-                        .sprite(&mut self.canvas, "shop", 0, 148, [bx, by, 55, 18], 1.)
-                    {
-                        self.art.sprite(
-                            &mut self.canvas,
-                            "shop",
-                            0,
-                            150,
-                            [bx + 1, by + 1, 53, 16],
-                            1.,
-                        );
-                        self.art.sprite(
-                            &mut self.canvas,
-                            "shop",
-                            0,
-                            147,
-                            [bx + 10, by + 3, 40, 12],
-                            1.,
-                        );
-                    } else {
-                        self.rect([bx, by, 55, 18], 0xef1821, 255);
-                        self.iv_name([bx, by, 55, 18], PAPER, "SALE", 0.5);
-                    }
-                    [value_x + 59, top, cols.value - 67, 24]
-                } else {
-                    amount
-                };
-                self.iv_number(
-                    amount,
-                    if active { 0xffffff } else { 0x444444 },
-                    &item.price.to_string(),
-                    1.,
-                );
-            }
-        }
-        self.iv_number(
-            [r - 65, top, 59, 24],
-            if active { 0xffb000 } else { 0x774300 },
-            &item.have.to_string(),
-            1.,
-        );
-    }
-
     // The game's captions are pictures of English words.
-    fn lower_caption(&mut self, b: Box2, index: u16, tone: u32, label: &str) {
+    pub(super) fn lower_caption(&mut self, b: Box2, index: u16, tone: u32, label: &str) {
         if self.translate || !self.art.sprite(&mut self.canvas, "shop", 0, index, b, 1.) {
             self.iv_name(b, tone, label, 0.5);
         }
@@ -675,7 +383,7 @@ impl Ui {
         self.lower_scroll(o, 28., v);
         self.lower_help(o, &v.help);
         let [x, y, w, h] = o.at(0., 0., 320., 221.);
-        self.shop_keys(&v.keys, x + w, y + h + 5);
+        self.page_keys([x, y + h, w], &v.keys);
     }
 
     fn appraised(&mut self, item: &crate::shop::Item, i: usize, active: bool) {
@@ -721,19 +429,24 @@ impl Ui {
         }
     }
 
-    // The light that runs along the raised row's red edge, right to left.
-    pub(super) fn shop_shine(&mut self, v: &crate::shop::Shop, alone: bool) {
-        let Some((o, top)) = raised(v) else { return };
-        let [x, y, w, h] = o.at(4., top + 19., 294., top + 21.);
+    // The red edge of a raised row, with the light that runs along it from
+    // right to left. `wide` is how much a pixel of the lower screen takes.
+    pub(super) fn shine(&mut self, [x, y, w, h]: Box2, wide: f32) {
         self.rect([x, y, w, h], 0xcd0000, 255);
-        let center = 334. - 2.9 * (self.tick % 128) as f32;
+        let center = 330. - 2.9 * (self.tick % 128) as f32;
         for dx in 0..w {
-            let far = (4. + dx as f32 / o.wide - center).abs() / 30.;
+            let far = (dx as f32 / wide - center).abs() / 30.;
             if far < 1. {
                 let light = (far * std::f32::consts::FRAC_PI_2).cos();
                 self.rect([x + dx, y, 1, h], 0xffffff, (light * 250.) as u8);
             }
         }
+    }
+
+    pub(super) fn shop_shine(&mut self, v: &crate::shop::Shop, alone: bool) {
+        let Some((o, top)) = raised(v) else { return };
+        let [x, y, w, h] = o.at(4., top + 19., 294., top + 21.);
+        self.shine([x, y, w, h], o.wide);
         if alone {
             let [x, y, w, h] = place([x, y, w, h], self.canvas.zoom);
             self.damage = Some([[x, y, x + w, y + h].map(|v| v as u32)]);
@@ -954,52 +667,34 @@ impl Ui {
         }
         self.lower_scroll(o, first, v);
         self.lower_help(o, &v.help);
-        let (below, bare) = if v.fitting {
-            key_shelf(self.viewport[1])
-        } else {
-            let [_, y, _, h] = o.at(0., 0., 320., 221.);
-            (y + h + 5, false)
-        };
-        self.bare_keys = bare;
-        if let Some(q) = v.quote {
-            let hung = o.down(first - 44. + 16. * v.row as f32);
-            self.popups.counted = Some((hung, q));
-        }
-        self.ware_count(o, below, v);
-        if let Some(menu) = &v.menu {
-            let [x, y, w, h] = o.at(0., 0., 320., 188.);
-            // The rows drop in one after another.
-            let level = self.popups.menu.level(true, popup::Popups::SORT) as f32;
-            let last = menu.rows.len() as f32 - 1.;
-            let hung = popup::Hung {
-                menu: menu.clone(),
-                at: [x + (w - 422) / 2, y + 60, 41],
-                shade: [x, y, w, h],
-            };
-            let head = (y + 60 + 36) as f32;
-            let shown = |y: f32| {
-                let row = ((y - head) / 41.).floor().min(last);
-                if row < 0. {
-                    (level / 2.).min(1.)
-                } else {
-                    ((level - 2. * row) / 4.).clamp(0., 1.)
-                }
-            };
-            self.rect(hung.shade, INK, (150. * (level / 4.).min(1.)) as u8);
-            self.popup(hung.area(), 0., shown, |ui| ui.hung_menu(&hung));
-            self.popups.hung = None;
-        }
+        let [x, y, w, h] = o.at(0., 0., 320., 221.);
         let mut keys = v.keys.clone();
         if v.tag == "shop_quantity" && v.quote.is_some_and(|q| q.amount > 0) {
             if let Some(action) = keys.iter_mut().find(|a| a.0 == Pad::A && a.1 == "OK") {
                 action.1 = if v.sale { "Sell" } else { "Buy" };
             }
         }
-        // Lists of possessions also have keys for their neighbours. Let those
-        // reach past the page on the right, not over the merchant.
-        let right = x_end(o).max((o.x + self.keys_width(&keys)).min(1262));
-        self.shop_keys(&keys, right, below);
-        self.bare_keys = false;
+        self.page_keys([x, y + h, w], &keys);
+        if let Some(q) = v.quote {
+            let hung = o.down(first - 44. + 16. * v.row as f32);
+            self.popups.counted = Some((hung, q));
+        }
+        self.ware_count(o, y + h + 6, v);
+        if let Some(menu) = &v.menu {
+            let [x, y, w, h] = o.at(0., 0., 320., 188.);
+            // The rows drop in one after another.
+            let level = self.popups.menu.level(true, popup::Popups::SORT) as f32;
+            let hung = popup::Hung {
+                menu: menu.clone(),
+                at: [x + (w - 422) / 2, y + 60, 41],
+                shade: [x, y, w, h],
+            };
+            let head = (y + 60 + 36) as f32;
+            let shown = |y: f32| popup::dropped(level, head, 41., menu.rows.len(), y);
+            self.rect(hung.shade, INK, (150. * (level / 4.).min(1.)) as u8);
+            self.popup(hung.area(), 0., shown, |ui| ui.hung_menu(&hung));
+            self.popups.hung = None;
+        }
     }
 
     // What the lower screen leaves out: the most that can change hands, and
@@ -1008,9 +703,7 @@ impl Ui {
         let x = o.x;
         // The page for possessions is narrow, and its keys need the rest.
         let [label_x, label_w, left_x] = if sale { [86, 82, 174] } else { [92, 140, 238] };
-        if !self.bare_keys {
-            self.rect([x, y, left_x + 92, 34], INK, 235);
-        }
+        self.rect([x, y, left_x + 92, 34], INK, 235);
         self.iv_name(
             [x + 10, y + 6, 80, 22],
             0xf79600,
@@ -1046,6 +739,10 @@ impl Ui {
                 }
             }),
         };
+        self.lower_tabs(o, pair);
+    }
+
+    pub(super) fn lower_tabs(&mut self, o: Lower, pair: [u16; 2]) {
         for (index, badge, l, right) in [(pair[0], 101, 4., false), (pair[1], 102, 300., true)] {
             let (w, label) = match index {
                 103 => (27., "SWORD"),
@@ -1206,7 +903,6 @@ impl Ui {
         }
         let part = self.popups.total.level(live, FULL) as f32 / FULL as f32;
         if part > 0. {
-            let below = below + if self.bare_keys { 3 } else { 0 };
             self.popup(
                 [o.x, below, 330, 34],
                 0.,
@@ -1278,226 +974,30 @@ impl Ui {
     }
 
     pub(super) fn shop(&mut self, v: &crate::shop::Shop) {
-        // Camp's Equip and the merchant's menu keep their own pages.
-        if !v.equipment && v.tag != "shop_home" {
+        if v.equipment {
+            return self.gear(v);
+        }
+        if v.tag != "shop_home" {
             return self.wares(v);
         }
-        let fitting = v.fitting || v.equipment;
-        let x = if fitting { 20 } else { 730 };
-        let mut y = if fitting {
-            crate::shop::FITTING_TOP
-        } else {
-            117
-        };
-        if v.tag == "shop_home" {
-            if let Some(m) = &v.menu {
-                let step = (216 / m.rows.len().max(1) as i32).min(48);
-                // Its help hangs from the last row, as wide as the frame.
-                let help = y + 48 + m.rows.len() as i32 * step;
-                let area = [x + 20, y, 470, help - y + 80];
-                self.enter_page(popup::Kind::Home, area, |ui| {
-                    ui.shop_menu(m, x + 44, y + 8, step, Look::Striped);
-                    ui.striped_help([x + 40, help, 430], &v.help);
-                });
-            }
-            self.shop_keys(&v.keys, 1250, 451);
-            return;
+        let (x, y) = (730, 117);
+        if let Some(m) = &v.menu {
+            let step = (216 / m.rows.len().max(1) as i32).min(48);
+            // Its help hangs from the last row, as wide as the frame.
+            let help = y + 48 + m.rows.len() as i32 * step;
+            let area = [x + 20, y, 470, help - y + 80];
+            self.enter_page(popup::Kind::Home, area, |ui| {
+                ui.shop_menu(m, x + 44, y + 8, step, Look::Striped);
+                ui.striped_help([x + 40, help, 430], &v.help);
+            });
         }
-        let message = v.message();
-        let edit = v.quote.is_some() || message || v.tag == "shop_quantity";
-        let sort = matches!(v.tag, "shop_sort" | "equipment_sort");
-        let armor = v.equipment && v.items.first().is_some_and(|i| i.armor.is_some());
-        let stat = match v.title {
-            _ if armor => "HP",
-            "Head" | "Upper Body" | "Lower Body" => "HP",
-            "Accessory" => "MP",
-            _ if v.items.iter().any(|i| i.power.is_some()) => "Power",
-            _ => "",
-        };
-        let value = if armor {
-            "MP"
-        } else if v.equipment && v.items.iter().any(|i| i.gun_range.is_some()) {
-            "Target Hits"
-        } else if v.equipment {
-            "Change"
-        } else if v.sale {
-            "Value"
-        } else {
-            "Price"
-        };
-        let cols = Columns::for_shop(v);
-        let width = cols.width;
-        let span = width + 22;
-        let right = x + width;
-        let summary = v.equipped.as_ref().filter(|_| !edit);
-        self.rect([x, y, span, 28], 0, 255);
-        if let Some(q) = v.quote {
-            if message {
-                self.iv_name([x + 6, y + 3, 118, 22], 0xffa400, "Quantity", 0.);
-                self.iv_number(
-                    [x + 126, y + 2, 92, 24],
-                    PAPER,
-                    &format!("{}/{}", q.amount, q.limit),
-                    0.5,
-                );
-            } else {
-                self.iv_name([x + 6, y + 3, 210, 22], 0xffa400, v.title, 0.);
-            }
-            let label = if v.sale {
-                "After sale"
-            } else {
-                "After purchase"
-            };
-            self.iv_name([x + span - 302, y + 3, 170, 22], 0xffa400, label, 1.);
-            self.iv_number(
-                [x + span - 126, y + 2, 118, 24],
-                PAPER,
-                &q.projected.to_string(),
-                1.,
-            );
-        } else {
-            self.iv_name([x + 3, y + 3, span - 30, 22], 0xffa400, v.title, 0.5);
-            if v.count > v.items.len() {
-                self.iv_number(
-                    [x + span - 135, y + 2, 130, 24],
-                    0xffffff,
-                    &format!("{}/{}", v.start + v.row + 1, v.count),
-                    1.,
-                );
-            }
-        }
-        y += 28;
-        if let Some(item) = summary {
-            self.shop_line([x, y, width, 36], item, cols, false, v, true);
-            for dy in 0..36 {
-                self.rect([right, y + dy, 22, 1], 0, 255);
-                self.rect([right, y + dy, 21 - dy / 2, 1], 0xff9c00, 255);
-            }
-            y += 36;
-        }
-        let stat_x = cols.stat_left(right);
-        let stat = match (stat, v.title) {
-            ("Power", "Gun" | "Bullet" | "Bullets") => "Base Power",
-            _ => stat,
-        };
-        self.rect([x, y, span, 27], 0, 255);
-        for (l, w, label) in [
-            (x + 6, 115, "Name"),
-            (stat_x, cols.stat, stat),
-            (stat_x + cols.stat, cols.change, "Change"),
-            (right - 69 - cols.value, cols.value, value),
-            (right - 69, 69, "Have"),
-        ] {
-            if w == 0 {
-                continue;
-            }
-            self.iv_name([l, y + 2, w, 22], 0xffaa00, label, 0.5);
-        }
-        y += 27;
-        let bottom = if fitting { 606 } else { 426 };
-        let len = if edit { 1 } else { v.items.len().max(1) as i32 };
-        let step = if edit {
-            40
-        } else {
-            ((bottom - y) / len).clamp(1, 39)
-        };
-        let base = y;
-        let height = if edit { step } else { bottom - y };
-        self.silver_paper([x - 6, base - 1, span + 12, height + 3]);
-        if !edit {
-            self.scroll_track(
-                [right, base + 3, 22, height - 6],
-                v.start,
-                v.items.len(),
-                v.count,
-            );
-        }
-        for (n, item) in v.items.iter().enumerate() {
-            if edit && n != v.row {
-                continue;
-            }
-            let active = n == v.row && !sort && !message;
-            let lift = if active { 10 } else { 0 };
-            let b = [x - lift, y, width + lift, step];
-            self.shop_line(b, item, cols, active, v, false);
-            if matches!(v.tag, "shop_list" | "equipment") {
-                self.hits.push((b, Intent::Move(n + v.start)));
-            }
-            y += step;
-        }
-        // Continue the column bands through unoccupied rows, without
-        // extending the row targets or inventing empty records.
-        while y < base + height {
-            let h = step.min(base + height - y);
-            if !stat.is_empty() {
-                self.rect([stat_x, y, cols.stat, h], 0, 29);
-            }
-            self.rect([right - 69, y, 69, h], 0, 29);
-            if h > 1 {
-                self.rect([x, y + h - 1, width, 1], 0xffffff, 218);
-                self.rect([x, y + h - 2, width, 1], 0x363636, 90);
-            }
-            y += h;
-        }
-        y = base + height;
-        if let Some(quote) = v.quote.filter(|_| !message) {
-            self.shop_quantity(x, y + 4, span, quote, v.tag == "shop_quantity");
-            y += 68;
-        }
-        if let Some(menu) = &v.menu {
-            let top = if sort { base + 4 } else { y + 8 };
-            let step = if sort {
-                41
-            } else if fitting {
-                42
-            } else {
-                49
-            };
-            self.rect([x - 14, base, span + 16, y - base], INK, 104);
-            self.shop_menu(menu, x + (width - 410) / 2, top, step, Look::Glossy);
-            y = top + 36 + step * menu.rows.len() as i32;
-        }
-        if !message {
-            let help = if fitting {
-                y.min(607) + 3
-            } else {
-                y.min(430) + 2
-            };
-            if !sort {
-                self.shop_help(x - 6, help, span + 12, &v.help);
-            }
-            let action_y = if fitting {
-                (help + 64).min(676)
-            } else {
-                (help + 64).min(491)
-            };
-            if v.tag == "shop_quantity" && v.quote.is_some_and(|q| q.amount > 0) {
-                let mut keys = v.keys.clone();
-                if let Some(action) = keys.iter_mut().find(|a| a.0 == Pad::A && a.1 == "OK") {
-                    action.1 = if v.sale { "Sell" } else { "Buy" };
-                }
-                self.actions_at(&keys, x + span, action_y);
-            } else {
-                self.actions_at(&v.keys, x + span, action_y);
-            }
-        } else {
-            self.actions_at(&v.keys, x + span, 440);
-        }
+        self.shop_keys(&v.keys, 1250, 451);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn keys_sit_in_the_middle_of_the_bar() {
-        // The console's own shape, and then a wide window.
-        assert_eq!(key_shelf(768), (678, true));
-        let (y, bare) = key_shelf(720);
-        assert!(!bare && y >= crate::shop::FITTING_TOP + 409);
-        assert!(key_shelf(960).0 + 40 <= 720);
-    }
 
     #[test]
     fn the_list_fades_once_and_holds_between_steps() {

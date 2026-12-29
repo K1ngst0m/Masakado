@@ -1,9 +1,10 @@
 use super::*;
 impl Ui {
     pub(super) fn sheet_label(&mut self, title: &str) {
-        self.rect([0, 216, 520, 504], 0, 255);
-        self.iv_name([0, 221, 520, 22], 0xffaf00, title, 0.5);
-        self.silver_paper([0, 247, 520, 365]);
+        self.page(glass::SHEET);
+        self.rect([0, 216, 520, 31], 0, 255);
+        self.iv_name([0, 221, 520, 22], 0xffa000, title, 0.5);
+        self.glass([0, 247, 520, 365]);
     }
 
     pub(super) fn learnable(&mut self, future: &[Option<u16>]) {
@@ -25,21 +26,64 @@ impl Ui {
     }
 
     pub(super) fn sheet_sort(&mut self, labels: &[&str], row: usize) {
-        self.rect([0, 247, 520, 367], INK, 168);
-        let top = 442 - labels.len() as i32 * 24;
-        self.rect([60, top - 35, 400, 35], 0xffa400, 255);
-        self.text([60, top - 35, 400, 35], INK, 27., "Sort");
+        self.sort_over([0, 247, 520, 367], labels, row);
+    }
+    pub(super) fn sort_over(&mut self, area: Box2, labels: &[&str], row: usize) {
+        self.rect(area, INK, 168);
+        let [x, y, w, h] = area;
+        let rows = labels.len().max(1) as i32;
+        let step = 48.min((h - 43) / rows);
+        let x = x + (w - 400) / 2;
+        let top = y + h / 2 + 12 - rows * step / 2;
+        self.rect([x, top - 35, 400, 35], 0xffa400, 255);
+        self.text([x, top - 35, 400, 35], INK, 27., "Sort");
         for (i, label) in labels.iter().enumerate() {
-            self.destination([60, top + 48 * i as i32, 400, 48], label, i, i == row, true);
+            let area = [x, top + step * i as i32, 400, step];
+            self.destination(area, label, i, i == row, true);
         }
     }
     pub(super) fn sheet_footer(&mut self, lines: &[String; 2], keys: &[Action]) {
-        self.art
-            .sprite(&mut self.canvas, "common", 0, 0, [0, 612, 520, 60], 1.);
-        for (i, s) in lines.iter().enumerate() {
-            self.iv_text([7, 614 + 28 * i as i32, 506, 27], 0, s, 0.);
+        self.footer_at(520, true, lines, keys);
+    }
+    /// The same with the backdrop on either side, like the cards above it.
+    pub(super) fn roster_footer(&mut self, lines: &[String; 2], keys: &[Action]) {
+        self.footer_at(520, false, lines, keys);
+    }
+    pub(super) fn gear_footer(&mut self, wide: i32, lines: &[String; 2], keys: &[Action]) {
+        self.footer_at(wide, true, lines, keys);
+    }
+    /// Under a sheet the box has the sheet's last line above it. With the
+    /// backdrop behind them its sides show some of that.
+    fn footer_at(&mut self, wide: i32, sheet: bool, lines: &[String; 2], keys: &[Action]) {
+        self.footer_box(wide, sheet, lines);
+        self.footer_keys(wide, keys);
+    }
+    pub(super) fn footer_box(&mut self, wide: i32, sheet: bool, lines: &[String; 2]) {
+        let bare = self.bare.is_some();
+        let (side, indent) = match wide {
+            _ if !bare => (0, 9),
+            520 => (6, 16),
+            _ => (9, 21),
+        };
+        self.help_paper([side, 612, wide - 2 * side, 60]);
+        if sheet {
+            self.rect([0, 612, wide, 3], 0x262626, 235);
         }
-        self.actions_at(keys, 515, 676);
+        for (i, s) in lines.iter().enumerate() {
+            let x = side + indent;
+            self.iv_text(
+                [x, 616 + 26 * i as i32, wide - 7 - side - x, 26],
+                0x201e20,
+                s,
+                0.,
+            );
+        }
+    }
+    /// In frames only where the backdrop is behind them.
+    pub(super) fn footer_keys(&mut self, wide: i32, keys: &[Action]) {
+        self.framed = self.bare.is_some().then_some(0);
+        self.actions_at(keys, wide - 5, 676);
+        self.framed = None;
     }
     pub(super) fn skills(&mut self, v: &crate::camp::Skills) {
         self.sheet_label(if v.have { "SKILLS" } else { "Skill" });
@@ -53,6 +97,11 @@ impl Ui {
         if demon {
             self.learnable(&v.future);
         }
+        self.rules(
+            [14, 249, right - 14],
+            step,
+            if demon { 8 } else { 360 / step },
+        );
         for active in [false, true] {
             for (i, skill) in v
                 .list
@@ -60,33 +109,42 @@ impl Ui {
                 .enumerate()
                 .filter(|(i, _)| (*i == v.row) == active)
             {
-                let grow = (self.motion.lift(i) * 3.).round() as i32;
-                let y = 249 + step * i as i32 - grow;
-                let h = step - 1 + 2 * grow;
-                let x = 11 - 3 * grow;
+                let lift = if active { 4 } else { 0 };
+                let y = 249 + step * i as i32;
+                let x = if active { 7 } else { 14 };
+                let area = [x, y - lift, right - x, step + 2 * lift];
+                if active {
+                    self.lit_bar(area);
+                }
                 if !v.have {
-                    self.rect([x, y, eye, h], if active { 0 } else { INK }, 255);
-                    self.unit_eye(&skill.caster, [x + 3, y + h / 2 - 15, 60, 30]);
+                    let mid = y + step / 2 - if active { 3 } else { 0 };
+                    self.unit_eye(&skill.caster, [x + 3, mid - 15, 60, 30]);
                 }
-                self.move_ink(
+                let color = match (v.patients.dim(skill), active) {
+                    (true, true) => 0x9a9a9a,
+                    (true, false) => 0x606060,
+                    (_, true) => 0xffffff,
+                    _ => 0,
+                };
+                self.sheet_row(
                     &skill.entry,
-                    [x + eye, y, right - x - eye, h],
+                    [x + eye, area[1], right - x - eye, area[3]],
                     active,
-                    v.patients.dim(skill),
+                    color,
                 );
-                if active && !v.have {
-                    self.rect([x, y + h - 3, eye, 3], 0xc3080a, 255);
-                }
                 if v.sort.is_none() && !v.keys.is_empty() {
-                    self.hits
-                        .push(([x, y, right - x, h], Intent::Move(v.start + i)));
+                    self.hits.push((area, Intent::Move(v.start + i)));
                 }
             }
+        }
+        if v.sort.is_some() {
+            self.edge = None;
         }
         if let Some(row) = v.sort {
             self.sheet_sort(&crate::camp::Skills::SORT_LABELS, row);
         }
         let mut lines = v.help.lines();
+        self.all_keys = true;
         self.sheet_footer(
             &[
                 lines.next().unwrap_or_default().into(),
@@ -94,5 +152,6 @@ impl Ui {
             ],
             &v.keys,
         );
+        self.all_keys = false;
     }
 }
