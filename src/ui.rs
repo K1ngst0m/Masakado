@@ -131,6 +131,8 @@ pub struct Ui {
     glow: [u8; 3],
     // The acting card's outline: its brightness, and whether one is drawn.
     pulse: u8,
+    // How bright the chosen battle command was drawn, and how far down.
+    beat: (u16, i32),
     outlined: bool,
     feedback: crate::battle::FeedbackQueue,
     impacts: cards::Impacts,
@@ -209,6 +211,7 @@ impl Ui {
             clearance: Default::default(),
             glow: [0; 3],
             pulse: cards::PULSE_PEAK,
+            beat: (0, 0),
             outlined: false,
             feedback: Default::default(),
             impacts: Default::default(),
@@ -691,7 +694,7 @@ impl Ui {
             161.min(1196 / labels.len().max(1) as i32)
         };
         let left = if battle {
-            1230 - step * labels.len() as i32
+            combat::command_left(labels.len())
         } else {
             640 - step * labels.len() as i32 / 2
         };
@@ -700,6 +703,9 @@ impl Ui {
         } else {
             camp::COMMAND_END - 116
         };
+        if battle {
+            self.beat = (cards::beat(self.tick), cards::dip(self.tick));
+        }
         for (i, label) in labels.iter().enumerate() {
             let active = i == selected;
             let x = left + step * i as i32;
@@ -708,10 +714,23 @@ impl Ui {
             let empty =
                 label == "Relic" && matches!(&self.previous, View::Camp(c) if c.relics_empty);
             let pressed = empty && self.hints.relic_press > 0;
-            let lift = if pressed { 0. } else { self.motion.lift(i) };
-            let side = 74 + (20. * lift).round() as i32;
+            // In battle the guest's choice jumps to the next button at once.
+            let lift = if pressed {
+                0.
+            } else if battle {
+                active as u8 as f32
+            } else {
+                self.motion.lift(i)
+            };
+            let side = 74 + (if battle { 25. } else { 20. } * lift).round() as i32;
             let floor = y + 112;
-            let top = floor - side;
+            // The button and its icon bob; the word stays where it is.
+            let bob = if battle && active {
+                ((cards::dip(self.tick) - 1) as f32 * 2.14).round() as i32
+            } else {
+                0
+            };
+            let top = floor - side + bob;
             let cx = x + step / 2;
             let box2 = [cx - side / 2, top, side, side];
             let (bank, n) = if battle {
@@ -720,19 +739,34 @@ impl Ui {
                 ("commandmenu", 34)
             };
             let opacity = if empty { 0.6 } else { 1. };
-            self.art
-                .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, opacity);
-            let size = 50 + (6. * lift).round() as i32;
+            if battle && active {
+                let light = cards::beat(self.tick);
+                self.art
+                    .lit_sprite(&mut self.canvas, bank, n + 1, box2, light);
+            } else {
+                self.art
+                    .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, opacity);
+            }
+            // Its icon and word rise with it there, but stay the same size.
+            let (size, icon) = if battle {
+                (50, floor - 70 - 13 * active as i32 + bob)
+            } else {
+                (50 + (6. * lift).round() as i32, top + 4)
+            };
             self.art.command(
                 &mut self.canvas,
                 label,
                 battle,
-                [cx - size / 2, top + 4, size, size],
+                [cx - size / 2, icon, size, size],
                 active,
             );
-            let width = 78 + (12. * lift).round() as i32;
-            let height = 26 + (4. * lift).round() as i32;
-            let bounds = [cx - width / 2, floor - height - 2, width, height];
+            let (width, height, rise) = if battle {
+                (78, 26, 4 * active as i32)
+            } else {
+                let width = 78 + (12. * lift).round() as i32;
+                (width, 26 + (4. * lift).round() as i32, 0)
+            };
+            let bounds = [cx - width / 2, floor - height - 2 - rise, width, height];
             if !self
                 .art
                 .caption(&mut self.canvas, label, battle, bounds, active)
@@ -754,6 +788,19 @@ impl Ui {
                 ))
             }
         }
+    }
+    // Only the chosen command changes as it pulses and bobs.
+    fn command_beat(&mut self, b: &crate::battle::Battle) {
+        let now = (cards::beat(self.tick), cards::dip(self.tick));
+        if b.mode != 1 || b.commands.is_empty() || now == self.beat {
+            return;
+        }
+        let y = (527 - self.clearance.info_lift()) as u32;
+        let left = combat::command_left(b.commands.len()).max(6) as u32;
+        let right = left + 88 * b.commands.len() as u32;
+        self.clear_patch([left - 6, y + 11, right + 6, y + 116]);
+        self.hits.retain(|(_, h)| !matches!(h, Intent::Battle(_)));
+        self.commands(&b.commands, b.row, true, true);
     }
     fn skill_rank(&mut self, right: i32, mid: i32, rank: u8) {
         if rank > 0 {
@@ -912,6 +959,9 @@ impl Ui {
                 self.shop_shine(v, true);
             }
             self.step_arrow();
+            if let View::Battle(b) = view {
+                self.command_beat(b);
+            }
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
                     if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
