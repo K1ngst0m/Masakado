@@ -1338,9 +1338,10 @@ dependencies = [
 
 [[package]]
 name = "masakado"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "ab_glyph",
+ "cc",
  "chrono",
  "discord-rich-presence",
  "encoding_rs",

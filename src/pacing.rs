@@ -1,4 +1,46 @@
 use mido::pacing::prebuffer_surplus as spare_time;
+#[derive(Default)]
+struct Boost {
+    active: bool,
+    down: bool,
+    trigger: bool,
+}
+impl Boost {
+    fn sample(&mut self, key: bool, rt: f32, enabled: bool, toggle: bool) {
+        self.trigger = rt > if self.trigger { 0.4 } else { 0.6 };
+        let down = key || self.trigger;
+        if !enabled {
+            self.active = false;
+        } else if toggle {
+            self.active ^= down && !self.down;
+        } else {
+            self.active = down;
+        }
+        self.down = down;
+    }
+}
+#[test]
+fn boost_is_edge_triggered_and_cleared_on_focus_loss() {
+    let mut state = Boost::default();
+    for (key, rt, enabled, active) in [
+        (true, 0., true, true),
+        (true, 0., true, true),
+        (false, 0., true, true),
+        (false, 0.8, true, false),
+        (false, 0.5, true, false),
+        (false, 0., true, false),
+        (false, 0.8, true, true),
+        (false, 0.8, false, false),
+        (false, 0.8, true, false),
+    ] {
+        state.sample(key, rt, enabled, true);
+        assert_eq!(state.active, active);
+    }
+    state.sample(true, 0., true, false);
+    assert!(state.active);
+    state.sample(false, 0., true, false);
+    assert!(!state.active);
+}
 impl Desktop {
     pub fn configure_pacing(&mut self, unpaced: bool) {
         self.unpaced = unpaced;
@@ -17,14 +59,23 @@ impl Desktop {
         );
     }
 
-    // IV advances dialogue while FFWD is held but still plays scripted
-    // waits and video on the guest clock. Run all guest ticks at twice
-    // the rate and present once per pair to stay within a 60 Hz FIFO.
-    pub fn fast_forward(&mut self, active: bool) -> Result<()> {
-        if self.fast == active {
+    // The original FFWD action retains its 2x clock. A separate host key
+    // accelerates every guest tick without sending a button to the game.
+    pub fn update_rate(&mut self, live: bool, dialogue: bool) -> Result<()> {
+        let rate = if live && self.boost.active {
+            self.prefs.speed_tenths
+        } else if dialogue {
+            20
+        } else {
+            10
+        };
+        self.fast_forward(rate)
+    }
+    pub fn fast_forward(&mut self, rate: u8) -> Result<()> {
+        if self.rate == rate {
             return Ok(());
         }
-        self.fast = active;
+        self.rate = rate;
         self.fast_phase = 0;
         self.cadence.pending = 0;
         self.cadence.recovery = Duration::ZERO;
@@ -32,14 +83,14 @@ impl Desktop {
         if let Some(stream) = &self.audio {
             stream.pause()?;
             stream.clear()?;
-            set_frequency(stream, if active { 2. } else { 1. })?;
+            set_frequency(stream, rate as f32 / 10.)?;
         }
         self.deadline = Instant::now();
         Ok(())
     }
 
     pub fn request_sample(&mut self, gpu: &mut zakuro_gpu::Gpu) {
-        self.cadence.request_sample(gpu, self.fast);
+        self.cadence.request_sample(gpu, self.rate > 10);
     }
 
     pub fn midpoint(&self) -> bool {
@@ -47,7 +98,7 @@ impl Desktop {
     }
 
     pub fn sample_due(&self) -> bool {
-        !self.fast && self.cadence.pending != 0 && self.cadence.period.is_some()
+        self.rate == 10 && self.cadence.pending != 0 && self.cadence.period.is_some()
     }
 
     pub fn push_audio(&mut self, samples: &[[i16; 2]]) -> Result<()> {
@@ -55,7 +106,7 @@ impl Desktop {
         let Some(stream) = &self.audio else {
             return Ok(());
         };
-        let speed = if self.fast { 2. } else { 1. };
+        let speed = self.rate as f32 / 10.;
         self.playback
             .push_audio(stream, samples, speed, 0, self.stages.is_some())?;
         Ok(())
@@ -63,8 +114,8 @@ impl Desktop {
 
     pub fn draw_frame(&mut self, started: Instant, required: bool) -> bool {
         self.playback.measured = (0, 0);
-        if self.fast {
-            let draw = mido::pacing::fast_picture(&mut self.fast_phase, 20) || required;
+        if self.rate > 10 {
+            let draw = mido::pacing::fast_picture(&mut self.fast_phase, self.rate) || required;
             self.playback.started = draw.then_some(started);
             return draw;
         }
@@ -93,7 +144,7 @@ impl Desktop {
         let submit = Instant::now();
         self.canvas.present();
         #[cfg(target_os = "linux")]
-        if !self.fast {
+        if self.rate == 10 {
             self.cadence.align_submit(
                 &self.canvas,
                 &mut self.deadline,
@@ -104,7 +155,7 @@ impl Desktop {
         let done = Instant::now();
         self.playback.record_present(ready, submit, done);
         if let Some(started) = self.playback.started.take() {
-            if self.fifo && !self.fast {
+            if self.fifo && self.rate == 10 {
                 self.deadline = self.cadence.fifo_deadline(
                     &self.playback,
                     self.deadline,
@@ -116,7 +167,7 @@ impl Desktop {
             let work = ready.duration_since(started);
             self.work_time += work;
             self.present_time += done.duration_since(submit);
-            if !self.fast {
+            if self.rate == 10 {
                 self.playback.observe(work + done.duration_since(submit));
                 self.playback.prepare(work);
             }
@@ -124,10 +175,10 @@ impl Desktop {
         self.presented += 1;
     }
     pub fn pace(&mut self, transition: bool, guest_work: Option<Duration>) {
-        if self.fast {
+        if self.rate > 10 {
             if !self.unpaced {
                 let now = Instant::now();
-                self.deadline = (self.deadline + STEP / 2).max(now - STEP);
+                self.deadline = (self.deadline + STEP * 10 / u32::from(self.rate)).max(now - STEP);
                 if now < self.deadline {
                     std::thread::sleep(self.deadline - now);
                 }

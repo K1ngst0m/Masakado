@@ -60,7 +60,8 @@ impl Desktop {
         o: &Options,
         s: &mut zakuro_core::System,
     ) -> Result<Exit> {
-        self.fast_forward(false)?;
+        self.boost = Default::default();
+        self.fast_forward(10)?;
         if let Some(stream) = &self.audio {
             stream.pause()?;
             set_frequency(stream, 1.)?;
@@ -404,6 +405,7 @@ impl Desktop {
         if self.prefs.interpolation != menu.prefs.interpolation {
             s.set_interpolation(menu.prefs.interpolation);
         }
+        self.fiends = menu.fiends && !o.safe_mode;
         self.prefs = menu.prefs;
         ui.smooth_fonts(self.prefs.smooth_fonts);
         ui.show_alignment(self.prefs.show_alignment);

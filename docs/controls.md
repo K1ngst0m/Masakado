@@ -1,10 +1,14 @@
 # Controls and save backups
 
-Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders in menus, Space/Backspace for Start/Select. Hold F1 or the right trigger to see the common controls for the current screen. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
+Use the arrows for menus, WASD to move, Enter/Escape to confirm/cancel, X/Y for the other face buttons, Q/E for shoulders in menus, Space/Backspace for Start/Select. Hold F1 or, by default, the right trigger to see the common controls for the current screen. Hold Tab or the left trigger to inspect the touch screen and use the mouse to tap. F11 toggles fullscreen and F10 quits.
 
 In **Camp → Item**, click the upper or lower half of the scrollbar to move the cursor by one page without using an item. Click an item row to select and confirm it.
 
 When **FFWD** is available in a cutscene, hold **Y** on Steam Deck or Xbox, or **X** on the keyboard, for 2× playback. Release to return to normal speed. Choices pause fast-forward. If you remap **Extra**, use the new binding.
+
+**Global fast forward** uses Left Shift by default. In the pause menu choose 1.5×, 2×, 2.5× or 3× and either hold or toggle. If you enable the right trigger for fast forward, F1 still shows controls. Actual speed depends on available rendering and CPU time.
+
+**Field states** use F5 to store one point in exploration and F9 to return to it. Rebind both under **Control bindings**. Close the map or menu before using them. On a controller hold LT and tap LB to save or RB to load. Both buttons can be reassigned. The point persists across launches in quick/field.state. Use the same build, game, profile, mods and display settings. Changes to savedata or extdata block loading. Keep this file private and never import a state from another source. Recording, replay and console mode disable these keys. Keep using regular saves to carry progress between sessions.
 
 During live play, press **F6 or L3** to pause. Use the D-pad or left stick to choose a row and change its value. Resume with Escape, B or the settings shortcut. Quit game asks for confirmation. Save in the game before quitting.
 

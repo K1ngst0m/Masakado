@@ -1,3 +1,4 @@
+mod achievements;
 mod addons;
 mod battle;
 mod book;
@@ -5,6 +6,7 @@ mod camera;
 mod camp;
 mod change;
 mod chart;
+mod community;
 mod controls;
 mod damage;
 mod desktop;
@@ -24,9 +26,11 @@ mod options;
 mod packages;
 mod pages;
 mod play_log;
+mod practice;
 mod presence;
 mod projection;
 mod quest;
+mod quick;
 mod saves;
 mod settings;
 mod setup;
@@ -92,7 +96,11 @@ fn run() -> Result<()> {
     }
     // Keep the lock until guest archives and their remaining file handles close.
     let _session = saves::Session::acquire(&o.data)?;
-    while let Some(restart) = play(&o)? {
+    if let Some(id) = o.practice {
+        return practice::play(o, id);
+    }
+    let mut awards = achievements::Session::start(&o);
+    while let Some(restart) = play(&o, &mut awards)? {
         // The old guest, file handles, SDL window and renderer are now gone.
         // Keep the profile locked across the directory swap and next boot.
         if let Restart::Restore(restore) = restart {
@@ -117,7 +125,7 @@ enum Restart {
     Restore(saves::Prepared),
     Mods,
 }
-fn play(o: &Options) -> Result<Option<Restart>> {
+fn play(o: &Options, awards: &mut Option<achievements::Session>) -> Result<Option<Restart>> {
     if !o.headless && o.replay.is_none() && !o.console {
         if let Some(id) = saves::backup(&o.data)? {
             println!("startup_backup={id}");
@@ -128,7 +136,7 @@ fn play(o: &Options) -> Result<Option<Restart>> {
             .then(|| desktop::Desktop::new(o, renderer))
             .transpose()?;
         startup.opened(desktop.as_ref().is_some_and(|d| d.shared.is_some()));
-        play_session(o, &mut desktop, startup, renderer)
+        play_session(o, &mut desktop, startup, renderer, awards)
     })
 }
 
@@ -137,6 +145,7 @@ fn play_session(
     desktop: &mut Option<desktop::Desktop>,
     startup: &mut presenter::Startup,
     renderer: presenter::Renderer,
+    awards: &mut Option<achievements::Session>,
 ) -> Result<Option<Restart>> {
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
@@ -177,6 +186,9 @@ fn play_session(
     )?;
     if let Some(d) = desktop.as_mut() {
         d.playback.renderer(s.gpu.draws_on_gpu());
+    }
+    if let Some(session) = awards {
+        session.boot(active.modified);
     }
     let scene = scene::Scene::begin(o.headless && o.replay.is_some(), developer_env, &mut s)?;
     let mut pcm = Sha256::new();
@@ -254,6 +266,7 @@ fn play_session(
         d.mod_selection = active.selection;
     }
     ui.smooth_fonts(o.prefs.smooth_fonts);
+    ui.neutral_limit = o.prefs.neutral_limit;
     ui.show_alignment(o.prefs.show_alignment);
     ui.map_see_through(o.prefs.map_see_through, o.prefs.map_always_see_through);
     ui.battle_ui(o.prefs.modern_battle_ui);
@@ -300,6 +313,7 @@ fn play_session(
     let mut completed = scene.start;
     let mut faults = Vec::new();
     let mut after_name = false;
+
     let mut recorder = hid::start(o.record.as_deref(), clock, startup)?;
     for frame in scene.start + 1..=o.frames {
         let mut started = std::time::Instant::now();
@@ -328,6 +342,67 @@ fn play_session(
             else {
                 break;
             };
+            if let Some(load) = d.state_request.take().filter(|_| {
+                field
+                    && recorder.is_none()
+                    && !d.open_settings
+                    && !d.peek
+                    && !d.mapper
+                    && matches!(&view,game::View::Field(c,_) if !c.open)
+            }) {
+                startup.interactive();
+                let text = if load {
+                    match quick::read(o) {
+                        Err(e) => {
+                            log::warn!("Could not read field state: {e}");
+                            match e.to_string().as_str() {
+                                "No field state saved" => "No field state saved",
+                                "Different game, build or settings" => {
+                                    "Different game, build or settings"
+                                }
+                                "Save data changed. Load cancelled." => {
+                                    "Save data changed. Load cancelled."
+                                }
+                                _ => "Could not read field state",
+                            }
+                        }
+                        Ok(snapshot) => {
+                            ::mido::scene::restore_local(&mut s, &snapshot)?;
+                            if let Some(session) = awards {
+                                session.boot(true);
+                            }
+                            d.after_restore()?;
+                            pictures = Default::default();
+                            layer = None;
+                            overlay = Default::default();
+                            town_return = Default::default();
+                            closing = Default::default();
+                            camp_seen = None;
+                            ui.kept = false;
+                            view = game::View::read(&s.memory);
+                            file_menu = None;
+                            controls = Default::default();
+                            camera = Default::default();
+                            orbit = ::mido::camera::Camera::new();
+                            mapper = Default::default();
+                            last_audio = None;
+                            i = Default::default();
+                            "Field state loaded"
+                        }
+                    }
+                } else {
+                    match quick::capture(&mut s, o) {
+                        Ok(()) => "Field state saved",
+                        Err(e) => {
+                            log::warn!("Cannot capture field state: {e}");
+                            "Could not save field state"
+                        }
+                    }
+                };
+                log::info!("{text}");
+                ui.field_status(text, frame);
+                started = std::time::Instant::now();
+            }
             if d.scale_tap && !d.mapper && !d.peek && !d.open_settings {
                 ui.toggle_minimap();
             }
@@ -345,6 +420,22 @@ fn play_session(
                         restart = Some(Restart::Restore(name));
                         break;
                     }
+                }
+                if std::mem::take(&mut d.fiends) {
+                    let text = if field
+                        && matches!(&view,game::View::Field(c,_) if !c.open)
+                        && recorder.is_none()
+                        && practice::enable_spawns(&mut s.memory)
+                    {
+                        if let Some(session) = awards {
+                            session.boot(true);
+                        }
+                        "Fiend spawns enabled for this area"
+                    } else {
+                        "Return to the field to enable Fiends"
+                    };
+                    log::info!("{text}");
+                    ui.field_status(text, frame);
                 }
                 last_audio = None;
                 controls = controls::Controls::default();
@@ -452,6 +543,9 @@ fn play_session(
         completed = frame;
         if !o.console || o.trace {
             view.refresh(&s.memory, &mut file_menu);
+            if let Some(session) = awards {
+                session.tick(&view, &s.memory);
+            }
             town_return.settle(&mut view, &s.memory, frame);
             ui.kept = closing.settle(&mut view, &s.memory, frame);
             if camp::open(&s.memory) {
@@ -514,7 +608,10 @@ fn play_session(
         let samples = s.take_audio();
         audio += samples.len();
         if let Some(d) = desktop.as_mut() {
-            d.fast_forward(!o.raw && !o.console && view.fast_forward(input.buttons))?;
+            d.update_rate(
+                !o.raw && !o.console && replay.is_none(),
+                !o.raw && !o.console && view.fast_forward(input.buttons),
+            )?;
             d.push_audio(&samples)?;
         }
         if o.headless || o.trace {

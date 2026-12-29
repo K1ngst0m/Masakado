@@ -46,7 +46,9 @@ impl Ui {
         self.iv_text(
             [48, 27, 690, 40],
             0xffae00,
-            if menu.camera_page {
+            if menu.cheats_page {
+                "Cheats"
+            } else if menu.camera_page {
                 crate::i18n::CAMERA
             } else if menu.mods_page {
                 "Mods"
@@ -73,6 +75,18 @@ impl Ui {
             let (title, value) = match row {
                 Row::Update => ("Game update", toggle(o.addons.update.is_some())),
                 Row::Dlc => ("DLC", toggle(o.addons.dlc.is_some())),
+                Row::Cheats => ("Cheats", String::new()),
+                Row::Neutral => (
+                    "Neutral range",
+                    format!("-{} to +{}", p.neutral_limit, p.neutral_limit),
+                ),
+                Row::Visual => (
+                    "Screen effects",
+                    ["Original", "Reduce ghosting", "Remove bloom"][p.visual_fix as usize]
+                        .to_owned(),
+                ),
+                Row::Fiends => ("Enable Fiend spawns", "This area".to_owned()),
+                Row::Return if menu.cheats_page => ("Back to mods", String::new()),
                 Row::Alignment => (crate::i18n::IV_ALIGNMENT, toggle(p.show_alignment)),
                 Row::Movies => ("Movies", crate::i18n::language(p.movie_policy)),
                 Row::Interface => ("PC interface", crate::i18n::language(p.ui_locale)),
@@ -156,6 +170,19 @@ impl Ui {
                     CRT_SPEEDS[p.crt_speed].0.to_owned(),
                 ),
                 Row::TownList => ("Town list design", TOWN_LISTS[p.town_list].to_owned()),
+                Row::Speed => (
+                    "Fast forward",
+                    format!("{:.1}x", p.speed_tenths as f32 / 10.),
+                ),
+                Row::SpeedInput => (
+                    "Fast forward input",
+                    format!(
+                        "{} {}{}",
+                        if p.speed_toggle { "Toggle" } else { "Hold" },
+                        p.bindings.boost_key().name(),
+                        if p.speed_trigger { " / RT" } else { "" }
+                    ),
+                ),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
                 Row::Camera | Row::CameraMode => (crate::i18n::CAMERA, p.camera.mode().to_owned()),
@@ -282,6 +309,15 @@ impl Ui {
                 Row::Update | Row::Dlc => {
                     "Shows current use. Choose or remove a decrypted USA CIA for next launch."
                 }
+                Row::Cheats => "Optional route, encounter and screen settings.",
+                Row::Return if menu.cheats_page => {
+                    "Return to Mods. Range and effects apply on next launch."
+                }
+                Row::Neutral => {
+                    "Changes the inclusive range at next launch. Cannot undo a route lock."
+                }
+                Row::Visual => "Restart to apply. Disable other code mods before changing effects.",
+                Row::Fiends => "Use in a Fiend area. Resume and approach its trigger. Save first.",
                 Row::Alignment => crate::i18n::IV_ALIGNMENT_HELP,
                 Row::Interface => "Choose the interface language. Restart to apply.",
                 Row::Text => "Other languages require a matching game text package.",
@@ -327,6 +363,12 @@ impl Ui {
                     "C" => "The bottom screen's rows inside a dark frame.",
                     _ => "Glossy rows inside a dark frame, with green text.",
                 },
+                Row::Speed => {
+                    "Speed up exploration, dialogue and combat. Change the key in Control bindings."
+                }
+                Row::SpeedInput => {
+                    "Assign RT to fast forward instead of Inspect. F1 still inspects."
+                }
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
                 Row::Camera | Row::CameraMode if p.camera.free_camera => {
@@ -485,11 +527,15 @@ impl Ui {
             };
             self.iv_name([95, y + 2, 390, 22], ink, title, 0.);
             for (dev, x) in [(false, 520), (true, 860)] {
-                if dev && i >= BUTTONS {
+                if dev && (BUTTONS..KEYS - 2).contains(&i) {
                     self.iv_name(
                         [x + 20, y + 2, 310, 22],
                         if active { 0xbababa } else { 0x515151 },
-                        "Left stick  (fixed)",
+                        if i == KEYS - 3 {
+                            "RT (optional)"
+                        } else {
+                            "Left stick  (fixed)"
+                        },
                         0.,
                     );
                     continue;
@@ -510,7 +556,9 @@ impl Ui {
                 }
                 let color = if focus { 0xb6ff40 } else { ink };
                 let rect = [x + 20, y + 2, 310, 22];
-                if !dev || !self.button_glyph(caption, rect, color, true) {
+                if dev && i >= KEYS - 2 && !editor.waiting {
+                    self.iv_name(rect, color, &format!("LT + {caption}"), 0.);
+                } else if !dev || !self.button_glyph(caption, rect, color, true) {
                     self.iv_name(rect, color, caption, 0.);
                 }
             }
@@ -545,6 +593,10 @@ impl Ui {
             } else {
                 "Reset all keyboard and controller bindings."
             }
+        } else if editor.row >= KEYS - 2 {
+            "Hold LT and tap the button in the field. Loading requires unchanged save files."
+        } else if editor.row == KEYS - 3 {
+            "Set the fast forward key. Enable RT in Fast forward input."
         } else if editor.row >= BUTTONS {
             "Choose a movement key. The left stick always controls movement."
         } else {

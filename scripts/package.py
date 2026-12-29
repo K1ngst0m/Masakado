@@ -20,6 +20,13 @@ from package_common import notices, checksum
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
 
 
+def achievement_licenses():
+    sdk = ROOT / "vendor/recomp-achievements"
+    for part in (".", "third_party/cjson", "third_party/rcheevos"):
+        yield f"Recomp Achievements {part}"
+        yield (sdk / part / "LICENSE").read_text(encoding="utf-8")
+
+
 def manifest(tree, program):
     data = json.loads((ROOT / "recomplauncher.json").read_text())
     for step in ("start", "prepare"):
@@ -81,7 +88,8 @@ def main():
         docs.mkdir()
         for doc in ("controls.md", "diagnostics.md", "mods.md"):
             shutil.copyfile(ROOT / "docs" / doc, docs / doc)
-        notices(ROOT, tree, target, ("Noto Sans SemiBold", (ROOT / "assets/OFL.txt").read_text()))
+        notices(ROOT, tree, target, ("Noto Sans SemiBold", (ROOT / "assets/OFL.txt").read_text(), *achievement_licenses()))
+        shutil.copyfile(ROOT / "achievements.json", tree / "achievements.json")
         manifest(tree, exe.name)
         if not win:
             for icon in ("masakado.svg", "masakado.png"):

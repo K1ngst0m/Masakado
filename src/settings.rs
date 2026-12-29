@@ -46,7 +46,12 @@ pub struct Settings {
     pub aspect: usize,
     pub interpolation: bool,
     pub smooth_fonts: bool,
+    pub speed_tenths: u8,
+    pub speed_toggle: bool,
+    pub speed_trigger: bool,
     pub show_alignment: bool,
+    pub neutral_limit: u8,
+    pub visual_fix: u8,
     pub map_see_through: bool,
     pub map_always_see_through: bool,
     // Modern: full-length cards with the skills to the side. Traditional: the
@@ -74,7 +79,12 @@ impl Default for Settings {
             aspect: 0,
             interpolation: true,
             smooth_fonts: false,
+            speed_tenths: 20,
+            speed_toggle: false,
+            speed_trigger: false,
             show_alignment: false,
+            neutral_limit: 8,
+            visual_fix: 0,
             map_see_through: false,
             map_always_see_through: false,
             modern_battle_ui: false,
@@ -116,6 +126,17 @@ impl Settings {
             } else {
                 log::warn!("Unknown aspect in settings.toml: {aspect}");
             }
+        }
+        if let Some(n @ (15 | 20 | 25 | 30)) = d.get("speed_tenths").and_then(|v| v.as_integer()) {
+            p.speed_tenths = n as u8;
+        }
+        p.speed_toggle = flag("speed_toggle").unwrap_or(false);
+        p.speed_trigger = flag("speed_trigger").unwrap_or(false);
+        if let Some(n @ (8 | 10 | 12)) = d.get("neutral_limit").and_then(|v| v.as_integer()) {
+            p.neutral_limit = n as u8;
+        }
+        if let Some(n @ 0..=2) = d.get("visual_fix").and_then(|v| v.as_integer()) {
+            p.visual_fix = n as u8;
         }
         p.show_alignment = flag("show_alignment").unwrap_or(false);
         p.smooth_fonts = d.get("font_rendering").and_then(|v| v.as_str()) == Some("smooth");
@@ -210,6 +231,21 @@ impl Settings {
         if old.aspect != self.aspect {
             d["aspect"] = value(ASPECTS[self.aspect].0);
         }
+        if old.speed_tenths != self.speed_tenths {
+            d["speed_tenths"] = value(i64::from(self.speed_tenths));
+        }
+        if old.speed_toggle != self.speed_toggle {
+            d["speed_toggle"] = value(self.speed_toggle);
+        }
+        if old.speed_trigger != self.speed_trigger {
+            d["speed_trigger"] = value(self.speed_trigger);
+        }
+        if old.neutral_limit != self.neutral_limit {
+            d["neutral_limit"] = value(i64::from(self.neutral_limit));
+        }
+        if old.visual_fix != self.visual_fix {
+            d["visual_fix"] = value(i64::from(self.visual_fix));
+        }
         if old.show_alignment != self.show_alignment {
             d["show_alignment"] = value(self.show_alignment);
         }
@@ -292,6 +328,8 @@ pub enum Row {
     BattleUi,
     CrtSpeed,
     TownList,
+    Speed,
+    SpeedInput,
     Volume,
     Mute,
     Camera,
@@ -315,6 +353,10 @@ pub enum Row {
     Update,
     Dlc,
     Alignment,
+    Cheats,
+    Neutral,
+    Visual,
+    Fiends,
     Quit,
 }
 // Name and pace, where 1 is the 3DS's own.
@@ -330,7 +372,7 @@ pub const CRT_NORMAL: usize = 2;
 // D: Camp's glossy rows.
 pub const TOWN_LISTS: [&str; 4] = ["A", "B", "C", "D"];
 pub const TOWN_MIRRORED: usize = 1;
-pub const ROWS: [Row; 17] = [
+pub const ROWS: [Row; 19] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
@@ -346,10 +388,12 @@ pub const ROWS: [Row; 17] = [
     Row::Camera,
     Row::Controls,
     Row::Backups,
+    Row::Speed,
+    Row::SpeedInput,
     Row::Mods,
     Row::Quit,
 ];
-const MOD_ROWS: [Row; 14] = [
+const MOD_ROWS: [Row; 15] = [
     Row::Return,
     Row::Voice,
     Row::Textures,
@@ -363,11 +407,14 @@ const MOD_ROWS: [Row; 14] = [
     Row::Packs,
     Row::Update,
     Row::Dlc,
+    Row::Cheats,
     Row::Alignment,
 ];
 pub struct Menu {
     pub manager: crate::manager::Menu,
     pub mods_page: bool,
+    pub cheats_page: bool,
+    pub fiends: bool,
     pub camera_page: bool,
     pub notice: Option<&'static str>,
     pub installed: [bool; 4],
@@ -399,13 +446,19 @@ pub enum Exit {
 }
 impl Menu {
     pub fn rows(&self) -> &'static [Row] {
-        if self.camera_page {
+        if self.cheats_page {
+            &[Row::Return, Row::Neutral, Row::Visual, Row::Fiends]
+        } else if self.camera_page {
             &[Row::Return, Row::CameraMode, Row::Sensitivity, Row::InvertY]
         } else if self.mods_page {
             &MOD_ROWS
         } else {
             &ROWS
         }
+    }
+    fn close_cheats(&mut self) {
+        self.cheats_page = false;
+        self.index = MOD_ROWS.iter().position(|r| *r == Row::Cheats).unwrap();
     }
     fn close_camera(&mut self) {
         self.camera_page = false;
@@ -432,6 +485,8 @@ impl Menu {
             prefs,
             manager: Default::default(),
             mods_page: false,
+            cheats_page: false,
+            fiends: false,
             camera_page: false,
             notice: None,
             installed: [false; 4],
@@ -478,6 +533,10 @@ impl Menu {
         }
         let rows = self.rows();
         let delta = match command {
+            Back if self.cheats_page => {
+                self.close_cheats();
+                return None;
+            }
             Back if self.camera_page => {
                 self.close_camera();
                 return None;
@@ -511,6 +570,20 @@ impl Menu {
         let p = &mut self.prefs;
         let accept = matches!(command, Confirm | Click(..));
         match rows[self.index] {
+            Row::Cheats if accept && !self.manager.safe => {
+                self.cheats_page = true;
+                self.index = 1;
+            }
+            Row::Neutral => {
+                p.neutral_limit =
+                    8 + (i32::from(p.neutral_limit) - 8 + 2 * delta).rem_euclid(6) as u8
+            }
+            Row::Visual => p.visual_fix = (i32::from(p.visual_fix) + delta).rem_euclid(3) as u8,
+            Row::Fiends if accept => {
+                self.fiends = true;
+                return Some(Exit::Resume);
+            }
+            Row::Return if accept && self.cheats_page => self.close_cheats(),
             Row::Mods if accept => {
                 self.mods_page = true;
                 self.index = 0;
@@ -619,6 +692,16 @@ impl Menu {
                 let next = p.town_list as i32 + if delta < 0 { -1 } else { 1 };
                 p.town_list = next.rem_euclid(TOWN_LISTS.len() as i32) as usize;
             }
+            Row::Speed => {
+                p.speed_tenths =
+                    15 + (i32::from(p.speed_tenths) - 15 + 5 * delta).rem_euclid(20) as u8
+            }
+            Row::SpeedInput => {
+                let index = (i32::from(p.speed_toggle) + 2 * i32::from(p.speed_trigger) + delta)
+                    .rem_euclid(4);
+                p.speed_toggle = index % 2 != 0;
+                p.speed_trigger = index >= 2;
+            }
             Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
             Row::Mute => p.mute = !p.mute,
             Row::Camera if accept => {
@@ -667,6 +750,30 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cheats_are_opt_in_and_persist_without_arming_fiends() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let start = Settings::default();
+        let mut m = Menu::new(start, true);
+        m.mods_page = true;
+        m.index = MOD_ROWS.iter().position(|r| *r == Row::Cheats).unwrap();
+        m.apply(Command::Confirm);
+        assert!(m.cheats_page);
+        m.apply(Command::Previous);
+        m.apply(Command::Back);
+        assert_eq!(m.rows()[m.index], Row::Cheats);
+        m.apply(Command::Confirm);
+        m.apply(Command::Left);
+        m.apply(Command::Next);
+        m.apply(Command::Right);
+        m.prefs.save_changes(start, dir.path())?;
+        let saved = Settings::load(dir.path())?;
+        assert_eq!((saved.neutral_limit, saved.visual_fix), (12, 1));
+        assert!(!Menu::new(saved, true).fiends);
+        m.apply(Command::Next);
+        assert!(matches!(m.apply(Command::Confirm), Some(Exit::Resume)) && m.fiends);
+        Ok(())
+    }
     #[test]
     fn optional_content_rows_request_the_correct_picker() {
         let mut menu = Menu::new(Settings::default(), true);
@@ -718,6 +825,24 @@ mod tests {
             menu.prefs.save_changes(old, data)?;
             assert_eq!(Settings::load(data)?.modern_battle_ui, modern);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn speed_choices_roundtrip_without_changing_other_preferences() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let start = Settings::load(dir.path())?;
+        let mut m = Menu::new(start, true);
+        m.index = ROWS.iter().position(|r| *r == Row::Speed).unwrap();
+        for value in [25, 30, 15, 20, 25] {
+            m.apply(Command::Right);
+            assert_eq!(m.prefs.speed_tenths, value);
+        }
+        m.apply(Command::Next);
+        m.apply(Command::Left);
+        assert!(m.prefs.speed_toggle && m.prefs.speed_trigger);
+        m.prefs.save_changes(start, dir.path())?;
+        assert_eq!(Settings::load(dir.path())?, m.prefs);
         Ok(())
     }
 
@@ -896,7 +1021,13 @@ mod tests {
         assert!(menu.apply(Confirm).is_none());
         assert!(menu.confirm);
         // Pick the underlying row outside the modal button bounds.
-        assert!(menu.click(442, TOP + menu.row_height() * 12).is_none());
+        for i in 0..ROWS.len() {
+            let y = TOP + menu.row_height() * i as i32;
+            if !(390..=445).contains(&y) {
+                assert!(menu.click(442, y).is_none());
+            }
+            assert!(menu.click(220, y).is_none());
+        }
         assert!(menu.apply(Confirm).is_none());
         assert!(!menu.confirm);
         menu.apply(Confirm);

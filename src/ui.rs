@@ -68,6 +68,7 @@ pub struct Ui {
     cjk: FontArc,
     custom_font: Option<FontArc>,
     show_alignment: bool,
+    pub neutral_limit: u8,
     skills_on_portraits: bool,
     // Keep those cards long while a command menu is up.
     full_length_cards: bool,
@@ -205,6 +206,7 @@ pub struct Ui {
     map_panel: Option<(String, bool, Pixmap)>,
     hints: hints::Hints,
     hints_changed: bool,
+    field_notice: Option<(&'static str, u64)>,
     name_prompt: [bool; 4],
     secondary: Vec<Action>,
     hint_hits: Vec<(Box2, Intent)>,
@@ -314,6 +316,7 @@ impl Ui {
             custom_font: None,
             strings: None,
             show_alignment: false,
+            neutral_limit: 8,
             skills_on_portraits: false,
             full_length_cards: false,
             card_grow: cards::GROW,
@@ -344,6 +347,7 @@ impl Ui {
             font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
             hints: Default::default(),
             hints_changed: false,
+            field_notice: None,
             name_prompt: [false; 4],
             secondary: Vec::new(),
             hint_hits: Vec::new(),
@@ -998,7 +1002,18 @@ impl Ui {
         }
         self.revision += 1;
     }
+    pub fn field_status(&mut self, text: &'static str, frame: u64) {
+        self.field_notice = Some((text, frame + 100));
+        self.hints_changed = true;
+    }
     fn paint(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
+        if self
+            .field_notice
+            .is_some_and(|(_, end)| frame >= end || !matches!(view, View::Field(..)))
+        {
+            self.field_notice = None;
+            self.hints_changed = true;
+        }
         self.tick = frame;
         let [buttons, grid] = std::mem::take(&mut self.animation);
         let sign_changed = self.sign.changed();
@@ -1161,7 +1176,13 @@ impl Ui {
             View::Allot(v, answers) => self.review(v, answers.as_ref()),
             View::AppAward(_, keys) => self.app_award(keys),
             View::Hidden => (),
-            View::Field(c, a) => self.chart(c, a),
+            View::Field(c, a) => {
+                self.chart(c, a);
+                if let Some((text, _)) = self.field_notice {
+                    self.rect([420, 40, 440, 38], 0x080808, 228);
+                    self.iv_name([430, 47, 420, 24], 0xb6ff40, text, 0.5);
+                }
+            }
             View::Actions(a) if a.iter().any(|key| key.1 == "Skip") => {
                 // Transit also publishes Skip. Only Scan owns a fusion caption.
                 self.actions_at(a, 1252, 660);

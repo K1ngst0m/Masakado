@@ -18,18 +18,24 @@ pub(super) fn command_columns(n: usize) -> (i32, i32) {
     (640 - step * n as i32 / 2, step)
 }
 
-fn alignment(value: i16) -> &'static str {
+fn alignment(value: i16, limit: u8) -> &'static str {
     match value {
-        ..=-9 => "CHAOS",
-        9.. => "LAW",
+        v if v < -i16::from(limit) => "CHAOS",
+        v if v > i16::from(limit) => "LAW",
         _ => "NEUTRAL",
     }
 }
 
 #[test]
 fn alignment_uses_the_signed_inclusive_neutral_range() {
+    for n in [10i16, 12] {
+        assert_eq!(
+            [-n - 1, -n, n, n + 1].map(|v| alignment(v, n as u8)),
+            ["CHAOS", "NEUTRAL", "NEUTRAL", "LAW"]
+        );
+    }
     assert_eq!(
-        [-9, -8, 0, 8, 9].map(alignment),
+        [-9, -8, 0, 8, 9].map(|v| alignment(v, 8)),
         ["CHAOS", "NEUTRAL", "NEUTRAL", "NEUTRAL", "LAW"]
     );
 }
@@ -219,7 +225,13 @@ impl Ui {
             .alignment
             .filter(|_| self.show_alignment && c.parent == "Camp")
         {
-            self.align([192, 6, 336, 44], GOLD, 28., alignment(value), 0.);
+            self.align(
+                [192, 6, 336, 44],
+                GOLD,
+                28.,
+                alignment(value, self.neutral_limit),
+                0.,
+            );
         }
         // The buttons have the focus, not the cards.
         let resting = !c.labels.is_empty();

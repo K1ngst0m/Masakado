@@ -82,3 +82,21 @@ Use `./masakado --game game.3ds --data test --profile profile.toml --verify` to 
 - **Code** — The top-level `code_patch` names an IPS, IPS32 or BPS patch against the original decompressed executable. The output size must stay fixed. Overlapping edits are rejected. Only install trusted code and keep a separate save backup.
 
 A loaded profile records active packages, file owners and language choices in `loaded-mods.json`. Checks and trial loads leave the live receipt alone. For reproducible replay tests, specify language, HD and button options explicitly and use a fresh copy of the save tree.
+
+## Optional gameplay settings
+
+Set `neutral_limit = 10` or `neutral_limit = 12` in settings.toml, or launch with `--neutral-limit 10` or `--neutral-limit 12`. The number is the inclusive limit in both directions. The original limit is 8. The setting affects alignment queries during play and the Camp label. It cannot unlock a route already chosen. Test with a backup before making a permanent save. Console mode and safe mode keep the original range.
+
+## Fiend practice
+
+Use the base USA game with an existing save. For example, run `masakado --game game.3ds --data my-data --no-update --practice-fiend matador`. Available choices are `matador`, `trumpeter`, `white-rider`, `red-rider`, `black-rider`, `pale-rider` and `chemtrail`.
+
+Load a slot and enter an ordinary encounter. The session substitutes the selected enemy in the regular encounter table. This does not run the story event for that Fiend. The session uses a temporary copy of your saves and starts without achievements. **All practice progress is discarded on exit.** Launch again without the practice option to resume the original game.
+
+## Cheats and community packages
+
+Open **F6 / L3 → Mods → Cheats**. Choose the alignment limit and either original lighting, reduced ghosting or removed bloom. Restart to apply these settings. Use the original visual setting with a package that edits the same instructions. Safe mode bypasses overrides.
+
+Use **Enable Fiend spawns** during exploration to set the two live spawn flags once. Return to a valid area and follow the usual encounter conditions. This option affects the current game. Save to a separate slot to retain progress. For a disposable battle use the practice option above.
+
+In the package picker or with `--prepare --mod FILE`, select the original [Default Samurai](https://gamebanana.com/wips/68381) 7z, [dialogue cheat sheet](https://gamebanana.com/mods/459340) ZIP or [Unofficial Definitive Edition](https://github.com/Raihwy3/smt-iv-unofficial-definitive-edition) v0.2.2 USA 1.0 Base ZIP. Use `--no-update` with the latter. Both the emulator BPS and base IPS archives are recognized. The 1.1 Luma package requires a hardware-specific loader. Only known releases are converted. Keep a backup before playing with mods.
