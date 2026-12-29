@@ -723,6 +723,41 @@ mod tests {
     }
 
     #[test]
+    fn the_chosen_command_pulses_without_repainting_the_screen() {
+        use crate::ui::cards::{beat, dip};
+        let levels: Vec<u16> = (0..124).map(beat).collect();
+        assert_eq!(levels.iter().min(), Some(&0));
+        assert_eq!(levels.iter().max(), Some(&205));
+        assert!((0..500).all(|n| beat(n).abs_diff(beat(n + 1)) <= 10));
+
+        // Down three pixels and back, never more than one at a time.
+        assert_eq!((0..34).map(dip).max(), Some(3));
+        assert!((0..500).all(|n| dip(n) == dip(n + 34)));
+        assert!((0..500).all(|n| dip(n).abs_diff(dip(n + 1)) <= 1));
+
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let battle = Battle {
+            mode: 1,
+            commands: ["Skill", "Swap", "Flee", "Next"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        let view = View::Battle(battle);
+        let mut patches = 0;
+        for frame in 1..200 {
+            let before = ui.revision;
+            ui.update(&view, frame, None);
+            if ui.damage.is_some() && ui.revision != before {
+                patches += 1;
+                assert_eq!(ui.damage, Some([[872, 538, 1236, 643]]));
+                assert_eq!(ui.beat, (beat(frame), dip(frame)));
+            }
+            let row = |h: &&(Box2, Intent)| matches!(h.1, Intent::Battle(_));
+            assert_eq!(ui.hits.iter().filter(row).count(), 4);
+        }
+        assert!(patches > 40, "{patches}");
+    }
+
+    #[test]
     fn partner_focus_expires_with_the_assist_even_if_actor_is_still_four() {
         let mut b = Battle {
             mode: 31,

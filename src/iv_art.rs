@@ -666,7 +666,7 @@ impl Atlas {
             ("battlelow", 6, [255, 235, 57]),
             ("battlelow", 7, [107, 186, 41]),
             ("battlelow", 221, [74, 74, 74]),
-            ("battlelow", 222, [125, 224, 12]),
+            ("battlelow", 222, [114, 224, 39]),
             ("battlelow", 291, [239, 97, 0]),
             ("commandmenu", 34, [74, 74, 74]),
             ("commandmenu", 35, [125, 224, 12]),
@@ -685,6 +685,14 @@ impl Atlas {
                     }
                 } else {
                     *image = tint(image.clone(), color);
+                }
+            }
+        }
+        // The words under the chosen battle command are its own green.
+        if let Some(bank) = a.sprites.get_mut("battlelow") {
+            for index in 231..=238 {
+                if let Some(word) = bank.get_mut(&(0, index)) {
+                    *word = tint(word.clone(), [114, 224, 39]);
                 }
             }
         }
@@ -896,6 +904,27 @@ impl Atlas {
             _ => return None,
         };
         self.sprites.get(bank)?.get(&(id / 1000, id % 1000))
+    }
+    /// A sprite brightened `light` 256ths past its own colors, as far as white.
+    pub fn lit_sprite(
+        &self,
+        dst: &mut impl Surface,
+        bank: &str,
+        index: u16,
+        rect: Box2,
+        light: u16,
+    ) -> bool {
+        let Some(image) = self.sprites.get(bank).and_then(|b| b.get(&(0, index))) else {
+            return false;
+        };
+        let mut image = image.clone();
+        for px in image.data_mut().chunks_exact_mut(4) {
+            let alpha = u32::from(px[3]);
+            for c in &mut px[..3] {
+                *c = (u32::from(*c) * (256 + u32::from(light)) / 256).min(alpha) as u8;
+            }
+        }
+        blit(dst, &image, rect, 1.)
     }
     pub fn sprite(
         &self,
