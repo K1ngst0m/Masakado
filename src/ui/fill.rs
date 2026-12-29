@@ -1,8 +1,11 @@
 //! Solid, integer-aligned UI rectangles. Keep Skia's low-precision
 //! premultiplied rounding while blending two byte lanes per multiply.
-use tiny_skia::{ColorU8, Pixmap};
+use super::surface::Surface;
+use tiny_skia::ColorU8;
 
-pub(super) fn fill(dst: &mut Pixmap, [x, y, w, h]: super::Box2, rgb: u32, a: u8) {
+pub(super) fn fill(dst: &mut impl Surface, bounds: super::Box2, rgb: u32, a: u8) {
+    let (dst, grid) = dst.parts();
+    let [x, y, w, h] = grid.place(bounds);
     let pitch = dst.width() as usize;
     let left = x.max(0) as usize;
     let top = y.max(0) as usize;
@@ -38,7 +41,7 @@ pub(super) fn fill(dst: &mut Pixmap, [x, y, w, h]: super::Box2, rgb: u32, a: u8)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiny_skia::{Paint, Rect, Transform};
+    use tiny_skia::{Paint, Pixmap, Rect, Transform};
 
     #[test]
     fn clipped_rectangles_match_skia_for_every_opacity() {

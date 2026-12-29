@@ -11,13 +11,15 @@ impl Ui {
         o: &crate::Options,
         pad: Option<crate::desktop::Legends>,
     ) {
-        std::mem::swap(&mut self.canvas, dst);
+        let zoom = std::mem::replace(&mut self.canvas.zoom, 1.);
+        std::mem::swap(&mut self.canvas.pixels, dst);
         // Preview the pending choice without changing the cached gameplay
         // overlay. Only a successful resume applies the new setting.
         let saved = std::mem::replace(&mut self.iv_font.smooth, menu.prefs.smooth_fonts);
         self.draw_pause(menu, o, pad);
         self.iv_font.smooth = saved;
-        std::mem::swap(&mut self.canvas, dst);
+        std::mem::swap(&mut self.canvas.pixels, dst);
+        self.canvas.zoom = zoom;
     }
 
     fn draw_pause(
