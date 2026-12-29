@@ -1,7 +1,113 @@
 use super::*;
 use crate::{quest::Challenges, town::Town};
+use tiny_skia::{FillRule, Paint, PathBuilder, Transform};
+
+/// The lower screen's green, for the selected row and its pointer.
+pub(super) const GREEN: u32 = 0x73df21;
+const EDGE: [u8; 3] = [0x73, 0xdf, 0x21];
+const MIDDLE: [u8; 3] = [0x5a, 0xb2, 0x18];
+
+/// How a menu's rows look.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Look {
+    /// Camp and its like.
+    Glossy,
+    /// The same rows with the lower screen's green and moving pointer.
+    Green,
+    /// As on the lower screen, over paper that is already there.
+    Striped,
+}
+
+/// Guest pixels the pointer has moved right. It goes there and back in
+/// fourteen display ticks.
+fn sway(tick: u64) -> i32 {
+    [0, 0, 0, 1, 2, 2, 1][(tick % 14) as usize / 2]
+}
+
+// The lower screen's pointer: a dark arrow with a bright edge, six guest
+// pixels by twelve.
+pub(super) fn pointer(dst: &mut impl Surface, bounds: Box2) {
+    let (dst, grid) = dst.parts();
+    let [x, y, w, h] = grid.line(bounds).map(|v| v as f32);
+    let edge = [(0., 0.), (1., 0.), (6., 5.), (6., 7.), (1., 12.), (0., 12.)];
+    let middle = [(1., 2.), (5., 5.5), (5., 6.5), (1., 10.)];
+    for (points, [r, g, b]) in [(&edge[..], EDGE), (&middle[..], MIDDLE)] {
+        let mut path = PathBuilder::new();
+        path.move_to(x + points[0].0 * w / 6., y + points[0].1 * h / 12.);
+        for (px, py) in &points[1..] {
+            path.line_to(x + px * w / 6., y + py * h / 12.);
+        }
+        path.close();
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(r, g, b, 255);
+        if let Some(path) = path.finish() {
+            dst.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+}
+
+#[test]
+fn the_pointer_sways_and_repaints_alone() {
+    let step: Vec<_> = (0..14).step_by(2).map(sway).collect();
+    assert_eq!(step, [0, 0, 0, 1, 2, 2, 1]);
+    let mut ui = Ui::new(None, 1.6).unwrap();
+    let shop = View::Shop(crate::shop::Shop {
+        tag: "shop_home",
+        menu: Some(crate::shop::Menu {
+            caption: "Shop",
+            rows: vec!["Buy".into(), "Sell".into()],
+            row: 0,
+        }),
+        ..Default::default()
+    });
+    for tick in 1..=28 {
+        ui.update(&shop, tick, None);
+    }
+    let rest = ui.layer().data().to_vec();
+    ui.update(&shop, 29, None);
+    assert!(ui.layer().data() == rest);
+    for tick in 30..=36 {
+        ui.update(&shop, tick, None);
+    }
+    assert!(ui.damage.is_some() && ui.layer().data() != rest);
+    // A cycle later nothing is left behind.
+    for tick in 37..=42 {
+        ui.update(&shop, tick, None);
+    }
+    assert!(ui.layer().data() == rest);
+}
 
 impl Ui {
+    /// The pointer in a black row, where `home` is its leftmost place.
+    pub(super) fn arrow(&mut self, home: Box2) {
+        let sway = sway(self.tick);
+        let [x, y, w, h] = home;
+        let right = (sway * w + 3) / 6;
+        pointer(&mut self.canvas, [x + right, y, w, h]);
+        // A menu on its way in or out is repainted whole.
+        if self.canvas.shift == [0; 2] && self.still.is_none() {
+            self.arrow = Some((home, sway));
+        }
+    }
+    /// Move the pointer alone, on a page that otherwise rests.
+    pub(super) fn step_arrow(&mut self) {
+        let Some((home, _)) = self.arrow.filter(|a| a.1 != sway(self.tick)) else {
+            return;
+        };
+        let [x, y, w, h] = home;
+        let patch = [x - 1, y - 1, w + w / 3 + 3, h + 2];
+        self.rect(patch, 0, 255);
+        self.arrow(home);
+        let [x, y, w, h] = place(patch, self.canvas.zoom);
+        self.damage = Some([[x, y, x + w, y + h].map(|v| v as u32)]);
+        self.revision += 1;
+    }
     pub(super) fn travel_help(&mut self, [x, y, w, h]: Box2, lines: &[String; 2]) {
         self.plate([x, y, w, h], false);
         for (i, line) in lines.iter().enumerate() {
@@ -15,40 +121,64 @@ impl Ui {
     }
     pub(super) fn destination(
         &mut self,
-        [x, y, w, h]: Box2,
+        b: Box2,
         label: &str,
         i: usize,
         active: bool,
         enabled: bool,
     ) {
+        self.menu_row(b, label, i, [active, enabled], Look::Glossy);
+    }
+    pub(super) fn menu_row(
+        &mut self,
+        [x, y, w, h]: Box2,
+        label: &str,
+        i: usize,
+        [active, enabled]: [bool; 2],
+        look: Look,
+    ) {
         let shift = if enabled {
-            (self.motion.lift(i) * 16.).round() as i32
+            (self.row_lift(i) * 16.).round() as i32
         } else {
             0
         };
         let b = [x - shift, y, w + shift, h];
-        self.rect(b, if active { 0x040608 } else { 0xe6e5e8 }, 248);
-        if active {
-            self.rect([x - shift, y, 4, h], LIME, 255);
-            for k in 0..10 {
-                self.rect(
-                    [x + 12 - shift + k, y + h / 2 - 10 + k, 1, 21 - 2 * k],
-                    LIME,
-                    255,
-                );
+        let pointed = [x + 12 - shift, y + h / 2 - 10, 10, 20];
+        let striped = look == Look::Striped;
+        if active && look != Look::Glossy {
+            self.rect(b, 0, 255);
+            if striped {
+                self.rect([b[0], y + h - 3, b[2], 3], 0x5a595a, 255);
             }
+            self.rect([x - shift, y, 4, h], GREEN, 255);
+            self.arrow(pointed);
+        } else if active {
+            self.rect(b, 0x040608, 248);
+            self.rect([x - shift, y, 4, h], LIME, 255);
+            pointer(&mut self.canvas, pointed);
+        } else if striped {
+            // The row last left is still drawing back over the frame.
+            self.rect([x - shift, y, shift, h], 0xebe7eb, 255);
         } else {
+            self.rect(b, 0xe6e5e8, 248);
             self.art
                 .sprite(&mut self.canvas, "partypanel", 2, 0, b, 0.16);
             self.rect([x, y + h - 1, w, 1], 0x68686a, 220);
         }
-        self.align(
-            [x + 27, y, w - 31, h],
-            if active { LIME } else { INK },
-            (h - 3).min(34) as f32,
-            label,
-            0.,
-        );
+        let tone = match look {
+            Look::Glossy if active => LIME,
+            _ if active => GREEN,
+            Look::Striped => 0,
+            _ => INK,
+        };
+        if striped {
+            let tall = (h - 13).min(30);
+            let b = [x + 27, y + (h - tall) / 2 - 1, w - 31, tall];
+            self.iv_strike(b, tone, label, 0., ink::Strike::Text, 1.);
+        } else {
+            let px = (h - 3).min(34) as f32;
+            self.align([x + 27, y, w - 31, h], tone, px, label, 0.);
+        }
         if enabled {
             self.hits.push((b, Intent::Move(i)))
         }
@@ -56,17 +186,26 @@ impl Ui {
     pub(super) fn town(&mut self, v: &Town) {
         let step = (456 / v.rows.len() as i32).min(57);
         self.actions_at(&v.keys, 1252, 38);
-        let h = step * v.rows.len() as i32;
-        self.rect([808, 112, 448, h + 12], INK, 243);
-        for (i, name) in v.rows.iter().enumerate() {
-            self.destination(
-                [814, 118 + step * i as i32, 436, step],
-                name,
-                i,
-                i == v.row,
-                true,
-            );
-        }
+        let n = v.rows.len() as i32;
+        let h = step * n;
+        self.frame_page([0, 104, 1280, 480]);
+        // The rows appear from the top down, then the view comes in.
+        let level = self.popups.opened(popup::Kind::Town) as f32;
+        let shown = |y: f32| {
+            let row = ((y - 118.) / step as f32).floor().clamp(0., (n - 1) as f32);
+            ((level - row.min(8.)) / 6.).clamp(0., 1.)
+        };
+        self.popup([790, 104, 490, h + 24], 0., shown, |ui| {
+            ui.rect([808, 112, 448, h + 12], INK, 243);
+            for (i, name) in v.rows.iter().enumerate() {
+                let b = [814, 118 + step * i as i32, 436, step];
+                ui.menu_row(b, name, i, [i == v.row, true], Look::Green);
+            }
+        });
+        let part = ((level - 4.) / 10.).clamp(0., 1.);
+        self.slide_in([20, 200, 0, 380], part, |ui| ui.town_view(v));
+    }
+    fn town_view(&mut self, v: &Town) {
         if let Some(id) = v.image {
             if self.previews.get(&id).is_some_and(Option::is_some) {
                 self.rect([31, 212, 416, 256], INK, 235);

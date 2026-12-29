@@ -516,6 +516,9 @@ fn play_session(
             let peek = desktop.as_ref().is_some_and(|d| d.peek);
             if !peek && !o.console {
                 ui.impact_frame(&view, &mut s);
+                if let Some(d) = &desktop {
+                    ui.density(d.density(layout));
+                }
                 ui.update(
                     &view,
                     frame,

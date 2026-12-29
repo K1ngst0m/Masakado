@@ -17,6 +17,7 @@ mod hints;
 mod ink;
 mod mido;
 mod navigator;
+mod popup;
 pub(crate) use navigator::observe_field;
 mod paper;
 mod pause;
@@ -32,6 +33,8 @@ mod shop;
 mod skills;
 mod sprites;
 mod status;
+mod surface;
+pub(crate) use surface::{place, Surface};
 mod swap;
 mod title;
 use crate::{
@@ -49,7 +52,9 @@ const PAPER: u32 = 0xf8f7ee;
 type Box2 = [i32; 4];
 pub struct Ui {
     viewport: [i32; 2],
-    canvas: Pixmap,
+    canvas: surface::Canvas,
+    // Window pixels to a step of the layout grid.
+    density: f32,
     panel: camp::Panel,
     previews: std::collections::HashMap<u16, Option<Pixmap>>,
     font: FontArc,
@@ -103,12 +108,23 @@ pub struct Ui {
     iv_font: ink::Fonts,
     motion: crate::motion::Motion,
     actor_motion: crate::motion::Motion,
+    reveal: shop::Reveal,
     list_motion: crate::motion::Motion,
     ally_since: Option<u64>,
     target_light: [u8; 3],
     app_flash: crate::motion::Flash<4>,
     history_flash: crate::motion::Flash<3>,
     entrance: entrance::Entrance,
+    popups: popup::Popups,
+    // The row of a menu that is on its way out.
+    still: Option<usize>,
+    // The next keys lie on a dark bar of the game's own.
+    bare_keys: bool,
+    // Show Back and OK beside the other keys, as the lower screen does.
+    all_keys: bool,
+    // The pointer of the menu on show: its leftmost place, and how far it
+    // was painted from there.
+    arrow: Option<(Box2, i32)>,
     departing: cards::Departing,
     effects_tail: u8,
     clearance: combat::Clearance,
@@ -175,12 +191,18 @@ impl Ui {
             previews: Default::default(),
             motion: Default::default(),
             actor_motion: Default::default(),
+            reveal: Default::default(),
             list_motion: Default::default(),
             ally_since: None,
             target_light: [0; 3],
             app_flash: Default::default(),
             history_flash: Default::default(),
             entrance: Default::default(),
+            popups: Default::default(),
+            still: None,
+            bare_keys: false,
+            all_keys: false,
+            arrow: None,
             departing: Default::default(),
             effects_tail: 0,
             clearance: Default::default(),
@@ -223,7 +245,8 @@ impl Ui {
             panel: camp::Panel::new(&art, aspect),
             art,
             iv_font: ink::Fonts::default(),
-            canvas: Pixmap::new(1280, 720).unwrap(),
+            canvas: surface::Canvas::new(),
+            density: 1.,
             cjk: FontArc::try_from_slice(MENU_FONT)?,
             custom_font: None,
             strings: None,
@@ -348,7 +371,13 @@ impl Ui {
             self.fallback(b, c, px, s, align)
         }
     }
-    fn fallback(&mut self, [x, y, w, h]: Box2, c: u32, px: f32, s: &str, align: f32) {
+    fn fallback(&mut self, b: Box2, c: u32, px: f32, s: &str, align: f32) {
+        let (_, grid) = self.canvas.parts();
+        let zoom = grid.zoom;
+        let [x, y, w, h] = grid.line(b);
+        let px = px * zoom;
+        let pad = 6. * zoom;
+        let room = (w as f32 - 2. * pad).max(1.);
         let pick = |ch| {
             if self.font.glyph_id(ch).0 != 0 {
                 &self.font
@@ -368,11 +397,12 @@ impl Ui {
         if width <= 0. {
             return;
         }
-        let ratio = ((w - 12).max(1) as f32 / width).min(1.);
+        let ratio = (room / width).min(1.);
         let font = self.font.as_scaled(px * ratio);
-        let mut cursor = (x as f32 + 6. + ((w - 12) as f32 - width * ratio) * align).round();
+        let mut cursor = (x as f32 + pad + (w as f32 - 2. * pad - width * ratio) * align).round();
         let baseline = y as f32 + (h as f32 + font.ascent() + font.descent()) * 0.5;
         let col = c.to_be_bytes();
+        let (across, down) = (self.canvas.width() as i32, self.canvas.height() as i32);
         let dst = self.canvas.data_mut();
         for ch in s.chars() {
             let font = pick(ch).as_scaled(px * ratio);
@@ -383,10 +413,10 @@ impl Ui {
                 let origin = g.px_bounds().min;
                 g.draw(|xx, yy, coverage| {
                     let (x, y) = (origin.x as i32 + xx as i32, origin.y as i32 + yy as i32);
-                    if !(0..1280).contains(&x) || !(0..720).contains(&y) {
+                    if !(0..across).contains(&x) || !(0..down).contains(&y) {
                         return;
                     }
-                    let off = (y * 1280 + x) as usize * 4;
+                    let off = (y * across + x) as usize * 4;
                     for (dst, src) in dst[off..off + 4]
                         .iter_mut()
                         .zip([col[1], col[2], col[3], 255])
@@ -404,6 +434,17 @@ impl Ui {
         } else {
             self.bindings.legend(p, self.gamepad)
         }
+    }
+    /// How many window pixels a step of the 1280x720 grid covers.
+    pub fn density(&mut self, k: f32) {
+        // Beyond 4K there is no finer art, only more to paint.
+        let k = k.clamp(1., 3.);
+        self.hints_changed |= self.density != k && surface::scales(&self.previous);
+        self.density = k;
+    }
+    /// Pixels of `layer` to a step of the grid.
+    pub fn zoom(&self) -> f32 {
+        self.canvas.zoom
     }
     pub fn show_alignment(&mut self, enabled: bool) {
         self.hints_changed |= self.show_alignment != enabled;
@@ -535,6 +576,10 @@ impl Ui {
                 .map_or((1 + c.labels.len() as u64, c.row), |row| (617, row)),
             View::SkillChange(v) => (if v.answers.is_some() { 611 } else { 610 }, v.tag().1),
             View::Choice { rows, row, .. } => (200 + rows.len() as u64, *row),
+            View::Shop(v) if v.menu.is_some() => {
+                let rows = v.menu.as_ref().map_or(0, |m| m.rows.len());
+                (620 + rows as u64, v.cursor())
+            }
             View::Battle(b) if !b.commands.is_empty() => (100 + b.actor as u64, b.row),
             _ => (0, 0),
         };
@@ -549,6 +594,8 @@ impl Ui {
         // and dropped presentations. Latch the last unsent change.
         self.animation[0] |= self.motion.advance(context, row, frame);
         self.animation[1] |= self.list_motion.advance(list, entry, frame);
+        self.animation[0] |= self.reveal.sample(view, frame);
+        self.animation[0] |= self.popups.sample(view, frame);
         let actor = match view {
             View::Battle(b) => b.command_actor().map_or(usize::MAX, |actor| {
                 self.actor_fix
@@ -855,6 +902,10 @@ impl Ui {
             }
         }
         if !moving && !pop_changed && self.previous == *view && self.gamepad == pad {
+            if let View::Shop(v) = view {
+                self.shop_shine(v, true);
+            }
+            self.step_arrow();
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
                     if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
@@ -888,16 +939,24 @@ impl Ui {
                 return;
             }
         }
+        self.retire_page(view, frame);
         self.damage = None;
         self.previous = view.clone();
         self.gamepad = pad;
         self.revision += 1;
-        self.canvas.data_mut().fill(0);
+        let zoom = if surface::scales(view) || self.popups.leaving(view) {
+            self.density
+        } else {
+            1.
+        };
+        self.canvas.restart(zoom);
         self.sharp.clear();
         self.crt.clear();
         self.hits.clear();
         self.secondary.clear();
         self.hint_hits.clear();
+        self.arrow = None;
+        self.paint_leaving(frame);
         match view {
             View::FilePrompt(v) => self.file_prompt(v),
             View::FileTransfer { saving, step } => self.transfer(*saving, *step),
@@ -963,7 +1022,8 @@ impl Ui {
                 if let crate::game::ChoiceHelp::Restart(lines) = help {
                     let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
                     self.answer_rows(&labels, *row, [320, 130, 640, 56], false);
-                    self.travel_help([316, 304, 648, 86], lines);
+                    let area = [316, 304, 648, 86];
+                    self.enter_page(popup::Kind::Answers, area, |ui| ui.travel_help(area, lines));
                 } else if let Some(floor) = elevator {
                     self.elevator(floor, rows, *row);
                 } else {

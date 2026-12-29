@@ -1,7 +1,8 @@
 //! Decode the USA title's Rodin A8 pages and battle number tiles once.
 //! The sheet and metrics come from the mounted game, including replacements.
+use super::surface::Surface;
 use super::{Box2, Ui};
-use crate::iv_art::{read, replacement, sheet_image};
+use crate::iv_art::{cached_sheet, read, replacement};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 use zakuro_core::memory::TextCodec;
@@ -18,6 +19,26 @@ fn word(b: &[u8], pos: usize) -> Option<usize> {
     Some(u32::from_le_bytes(b.get(pos..)?.first_chunk::<4>().copied()?) as usize)
 }
 
+/// The guest's faces for names in a list, for raised rows and help, and
+/// for figures.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Strike {
+    Small,
+    Text,
+    Figures,
+}
+
+impl Strike {
+    /// Rows of the guest's screen in one cell.
+    pub(super) fn height(self) -> f32 {
+        match self {
+            Self::Small => 11.,
+            Self::Text => 15.,
+            Self::Figures => 12.,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Fonts {
     ready: bool,
@@ -31,7 +52,7 @@ impl Fonts {
     // choose IV's UI strikes before falling back for unsupported characters.
     pub(super) fn label(
         &self,
-        dst: &mut Pixmap,
+        dst: &mut impl Surface,
         [x, y, w, h]: Box2,
         c: u32,
         px: f32,
@@ -60,6 +81,12 @@ impl Fonts {
             self.smooth,
         )
     }
+    /// How wide `label` sets a key's text when it has all the room it wants.
+    pub(super) fn key_label(&self, text: &str) -> Option<i32> {
+        let face = &self.small;
+        let width = face.span(text, self.smooth)?;
+        (face.h > 0).then(|| (width * 22. / face.h as f32).ceil() as i32)
+    }
     pub(super) fn prepare(&mut self, t: &Title, pack: Option<&Pack>, codec: Option<&TextCodec>) {
         if self.ready {
             return;
@@ -70,10 +97,19 @@ impl Fonts {
             (&mut self.text, "font/rodin_14_14.bcfnt"),
         ] {
             *face = read(t, path)
-                .and_then(|b| Face::rodin(&b, pack, codec))
+                .and_then(|b| {
+                    let mut face = Face::rodin(&b, pack, codec, 2)?;
+                    if pack.is_some() {
+                        face.fine = Face::rodin(&b, pack, codec, 4).map(Box::new);
+                    }
+                    Some(face)
+                })
                 .unwrap_or_default();
         }
-        self.figures = Face::digits(t, pack).unwrap_or_default();
+        self.figures = Face::digits(t, pack, 2).unwrap_or_default();
+        if pack.is_some() {
+            self.figures.fine = Face::digits(t, pack, 4).map(Box::new);
+        }
     }
 }
 #[derive(Default)]
@@ -82,6 +118,8 @@ struct Face {
     glyphs: HashMap<char, Glyph>,
     // Battle digits rarely land on whole pixels, so average them.
     antialias: bool,
+    // From sharper pictures, for lettering larger than two pixels a texel.
+    fine: Option<Box<Face>>,
 }
 struct Glyph {
     left: i32,
@@ -167,7 +205,7 @@ fn alpha(img: &Pixmap, x: usize, y: usize, w: usize, h: usize, s: usize) -> Vec<
     mask
 }
 impl Face {
-    fn rodin(d: &[u8], pack: Option<&Pack>, codec: Option<&TextCodec>) -> Option<Self> {
+    fn rodin(d: &[u8], pack: Option<&Pack>, codec: Option<&TextCodec>, limit: u32) -> Option<Self> {
         if d.get(..4)? != b"CFNT" || d.get(20..24)? != b"FINF" || *d.get(35)? != 2 {
             return None;
         }
@@ -234,7 +272,7 @@ impl Face {
             let src = texture.get(n / (nx * ny) * page..)?.get(..page)?;
             let (x, y) = (1 + (cw + 1) * (n % nx), 1 + (h + 1) * (n / nx % ny));
             let sheet = sheets.entry(n / (nx * ny)).or_insert_with(|| {
-                replacement(pack?, TextureFormat::A8, w as u32, ht as u32, src, 2)
+                replacement(pack?, TextureFormat::A8, w as u32, ht as u32, src, limit)
             });
             let (mask, scale) = if let Some(img) = sheet {
                 (
@@ -297,12 +335,12 @@ impl Face {
         face.glyphs.contains_key(&'A').then_some(face)
     }
 
-    fn digits(t: &Title, pack: Option<&Pack>) -> Option<Self> {
+    fn digits(t: &Title, pack: Option<&Pack>, limit: u32) -> Option<Self> {
         let meta = read(t, "tex/NUMBERFONT.ttd")?;
         if meta.get(..4)? != b"201\0" {
             return None;
         }
-        let sheet = sheet_image(t, "NUMBERFONT", "number001", pack)?;
+        let sheet = cached_sheet(t, "NUMBERFONT", "number001", pack, None, limit)?;
         let src = &sheet.pixels;
         let mut face = Face {
             h: 12,
@@ -377,14 +415,45 @@ impl Face {
     }
     fn paint(
         &self,
-        dst: &mut Pixmap,
+        dst: &mut impl Surface,
         [x, y, w, h]: Box2,
         color: u32,
         s: &str,
         align: f32,
         smooth: bool,
     ) -> bool {
-        let Some(width) = self.span(s, smooth) else {
+        self.set(dst, [x, y, w, h], color, s, align, [smooth; 2], 1.)
+    }
+    // `tracked` closes the gaps between letters. `spread` widens the
+    // advances alone, for a page that is wider than the guest's.
+    #[allow(clippy::too_many_arguments)]
+    fn set(
+        &self,
+        dst: &mut impl Surface,
+        bounds: Box2,
+        color: u32,
+        s: &str,
+        align: f32,
+        [smooth, tracked]: [bool; 2],
+        spread: f32,
+    ) -> bool {
+        let (dst, grid) = dst.parts();
+        let [x, y, w, h] = grid.line(bounds);
+        // The fine sheet has the same advances.
+        if let Some(fine) = self.fine.as_ref().filter(|_| grid.zoom > 1.) {
+            if h as f32 >= self.h as f32 * 2.4 {
+                return fine.set(
+                    dst,
+                    [x, y, w, h],
+                    color,
+                    s,
+                    align,
+                    [smooth, tracked],
+                    spread,
+                );
+            }
+        }
+        let Some(width) = self.span(s, tracked).map(|w| w * spread) else {
             return false;
         };
         if w <= 0 || h <= 0 || width == 0. || self.h == 0 {
@@ -398,14 +467,17 @@ impl Face {
         let mut cursor = x as f32 + (w as f32 - width * scale) * align.clamp(0., 1.);
         let top = y as f32 + (h as f32 - self.h as f32 * scale) * 0.5;
         // span already checked the entire run, including fallback glyphs.
-        for (gl, adjust) in self.run(s, smooth).flatten() {
+        for (gl, adjust) in self.run(s, tracked).flatten() {
             cursor += adjust * scale;
-            let l = cursor + gl.left as f32 * scale;
-            cursor += gl.advance as f32 * scale;
+            let room = gl.advance as f32 * (spread - 1.);
+            let l = cursor + (gl.left as f32 + room * 0.5) * scale;
+            cursor += (gl.advance as f32 + room) * scale;
             if gl.width == 0 {
                 continue;
             }
-            let filtered = smooth && gl.edges.is_some();
+            // The fine sheet needs no averaging near its own size.
+            let averaged = self.antialias && (gl.scale < 4 || scale < 0.7 * gl.scale as f32);
+            let filtered = (smooth && gl.edges.is_some()) || (self.antialias && !averaged);
             let bleed = i32::from(filtered || self.antialias);
             let x0 = (l.round() as i32 - bleed).max(0).max(x);
             let x1 = ((l + gl.width as f32 * scale).round() as i32 + bleed)
@@ -425,7 +497,7 @@ impl Face {
                 let off = ((dy * stride + x0) * 4) as usize;
                 for (dx, p) in (x0..x1).zip(pixels[off..].chunks_exact_mut(4)) {
                     let u = (dx as f32 + 0.5 - l) / sample_scale;
-                    let a = if self.antialias {
+                    let a = if averaged {
                         // Sixteen samples across the pixel.
                         let sum: u16 = (0..16)
                             .map(|n| {
@@ -478,6 +550,31 @@ impl Ui {
             .paint(&mut self.canvas, b, c, s, align, false)
         {
             self.iv_name(b, c, s, align)
+        }
+    }
+    /// A line as the lower screen sets it: its own strike and advances.
+    pub(super) fn iv_strike(
+        &mut self,
+        b: Box2,
+        c: u32,
+        s: &str,
+        align: f32,
+        strike: Strike,
+        spread: f32,
+    ) {
+        let translated = self
+            .strings
+            .as_ref()
+            .filter(|_| strike != Strike::Figures && (self.translate || s.contains('\x1f')))
+            .map(|t| t.get(crate::i18n::binding(s)).into_owned());
+        let s = translated.as_deref().unwrap_or(s);
+        let (face, smooth) = match strike {
+            Strike::Small => (&self.iv_font.small, self.iv_font.smooth),
+            Strike::Text => (&self.iv_font.text, self.iv_font.smooth),
+            Strike::Figures => (&self.iv_font.figures, false),
+        };
+        if !face.set(&mut self.canvas, b, c, s, align, [smooth, false], spread) {
+            self.fallback(b, c, b[3] as f32, s, align)
         }
     }
     pub(super) fn iv_text(&mut self, b: Box2, c: u32, s: &str, align: f32) {

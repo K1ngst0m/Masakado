@@ -102,14 +102,23 @@ pub(crate) fn sheet_image(
     name: &str,
     pack: Option<&Pack>,
 ) -> Option<SheetImage> {
-    cached_sheet(t, bank, name, pack, None)
+    cached_sheet(t, bank, name, pack, None, samples(bank))
 }
-fn cached_sheet(
+// Most canvases are 720p. Keep two samples per original texel for cards and
+// small text, four for wide faces and panels.
+fn samples(bank: &str) -> u32 {
+    match bank {
+        "stbustup" | "NUMBERFONT" | "battlelow" => 2,
+        _ => 4,
+    }
+}
+pub(crate) fn cached_sheet(
     t: &Title,
     bank: &str,
     name: &str,
     pack: Option<&Pack>,
     cache: Option<&Assets>,
+    limit: u32,
 ) -> Option<SheetImage> {
     for ext in ["stex", "cmp"] {
         let path = format!("tex/stex/{bank}/{name}.{ext}");
@@ -119,12 +128,6 @@ fn cached_sheet(
                     d = decompress(&d)?;
                 }
                 let (fmt, w, h, pixels) = texture(&d)?;
-                // The UI canvas is 720p. Keep two samples per original texel
-                // for cards and small text, four for wide faces and panels.
-                let limit = match bank {
-                    "stbustup" | "NUMBERFONT" | "battlelow" => 2,
-                    _ => 4,
-                };
                 if let Some(img) = replacement(pack, fmt, w, h, pixels, limit) {
                     return Some(img);
                 }
@@ -139,6 +142,7 @@ fn cached_sheet(
     None
 }
 
+use crate::ui::Surface;
 type Box2 = [i32; 4];
 fn tile(p: &SheetImage, r: &[u8]) -> Option<Pixmap> {
     r.get(..8)?;
@@ -264,7 +268,9 @@ pub(crate) fn blit_top(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, full:
     scaled(dst, src, transform, 1., [x, y, w, h]);
 }
 
-pub(crate) fn blit(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, opacity: f32) -> bool {
+pub(crate) fn blit(dst: &mut impl Surface, src: &Pixmap, area: Box2, opacity: f32) -> bool {
+    let (dst, grid) = dst.parts();
+    let [x, y, w, h] = grid.place(area);
     if w <= 0 || h <= 0 || !opacity.is_finite() {
         return false;
     }
@@ -368,7 +374,7 @@ impl Atlas {
     pub fn load(t: &Title, pack: Option<Arc<Pack>>, data: Option<&std::path::Path>) -> Self {
         let cache = data.map(|path| Assets::new(path, t.program_id()));
         let sheet_image = |t: &Title, bank: &str, name: &str, pack: Option<&Pack>| {
-            cached_sheet(t, bank, name, pack, cache.as_ref())
+            cached_sheet(t, bank, name, pack, cache.as_ref(), samples(bank))
         };
         let mut a = Self {
             pack,
@@ -422,7 +428,9 @@ impl Atlas {
                 for (index, r) in meta.entries.chunks_exact(20).enumerate() {
                     if (bank == "entry" && !matches!(index, 23 | 41..=43))
                         || (bank == "event" && !matches!(index, 5..=8 | 17..=20 | 30 | 48))
-                        || (bank == "shop" && !matches!(index, 147 | 148 | 150))
+                        || (bank == "shop"
+                            && !matches!(index, 71..=73 | 90..=113 | 125 | 126 | 131..=138 | 141..=143
+                                | 147 | 148 | 150 | 170 | 192 | 194 | 195 | 201..=204 | 207 | 209))
                     {
                         continue;
                     }
@@ -449,6 +457,39 @@ impl Atlas {
                     if let Some(mut pic) = tile(&img, r) {
                         if bank == "shop" && index == 148 {
                             pic = tint(pic, [239, 24, 33]);
+                        } else if bank == "icon" && index == 47 {
+                            // The mark on a worn piece in the lists.
+                            sprites.insert((g, 0x8000 | 47), tint(pic.clone(), [255, 235, 57]));
+                        } else if bank == "shop" && matches!(index, 135..=143) {
+                            // Columns on an orange bar, then the NEW flag.
+                            pic = tint(
+                                pic,
+                                match index {
+                                    142 => [206, 0, 0],
+                                    143 => [255, 235, 57],
+                                    _ => [0; 3],
+                                },
+                            );
+                        } else if bank == "shop" && matches!(index, 90..=134 | 192) {
+                            // Titles, page tabs and columns of the equipment lists.
+                            pic = tint(pic, [247, 150, 0]);
+                        } else if bank == "shop" && matches!(index, 194 | 195) {
+                            pic = tint(pic, [115, 223, 33]);
+                        } else if bank == "shop" && index >= 201 {
+                            // The appraisal's title, columns, arrow and Macca sign.
+                            if index == 207 {
+                                let dim = tint(pic.clone(), [113, 117, 113]);
+                                sprites.insert((g, index as u16 | 0x8000), dim);
+                            }
+                            pic = tint(
+                                pic,
+                                match index {
+                                    201 => [245, 148, 0],
+                                    207 => [23; 3],
+                                    209 => [39, 194, 212],
+                                    _ => [0; 3],
+                                },
+                            );
                         } else if bank == "entry" {
                             pic = tint(pic, if index == 23 { [255, 171, 0] } else { [0; 3] });
                         } else if bank == "event" {
@@ -733,7 +774,7 @@ impl Atlas {
     }
     pub fn caption(
         &self,
-        dst: &mut Pixmap,
+        dst: &mut impl Surface,
         label: &str,
         battle: bool,
         rect: Box2,
@@ -774,13 +815,13 @@ impl Atlas {
         self.portraits.insert(species, pic);
     }
     /// Save previews and party rows use species IDs. Slot 0 is Flynn.
-    pub fn eye(&self, dst: &mut Pixmap, species: u16, rect: Box2, opacity: f32) -> bool {
+    pub fn eye(&self, dst: &mut impl Surface, species: u16, rect: Box2, opacity: f32) -> bool {
         self.models
             .get(&species)
             .is_some_and(|&key| self.eye_key(dst, key, rect, opacity))
     }
     /// A face atlas cell corresponds to its model, so use model + 1 here.
-    pub fn eye_key(&self, dst: &mut Pixmap, key: u16, rect: Box2, opacity: f32) -> bool {
+    pub fn eye_key(&self, dst: &mut impl Surface, key: u16, rect: Box2, opacity: f32) -> bool {
         self.eyes
             .get(key as usize)
             .and_then(Option::as_ref)
@@ -838,7 +879,7 @@ impl Atlas {
     }
     pub fn command(
         &self,
-        dst: &mut Pixmap,
+        dst: &mut impl Surface,
         label: &str,
         battle: bool,
         rect: Box2,
@@ -858,7 +899,7 @@ impl Atlas {
     }
     pub fn sprite(
         &self,
-        dst: &mut Pixmap,
+        dst: &mut impl Surface,
         bank: &str,
         group: u16,
         index: u16,

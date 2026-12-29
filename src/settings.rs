@@ -75,7 +75,7 @@ impl Default for Settings {
             show_alignment: false,
             map_see_through: false,
             map_always_see_through: false,
-            modern_battle_ui: true,
+            modern_battle_ui: false,
             crt_speed: CRT_NORMAL,
             camera: Default::default(),
             volume: 100,
@@ -119,9 +119,10 @@ impl Settings {
         p.interpolation = flag("interpolation").unwrap_or(true);
         p.map_see_through = flag("map_see_through").unwrap_or(false);
         p.map_always_see_through = flag("map_always_see_through").unwrap_or(false);
-        // Traditional is opt-in. Accept the contributor preview setting as well.
+        // Honor an explicit battle preference, including the preview's inverse key.
         p.modern_battle_ui = flag("modern_battle_ui")
-            .unwrap_or_else(|| !flag("skills_on_portraits").unwrap_or(false));
+            .or_else(|| flag("skills_on_portraits").map(|on| !on))
+            .unwrap_or(p.modern_battle_ui);
         if let Some(name) = d.get("crt_speed").and_then(|v| v.as_str()) {
             if let Some(i) = CRT_SPEEDS.iter().position(|s| s.0 == name) {
                 p.crt_speed = i;
@@ -655,6 +656,25 @@ mod tests {
             assert_eq!(menu.manager.content.take(), Some(kind));
         }
     }
+    #[test]
+    fn battle_defaults_to_portraits_and_respects_existing_preferences() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        assert!(!Settings::default().modern_battle_ui);
+        assert!(!Settings::load(data)?.modern_battle_ui);
+        for (contents, modern) in [
+            ("resolution = 2", false),
+            ("modern_battle_ui = true", true),
+            ("skills_on_portraits = true", false),
+            ("skills_on_portraits = false", true),
+            ("modern_battle_ui = false\nskills_on_portraits = false", false),
+        ] {
+            fs::write(data.join("settings.toml"), contents)?;
+            assert_eq!(Settings::load(data)?.modern_battle_ui, modern, "{contents}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn camp_alignment_is_opt_in_and_reversible() -> Result<()> {
         let dir = tempfile::tempdir()?;

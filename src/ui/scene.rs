@@ -252,7 +252,10 @@ impl Ui {
         self.rect([0, 598, 1280, 122], 0x101010, 255);
         for (i, slot) in slots.iter().enumerate() {
             let x = 15 + 633 * i as i32;
-            let y = 615 - (9. * self.motion.lift(i)).round() as i32;
+            // The whole card rises together, by whole pixels.
+            let y = 615;
+            let lift = 9. * self.motion.lift(i);
+            self.canvas.shift = [0, -(lift * self.canvas.zoom).round() as i32];
             let on = row == i;
             let area = [x, y, 617, 100];
             self.rect(area, 0xf3efc7, 255);
@@ -361,8 +364,10 @@ impl Ui {
             } else {
                 self.rect(area, 0x606060, 132);
             }
+            let area = [x, y - lift.round() as i32, 617, 100];
             self.hits.push((area, Intent::Files(i)));
         }
+        self.canvas.shift = [0; 2];
         self.actions_at(&[Action(Pad::B, "Back"), Action(Pad::A, "OK")], 1230, 8);
     }
 }

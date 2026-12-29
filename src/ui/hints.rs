@@ -101,6 +101,46 @@ impl Ui {
         )
     }
 
+    // Widths of a key's cap, and of the cap with its label. Without a limit
+    // the label gets the room its letters take, so that all are one size.
+    fn key_size(
+        &self,
+        key: Pad,
+        label: &str,
+        paired: Option<Pad>,
+        limit: Option<i32>,
+    ) -> (i32, i32) {
+        let count = |key| self.key(key).chars().count() as i32;
+        let legend = count(key) + paired.map_or(0, |key| 1 + count(key));
+        let cap = (12 * legend + 10).clamp(32, 118);
+        let Some(limit) = limit else {
+            let shown = self
+                .strings
+                .as_ref()
+                .filter(|_| self.translate || label.contains('\x1f'))
+                .map(|t| t.get(crate::i18n::binding(label)).into_owned());
+            let shown = shown.as_deref().unwrap_or(label);
+            let text = self.iv_font.key_label(shown);
+            let text = text.unwrap_or(13 * shown.chars().count() as i32);
+            return (cap, cap + text.max(24) + 18);
+        };
+        let letters = if label == "Fast-forward" {
+            4
+        } else {
+            label.len() as i32
+        };
+        let w = (cap + (12 * letters + 17).clamp(45, 154)).min(limit.max(cap + 34));
+        (cap, w)
+    }
+
+    /// How wide a row of different keys is.
+    pub(super) fn keys_width(&self, keys: &[Action]) -> i32 {
+        let widths = keys
+            .iter()
+            .map(|a| self.key_size(a.0, a.1, None, None).1 + 4);
+        widths.sum::<i32>() - 4
+    }
+
     fn keycap(
         &mut self,
         right: i32,
@@ -109,23 +149,24 @@ impl Ui {
         label: &str,
         paired: Option<Pad>,
         clickable: bool,
-        limit: i32,
+        limit: Option<i32>,
     ) -> i32 {
         let pair;
+        let (cap, w) = self.key_size(key, label, paired, limit);
         let mut legend = self.key(key);
         if let Some(second) = paired {
             pair = format!("{legend}/{}", self.key(second));
             legend = &pair;
         }
-        let cap = (12 * legend.chars().count() as i32 + 10).clamp(32, 118);
         let label = if label == "Fast-forward" {
             "FFWD"
         } else {
             label
         };
-        let w = (cap + (12 * label.len() as i32 + 17).clamp(45, 154)).min(limit.max(cap + 34));
         let x = right - w;
-        self.rect([x, y, w, 40], 0x050608, 231);
+        if !self.bare_keys {
+            self.rect([x, y, w, 40], 0x050608, 231);
+        }
         self.art.sprite(
             &mut self.canvas,
             "buttonhelp",
@@ -159,18 +200,26 @@ impl Ui {
         } else {
             14
         };
-        self.actions_at(a, 1252, y);
+        // The game keeps this key a moment after its list has closed. It
+        // belongs beside that list alone. So do the keys of the shop's lists.
+        let shut = &self.popups.shut;
+        let own = |a: &&Action| a.1 != "Settle" && !shut.contains(a);
+        let a: Vec<_> = a.iter().filter(own).cloned().collect();
+        self.actions_at(&a, 1252, y);
     }
 
     pub(super) fn actions_at(&mut self, a: &[Action], mut right: i32, y: i32) {
         let unique = a
             .iter()
             .enumerate()
-            .filter(|(i, s)| !secondary(s.1) && !a[..*i].iter().any(|k| k.1 == s.1))
+            .filter(|(i, s)| {
+                (self.all_keys || !secondary(s.1)) && !a[..*i].iter().any(|k| k.1 == s.1)
+            })
             .count();
-        let limit = right / unique.max(1) as i32 - 4;
+        let measured = self.all_keys && self.keys_width(a) <= right;
+        let limit = (!measured).then_some(right / unique.max(1) as i32 - 4);
         for (i, Action(key, label)) in a.iter().enumerate().rev() {
-            if secondary(label) {
+            if secondary(label) && !self.all_keys {
                 if self.hints.alpha != 0 && !self.secondary.contains(&a[i]) {
                     self.secondary.push(a[i].clone());
                 }
@@ -196,7 +245,9 @@ impl Ui {
         let lower = self.hints.clear_ticks == 3;
         let result = matches!(self.previous, View::ResultNext).then(|| self.result_hint());
         let y = result.map_or(if lower { 668 } else { 8 }, |(_, y)| y as usize);
-        let range = 1280 * 4 * y..1280 * 4 * (y + 40);
+        let [_, top, width, height] = surface::place([0, y as i32, 1280, 40], self.canvas.zoom);
+        let stride = width as usize * 4;
+        let range = stride * top as usize..stride * (top + height) as usize;
         let base = (!self.hints.held).then(|| self.canvas.data()[range.clone()].to_vec());
         let mut right = if let Some((x, _)) = result {
             x
@@ -215,7 +266,7 @@ impl Ui {
                 label,
                 None,
                 self.hints.held,
-                if result.is_some() { 152 } else { 250 },
+                Some(if result.is_some() { 152 } else { 250 }),
             );
         }
         self.hint_hits.extend(self.hits.drain(first..));
@@ -231,6 +282,40 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settle_never_leaves_its_list() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let v = View::Actions(vec![Action(Pad::A, "Settle")]);
+        ui.update(&v, 1, None);
+        assert!(ui.layer().data().iter().all(|p| *p == 0));
+        assert!(ui.hits.is_empty());
+        let v = View::Actions(vec![Action(Pad::A, "Give")]);
+        ui.update(&v, 2, None);
+        assert_eq!(ui.hits.len(), 1);
+    }
+    #[test]
+    fn a_shops_keys_leave_with_its_list() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let shop = View::Shop(crate::shop::Shop {
+            tag: "shop_list",
+            fitting: true,
+            keys: vec![Action(Pad::Y, "Current"), Action(Pad::X, "Sort")],
+            ..Default::default()
+        });
+        ui.popups.sample(&shop, 1);
+        ui.update(&shop, 1, None);
+        assert_eq!(ui.hits.len(), 2);
+        let left =
+            |a: &[(Pad, &'static str)]| View::Actions(a.iter().map(|a| Action(a.0, a.1)).collect());
+        let both = left(&[(Pad::Y, "Current"), (Pad::X, "Sort")]);
+        ui.popups.sample(&both, 2);
+        ui.update(&both, 2, None);
+        assert!(ui.hits.is_empty());
+        // Elsewhere the same key stays.
+        ui.popups.sample(&left(&[(Pad::A, "Give")]), 3);
+        ui.update(&left(&[(Pad::X, "Sort")]), 4, None);
+        assert_eq!(ui.hits.len(), 1);
+    }
     #[test]
     fn release_expires_hits_before_pixels() {
         let mut ui = Ui::new(None, 1.6).unwrap();

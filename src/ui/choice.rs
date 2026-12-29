@@ -464,8 +464,11 @@ impl Ui {
         let y = (476 - n * step).min(244);
         let w = 352;
         let x = 1258 - w;
-        self.rect([x - 4, y - 48, w + 8, 48], 0x050607, 249);
-        self.iv_text([x + 6, y - 41, w - 12, 29], PAPER, floor, 0.5);
+        let head = [x - 4, y - 48, w + 8, 48];
+        self.enter_page(popup::Kind::Answers, head, |ui| {
+            ui.rect(head, 0x050607, 249);
+            ui.iv_text([x + 6, y - 41, w - 12, 29], PAPER, floor, 0.5);
+        });
         let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
         self.answer_rows(&labels, row, [x, y, w, step], false);
     }
@@ -489,6 +492,22 @@ impl Ui {
         [x, y, w, step]: Box2,
         battle: bool,
     ) {
+        if battle {
+            return self.answer_box(labels, row, [x, y, w, step], battle);
+        }
+        let h = step * labels.len() as i32;
+        let area = [x - 20, y - 8, w + 28, h + 16];
+        self.enter_page(popup::Kind::Answers, area, |ui| {
+            ui.answer_box(labels, row, [x, y, w, step], battle)
+        });
+    }
+    fn answer_box(
+        &mut self,
+        labels: &[Vec<&str>],
+        row: usize,
+        [x, y, w, step]: Box2,
+        battle: bool,
+    ) {
         let h = step * labels.len() as i32;
         self.rect([x - 4, y - 6, w + 8, h + 12], 0x050607, 249);
         self.rect([x, y, w, h], 0xf6f5f7, 248);
@@ -503,18 +522,27 @@ impl Ui {
             let extra = (16. * self.motion.lift(i)).round() as i32;
             let bounds = [x - extra, top, w + extra, step];
             if selected {
-                self.rect(bounds, 0x030406, 255);
-                self.rect([x - extra, top, 3, step], LIME, 255);
+                self.rect(bounds, if battle { 0x030406 } else { 0 }, 255);
+                let edge = if battle { LIME } else { destinations::GREEN };
+                self.rect([x - extra, top, 3, step], edge, 255);
                 let mid = top + step / 2;
-                for k in 0..12 {
-                    self.rect([x + 18 - extra + k, mid - 12 + k, 1, 25 - 2 * k], LIME, 255);
+                if battle {
+                    for k in 0..12 {
+                        self.rect([x + 18 - extra + k, mid - 12 + k, 1, 25 - 2 * k], LIME, 255);
+                    }
+                } else {
+                    self.arrow([x + 18 - extra, mid - 12, 12, 24]);
                 }
             }
             let line_h = step / label.len() as i32;
             for (j, line) in label.iter().enumerate() {
                 self.align(
                     [x + 36, top + j as i32 * line_h, w - 42, line_h],
-                    if selected { 0xbaff28 } else { 0x101014 },
+                    match selected {
+                        true if battle => 0xbaff28,
+                        true => destinations::GREEN,
+                        false => 0x101014,
+                    },
                     if battle { 30. } else { 34. },
                     line,
                     0.,

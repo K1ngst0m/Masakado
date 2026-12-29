@@ -562,6 +562,13 @@ impl Desktop {
         self.present();
         Ok(())
     }
+    /// Window pixels to a step of the 1280x720 grid of host controls.
+    pub fn density(&self, aspect: f32) -> f32 {
+        self.canvas.output_size().map_or(1., |size| {
+            let dst = viewport(size, aspect);
+            (dst.w / 1280.).min(dst.h / 720.)
+        })
+    }
     fn draw_scene(
         &mut self,
         tex: &Texture<'_>,
@@ -702,12 +709,24 @@ impl Desktop {
             self.overlay_revision = ui.revision;
         }
         let k = (dst.w / 1280.).min(dst.h / 720.);
-        let rect = FRect::new(
-            dst.x + dst.w / 2. - cw as f32 * 0.5 * k,
-            dst.y + dst.h / 2. - (ch as f32 * 0.5 - ui.battle_inset() as f32) * k,
-            cw as f32 * k,
-            ch as f32 * k,
-        );
+        let zoom = ui.zoom();
+        let rect = if zoom != 1. && zoom == k {
+            // Already in window pixels. Keep it on them.
+            FRect::new(
+                (dst.x + (dst.w - cw as f32) * 0.5).round(),
+                (dst.y + (dst.h - ch as f32) * 0.5).round(),
+                cw as f32,
+                ch as f32,
+            )
+        } else {
+            let k = k / zoom;
+            FRect::new(
+                dst.x + dst.w / 2. - cw as f32 * 0.5 * k,
+                dst.y + dst.h / 2. - (ch as f32 * 0.5 - ui.battle_inset() as f32 * zoom) * k,
+                cw as f32 * k,
+                ch as f32 * k,
+            )
+        };
         self.canvas.copy(tex, None, rect)?;
         Ok(())
     }

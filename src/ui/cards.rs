@@ -306,7 +306,7 @@ impl Ui {
     // On the canvas, and on the sharp faces under it alike. Each buffer gets a
     // thread: a big glow over faces at full size is too much for one.
     fn paint_placed(&mut self, placed: &[super::sprites::Placed]) {
-        use super::sprites::paint;
+        use super::sprites::paint_all;
         if placed.is_empty() {
             return;
         }
@@ -320,21 +320,17 @@ impl Ui {
                 }
                 let painted = &mut patch.painted;
                 threads.spawn(move || {
-                    for p in placed {
-                        paint(painted, pw as usize, [px as f32, py as f32], [1., 1.], p);
-                    }
+                    let origin = [px as f32, py as f32];
+                    paint_all(painted, pw as usize, origin, [1., 1.], placed);
                 });
                 let source = &mut patch.source;
                 threads.spawn(move || {
                     let pixels = std::sync::Arc::make_mut(&mut source.pixels);
-                    for p in placed {
-                        paint(pixels, source.width as usize, source.origin, source.unit, p);
-                    }
+                    let width = source.width as usize;
+                    paint_all(pixels, width, source.origin, source.unit, placed);
                 });
             }
-            for p in placed {
-                paint(canvas, 1280, [0., 0.], [1., 1.], p);
-            }
+            paint_all(canvas, 1280, [0., 0.], [1., 1.], placed);
         });
     }
 
@@ -632,8 +628,11 @@ impl Ui {
         let mut shot = system
             .upright_screen(Bottom, false)
             .unwrap_or_else(|| system.read_screen_scaled(Bottom));
-        // A card shows 1.4 pixels for each of the guest's. Shrinking a 4x
-        // picture that far in one bilinear step skips pixels, so average first.
+        // Only the names and gauges along the top are looked at.
+        let (rows, stride) = ((shot.2 / 5) as usize, shot.1 as usize * 4);
+        let top = shot.0[..rows * stride].to_vec();
+        shot = (top.into(), shot.1, rows as u32);
+        // Average out the lettering's soft edges.
         while shot.1 >= 320 * 3 {
             shot = halve(&shot);
         }

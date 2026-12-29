@@ -143,6 +143,17 @@ fn appraised(m: &Memory, q: u32, i: u32) -> Option<(u16, u16)> {
     Some((half(m, at + 2)?, half(m, at + 4)?))
 }
 
+// The offer scrolls like any other list: its first row, the rows in view and
+// the selected one among them.
+fn appraisal_rows(m: &Memory, q: u32, count: u32) -> Option<(u32, u32, u32)> {
+    let grid = q + 0x9cb8;
+    let visible = m.plain_read32(grid + 0x10)?;
+    let row = m.plain_read32(grid + 0x20)?;
+    let start = m.plain_read32(grid + 0x24)?;
+    ((1..=10).contains(&visible) && row < visible && visible <= count && start <= count - visible)
+        .then_some((start, visible, row))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
     pub caption: &'static str,
@@ -230,7 +241,9 @@ impl Shop {
     pub fn movement(&self, to: usize) -> Option<(usize, usize)> {
         match self.menu.as_ref() {
             Some(x) if to < x.rows.len() => Some((x.row, to)),
-            None if matches!(self.tag, "shop_list" | "equipment") && to < self.count => {
+            None if matches!(self.tag, "shop_list" | "shop_appraise" | "equipment")
+                && to < self.count =>
+            {
                 Some((self.start + self.row, to))
             }
             _ => None,
@@ -351,13 +364,17 @@ impl Shop {
                 if !(1..=120).contains(&n) {
                     return None;
                 }
+                let (start, visible, row) = appraisal_rows(m, q, n)?;
                 page.count = n as usize;
-                for i in 0..n.min(10) {
+                page.start = start as usize;
+                page.row = row as usize;
+                for i in start..start + visible {
                     let (id, count) = appraised(m, q, i)?;
                     let mut item = Item::read(m, s, id, false)?;
                     item.have = count.into();
                     page.items.push(item);
                 }
+                page.item_help(m)?;
             }
             3 => {
                 page.menu = Some(prompt("Shop")?);
@@ -421,6 +438,9 @@ impl Shop {
                     item.new = flags & 1 != 0;
                     item.promotion = flags & 2 != 0;
                     item.price = unit_price(item.price, flags, triple)?;
+                    // Selling marks whatever is worn, and buying the piece
+                    // that the list is compared with.
+                    item.worn |= page.equipped.as_ref().is_some_and(|e| e.id == item.id);
                     page.items.push(item);
                 }
                 if mode == 8 {
@@ -429,7 +449,8 @@ impl Shop {
                     let selected = m.plain_read32(z + 0x7a8)?;
                     let labels: &[&str] = if page.sale {
                         &["Item Type", "Price", "On Hand", "Effect"]
-                    } else if k == 7 {
+                    } else if count == 5 {
+                        // Only weapons can also be sorted by effect.
                         &["New Product", "Price", "Alphabetic", "Item Type", "On Hand"]
                     } else {
                         &[
@@ -491,7 +512,12 @@ impl Shop {
                                 page.keys.clear();
                             }
                         }
-                        0 | 3..=5 | 7..=9 => {
+                        // The editor is about to open, or has just closed.
+                        0 | 3 => {
+                            page.tag = "shop_open";
+                            page.keys.clear();
+                        }
+                        4 | 5 | 7..=9 => {
                             page.tag = "shop_message";
                             if !matches!(phase, 7..=9) {
                                 page.keys.clear();
@@ -591,26 +617,27 @@ mod tests {
         };
         let at = |ui: &Ui, x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
         ui.update(&View::Shop(page.clone()), 1, None);
-        assert_eq!(at(&ui, 722., 400.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 722., 370.), None);
-        assert_eq!(at(&ui, 1222., 400.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 1236., 400.), None);
+        // The last row is raised over the one before it.
+        assert_eq!(at(&ui, 800., 420.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 800., 390.), Some(Intent::Move(9)));
+        assert_eq!(at(&ui, 1190., 420.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 1204., 420.), None);
         page.tag = "shop_open";
         page.quote = Quote::read(1, 1, 15, 5, 2601, true);
         ui.update(&View::Shop(page.clone()), 2, None);
-        assert_eq!(at(&ui, 968., 244.), None);
-        assert_eq!(at(&ui, 1200., 244.), None);
+        assert_eq!(at(&ui, 1179., 367.), None);
+        assert_eq!(at(&ui, 1179., 404.), None);
         page.tag = "shop_quantity";
         page.quote = Quote::read(2, 0, 15, 5, 2601, true);
         ui.update(&View::Shop(page.clone()), 3, None);
-        assert_eq!(at(&ui, 722., 400.), None);
-        assert_eq!(at(&ui, 968., 244.), Some(Intent::Key(Pad::DOWN)));
-        assert_eq!(at(&ui, 1200., 244.), Some(Intent::Key(Pad::UP)));
+        assert_eq!(at(&ui, 800., 420.), None);
+        assert_eq!(at(&ui, 1179., 367.), Some(Intent::Key(Pad::UP)));
+        assert_eq!(at(&ui, 1179., 404.), Some(Intent::Key(Pad::DOWN)));
         page.tag = "shop_message";
         page.quote = None;
         ui.update(&View::Shop(page.clone()), 4, None);
-        assert_eq!(at(&ui, 968., 244.), None);
-        assert_eq!(at(&ui, 1200., 244.), None);
+        assert_eq!(at(&ui, 1179., 367.), None);
+        assert_eq!(at(&ui, 1179., 404.), None);
 
         page.tag = "equipment";
         page.equipment = true;
@@ -633,14 +660,18 @@ mod tests {
         assert_eq!(at(&ui, 516., 605.), None);
         page.equipment = false;
         page.fitting = true;
+        page.row = 0;
+        page.items.truncate(9);
         page.tag = "shop_quantity";
         page.quote = Quote::read(2, 1, 2, 800, 2001, false);
         ui.update(&View::Shop(page.clone()), 6, None);
         assert_eq!(at(&ui, 230., 311.), None);
         assert_eq!(at(&ui, 230., 350.), None);
         assert_eq!(at(&ui, 490., 350.), None);
-        assert_eq!(at(&ui, 335., 389.), Some(Intent::Key(Pad::DOWN)));
-        assert_eq!(at(&ui, 562., 389.), Some(Intent::Key(Pad::UP)));
+        assert_eq!(at(&ui, 335., 389.), None);
+        assert_eq!(at(&ui, 562., 389.), None);
+        assert_eq!(at(&ui, 610., 300.), Some(Intent::Key(Pad::UP)));
+        assert_eq!(at(&ui, 610., 345.), Some(Intent::Key(Pad::DOWN)));
         page.tag = "shop_buy";
         // The quote survives, but the old stepper is no longer interactive.
         page.menu = Some(Menu {
@@ -650,8 +681,8 @@ mod tests {
         });
         ui.update(&View::Shop(page), 7, None);
         assert_eq!(at(&ui, 230., 350.), None);
-        assert_eq!(at(&ui, 335., 389.), None);
-        assert_eq!(at(&ui, 562., 389.), None);
+        assert_eq!(at(&ui, 610., 300.), None);
+        assert_eq!(at(&ui, 610., 345.), None);
         assert_eq!(at(&ui, 230., 415.), Some(Intent::Move(0)));
         assert_eq!(at(&ui, 230., 450.), Some(Intent::Move(1)));
     }
@@ -669,6 +700,109 @@ mod tests {
         m.write_bytes(W + 0x9d1c, &bytes);
         let read = [0, 1, 2].map(|i| appraised(&m, W, i));
         assert_eq!(read, [Some((1454, 1)), Some((1459, 1)), Some((1460, 2))]);
+
+        let mut rows = |visible: u32, row: u32, start: u32, count| {
+            for (at, v) in [(0x9cc8, visible), (0x9cd8, row), (0x9cdc, start)] {
+                m.write_bytes(W + at, &v.to_le_bytes());
+            }
+            appraisal_rows(&m, W, count)
+        };
+        assert_eq!(rows(3, 2, 0, 3), Some((0, 3, 2)));
+        assert_eq!(rows(10, 9, 2, 12), Some((2, 10, 9)));
+        for (visible, row, start, count) in
+            [(0, 0, 0, 3), (3, 3, 0, 3), (10, 0, 3, 12), (4, 0, 0, 3)]
+        {
+            assert_eq!(rows(visible, row, start, count), None);
+        }
+    }
+
+    #[test]
+    fn the_raised_relic_takes_the_clicks_it_covers() {
+        use crate::{controls::Intent, ui::Ui};
+        let relic = |name: &str| Item {
+            name: name.into(),
+            id: 1454,
+            record: 0,
+            have: 1,
+            power: None,
+            gun_range: None,
+            armor: None,
+            price: 85,
+            new: false,
+            promotion: false,
+            icon: 1,
+            worn: false,
+        };
+        let page = Shop {
+            tag: "shop_appraise",
+            start: 4,
+            row: 1,
+            count: 9,
+            items: ["Gold Ore", "Topaz", "Amethyst"].map(relic).into(),
+            ..Default::default()
+        };
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        ui.update(&View::Shop(page), 1, None);
+        let at = |y: f32| ui.hit((900. / 1280., y / 720.), false);
+        // Rows start at 163 and are 27 apart. The raised one reaches past both ends.
+        assert_eq!(at(170.), Some(Intent::Move(4)));
+        for y in [184., 200., 219.] {
+            assert_eq!(at(y), Some(Intent::Move(5)));
+        }
+        assert_eq!(at(230.), Some(Intent::Move(6)));
+        assert_eq!(at(260.), None);
+    }
+
+    #[test]
+    fn the_number_box_takes_its_arrows_and_the_list_its_rows() {
+        use crate::{controls::Intent, ui::Ui};
+        use zakuro_core::services::hid::PadState as Pad;
+        let ware = |name: &str| Item {
+            name: name.into(),
+            id: 61,
+            record: 0,
+            have: 0,
+            power: Some(67),
+            gun_range: None,
+            armor: None,
+            price: 800,
+            new: true,
+            promotion: true,
+            icon: 1,
+            worn: false,
+        };
+        let mut page = Shop {
+            tag: "shop_list",
+            title: "Sword",
+            fitting: true,
+            money: 1844,
+            start: 2,
+            row: 1,
+            count: 5,
+            items: ["Sharp Sword", "Dies Irae", "Cursed Lance"]
+                .map(ware)
+                .into(),
+            equipped: Some(ware("Samurai Sword")),
+            ..Default::default()
+        };
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        ui.update(&View::Shop(page.clone()), 1, None);
+        // Rows start at 345 and are 30 apart. The raised one reaches past both ends.
+        let at = |ui: &Ui, y: f32| ui.hit((610. / 1280., y / 720.), false);
+        assert_eq!(at(&ui, 355.), Some(Intent::Move(2)));
+        for y in [370., 390., 406.] {
+            assert_eq!(at(&ui, y), Some(Intent::Move(3)));
+        }
+        assert_eq!(at(&ui, 420.), Some(Intent::Move(4)));
+        assert_eq!(at(&ui, 445.), None);
+
+        page.tag = "shop_quantity";
+        page.quote = Quote::read(2, 1, 2, 800, 1844, false);
+        ui.update(&View::Shop(page), 2, None);
+        // The box hangs over the raised row, and the list no longer moves.
+        assert_eq!(at(&ui, 325.), Some(Intent::Key(Pad::UP)));
+        assert_eq!(at(&ui, 370.), Some(Intent::Key(Pad::DOWN)));
+        assert_eq!(at(&ui, 420.), None);
     }
 
     #[test]

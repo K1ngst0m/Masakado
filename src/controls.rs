@@ -497,6 +497,10 @@ impl Controls {
                 }
                 (v.row, to)
             }
+            // Relics can be browsed, but only the Settle key may sell them.
+            (View::Shop(v), Intent::Move(to)) if v.tag == "shop_appraise" && v.cursor() == to => {
+                return
+            }
             (View::Shop(v), Intent::Move(to)) => {
                 let Some(pair) = v.movement(to) else { return };
                 pair
@@ -872,6 +876,39 @@ mod tests {
         assert!(input.buttons.is_empty());
         page.have = false;
         controls.apply(&View::Skills(page), &mut input, Some(Intent::Move(1)));
+        assert_eq!(input.buttons, Pad::A);
+    }
+
+    #[test]
+    fn browsing_appraised_relics_never_sells_them() {
+        let mut page = crate::shop::Shop {
+            tag: "shop_appraise",
+            count: 3,
+            ..Default::default()
+        };
+        let mut controls = Controls::default();
+        for to in [1, 1, 0] {
+            let mut input = InputState::default();
+            controls.apply(
+                &View::Shop(page.clone()),
+                &mut input,
+                Some(Intent::Move(to)),
+            );
+            let key = match (page.row, to) {
+                (0, 1) => Pad::DOWN,
+                (1, 0) => Pad::UP,
+                _ => Pad::empty(),
+            };
+            assert_eq!(input.buttons, key);
+            page.row = to;
+            for _ in 0..12 {
+                input = InputState::default();
+                controls.apply(&View::Shop(page.clone()), &mut input, None);
+                assert!(!input.buttons.contains(Pad::A));
+            }
+        }
+        let mut input = InputState::default();
+        controls.apply(&View::Shop(page), &mut input, Some(Intent::Key(Pad::A)));
         assert_eq!(input.buttons, Pad::A);
     }
 
