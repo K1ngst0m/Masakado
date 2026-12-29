@@ -101,7 +101,8 @@ In a 3D area with the Camera command, move the mouse in Free mode or drag with t
 | Confirm / back | A / B | Enter / Esc |
 | Hold to fast-forward a cutscene with FFWD | Y | X |
 | Camp | X | Y |
-| Mapper | Click right stick | M |
+| Mapper | Select / View | M |
+| Toggle local minimap zoom while exploring | Click right stick (R3) | N |
 | Floor up / down | LB / RB | Q / E |
 | Hold for button hints | RT | F1 |
 | Hold to inspect the touch screen | LT | Tab |

@@ -11,12 +11,12 @@ pub const ACTIONS: [(&str, Pad, Key, Button); 13] = [
     ("L", Pad::L, Key::Q, Button::LeftShoulder),
     ("R", Pad::R, Key::E, Button::RightShoulder),
     ("Start", Pad::START, Key::Space, Button::Start),
-    ("Select", Pad::SELECT, Key::Backspace, Button::Back),
+    ("Select", Pad::SELECT, Key::Backspace, Button::RightStick),
     ("Up", Pad::UP, Key::Up, Button::DPadUp),
     ("Down", Pad::DOWN, Key::Down, Button::DPadDown),
     ("Left", Pad::LEFT, Key::Left, Button::DPadLeft),
     ("Right", Pad::RIGHT, Key::Right, Button::DPadRight),
-    ("Mapper", Pad::ZL, Key::M, Button::RightStick),
+    ("Mapper", Pad::ZL, Key::M, Button::Back),
 ];
 const MOVE: [(&str, Key); 4] = [
     ("Move forward", Key::W),
@@ -218,6 +218,9 @@ impl Bindings {
             }
         }
         Ok(())
+    }
+    pub fn minimap_key(&self, key: Key) -> bool {
+        key == Key::N && !self.keys.contains(&key)
     }
     pub fn field_interact(&self) -> bool {
         mido::camera::Capture::default_interact(self.keys[0], self.keys[5])
@@ -504,6 +507,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_mapper_button_does_not_also_zoom() {
+        let mut doc = DocumentMut::new();
+        doc["gamepad"]["Mapper"] = value(Button::RightStick.string());
+        let b = Bindings::load(&doc);
+        assert_eq!(
+            b.poll(|_| false, |k| k == Button::RightStick),
+            (Pad::empty(), true, 0., 0.)
+        );
+        assert_eq!(b.poll(|_| false, |k| k == Button::Back).0, Pad::SELECT);
+    }
+
+    #[test]
     fn movement_and_mapper_follow_swaps_without_guest_shoulder_events() {
         let mut b = Bindings::default();
         assert!(b.bind_key(0, Key::W));
@@ -512,12 +527,16 @@ mod tests {
             (Pad::empty(), false, 0., 1.)
         );
         assert_eq!(b.poll(|k| k == Key::W, |_| false), (Pad::A, false, 0., 0.));
-        assert!(b.bind_button(0, Button::RightStick));
+        assert_eq!(
+            b.poll(|_| false, |k| k == Button::RightStick).0,
+            Pad::SELECT
+        );
+        assert!(b.bind_button(0, Button::Back));
         assert_eq!(
             b.poll(|_| false, |k| k == Button::South),
             (Pad::empty(), true, 0., 0.)
         );
-        assert_eq!(b.poll(|_| false, |k| k == Button::RightStick).0, Pad::A);
+        assert_eq!(b.poll(|_| false, |k| k == Button::Back).0, Pad::A);
         assert_eq!(b.legend(Pad::ZL, Some(Default::default())), "A");
     }
 

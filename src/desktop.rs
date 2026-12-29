@@ -65,6 +65,8 @@ pub struct Desktop {
     mouse_look: mido::camera::Capture,
     pub motion: mido::camera::Motion,
     pub mapper: bool,
+    pub scale_tap: bool,
+    scale_button: bool,
     pub mouse_held: bool,
     pub presented: u64,
     pub late: u64,
@@ -170,6 +172,8 @@ impl Desktop {
             mouse_look: Default::default(),
             motion: Default::default(),
             mapper: false,
+            scale_tap: false,
+            scale_button: false,
             mouse_held: false,
             presented: 0,
             late: 0,
@@ -210,7 +214,14 @@ impl Desktop {
         }
     }
 
-    pub fn poll(&mut self, aspect: f32, field: bool, attack: bool) -> Result<Option<InputState>> {
+    pub fn poll(
+        &mut self,
+        aspect: f32,
+        field: bool,
+        attack: bool,
+        minimap: bool,
+    ) -> Result<Option<InputState>> {
+        self.scale_tap = false;
         self.typed.clear();
         let mut reconnect = false;
         self.clicked = false;
@@ -262,6 +273,25 @@ impl Desktop {
                 } if self.naming && !self.await_release => {
                     self.typed
                         .push(if key == Key::Return { '\n' } else { '\u{8}' });
+                }
+                Event::KeyDown {
+                    scancode: Some(k),
+                    repeat: false,
+                    ..
+                } if minimap && self.prefs.bindings.minimap_key(k) => self.scale_tap = true,
+                Event::GamepadButtonDown { which, button, .. }
+                    if minimap
+                        && !self.await_release
+                        && self.pad.as_ref().and_then(|p| p.id().ok()) == Some(which)
+                        && self
+                            .prefs
+                            .bindings
+                            .poll(|_| false, |b| b == button)
+                            .0
+                            .contains(Pad::SELECT) =>
+                {
+                    self.scale_tap = true;
+                    self.scale_button = true;
                 }
                 Event::KeyDown {
                     keycode: Some(Keycode::F11),
@@ -320,6 +350,11 @@ impl Desktop {
         );
         if self.naming && held(Key::Escape) {
             buttons.insert(Pad::B);
+        }
+        // A held minimap zoom press belongs to the HUD until release, even across a menu.
+        if self.scale_button {
+            self.scale_button = buttons.contains(Pad::SELECT);
+            buttons.remove(Pad::SELECT);
         }
         input.buttons = buttons;
         self.mapper = mapper;
@@ -403,6 +438,7 @@ impl Desktop {
             self.mouse_held = false;
             self.clicked = false;
             self.mapper = false;
+            self.scale_tap = false;
             self.inspect = false;
             self.peek = false;
             return Ok(Some(InputState::default()));

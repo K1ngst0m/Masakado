@@ -319,9 +319,14 @@ fn play_session(
                 *t = [0; 4];
             }
             let field = replay.is_none() && !o.console && controls::Camera::field(&view);
-            let Some(mut i) = d.poll(layout, field, controls::Camera::attack(&view))? else {
+            let minimap = field && matches!(&view, game::View::Field(c, _) if c.local_minimap());
+            let Some(mut i) = d.poll(layout, field, controls::Camera::attack(&view), minimap)?
+            else {
                 break;
             };
+            if d.scale_tap && !d.mapper && !d.peek && !d.open_settings {
+                ui.toggle_minimap();
+            }
             if std::mem::take(&mut d.open_settings) && replay.is_none() && !o.console {
                 startup.interactive();
                 d.naming(false);

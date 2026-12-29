@@ -237,6 +237,14 @@ fn analysis_failed(area: u32, section: u32, flag: impl FnOnce(u32) -> Option<boo
 }
 
 impl Chart {
+    // A closed Mapper may still be panned, zoomed out or on a different floor.
+    pub fn local_minimap(&self) -> bool {
+        !self.open
+            && !self.failed
+            && !self.city()
+            && !self.zoomed_out
+            && self.player == Some([160, 120])
+    }
     pub fn city(&self) -> bool {
         CITY_ATLASES.contains(&self.atlas)
     }

@@ -159,6 +159,7 @@ pub struct Ui {
     terrain: crate::chart::Terrain,
     speakers: choice::Speakers,
     sign: navigator::SignFade,
+    close_minimap: bool,
     map_panel: Option<(String, bool, Pixmap)>,
     hints: hints::Hints,
     hints_changed: bool,
@@ -241,6 +242,7 @@ impl Ui {
             terrain: Default::default(),
             speakers: Default::default(),
             sign: Default::default(),
+            close_minimap: true,
             map_panel: None,
             panel: camp::Panel::new(&art, aspect),
             art,
@@ -458,6 +460,10 @@ impl Ui {
     }
     pub fn crt_speed(&mut self, speed: usize) {
         self.crt.pace = crate::settings::CRT_SPEEDS[speed].1;
+    }
+    pub fn toggle_minimap(&mut self) {
+        self.close_minimap = !self.close_minimap;
+        self.hints_changed = true;
     }
     pub fn map_see_through(&mut self, enabled: bool, always: bool) {
         self.hints_changed |= self.sign.see_through != enabled;

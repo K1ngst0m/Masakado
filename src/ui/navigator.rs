@@ -574,10 +574,21 @@ impl Ui {
         self.iv_name([1086, 493, 135, 22], 0, "View", 0.);
     }
     fn plot(&mut self, c: &crate::chart::Chart, pane: Pane) {
-        self.terrain.draw(c, &mut self.canvas, pane);
+        // Keep the facing sprites at their usual size over the shared anchor.
+        let map = if self.close_minimap && c.local_minimap() {
+            let scale = 3;
+            Pane {
+                half: pane.half.map(|r| r * pane.scale / scale),
+                scale,
+                ..pane
+            }
+        } else {
+            pane
+        };
+        self.terrain.draw(c, &mut self.canvas, map);
         for &(id, bounds, tint) in &c.markers {
             if let Some(image) = self.art.map_glyph(id) {
-                pane.glyph(&mut self.canvas, image, bounds, tint);
+                map.glyph(&mut self.canvas, image, bounds, tint);
             }
         }
         let Some([px, py]) = c.player else {

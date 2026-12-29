@@ -458,6 +458,7 @@ impl Ui {
             let title = match i {
                 2 => "Extra / Effects",
                 3 => "Camp / End",
+                7 => "Select / Minimap zoom (pad)",
                 _ => label(i),
             };
             self.iv_name([95, y + 2, 390, 22], ink, title, 0.);
