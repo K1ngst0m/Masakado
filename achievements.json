@@ -1,0 +1,130 @@
+{
+  "achievements": [
+    {
+      "id": 1,
+      "event": "flynn_smirk",
+      "title": "A Knowing Smile",
+      "description": "Have Flynn enter Smirk in battle."
+    },
+    {
+      "id": 2,
+      "event": "battle_rewards",
+      "title": "Spoils of Battle",
+      "description": "Reach the rewards screen after a battle."
+    },
+    {
+      "id": 3,
+      "event": "full_party",
+      "title": "Strength in Numbers",
+      "description": "Reach the rewards screen after fighting with a full party."
+    },
+    {
+      "id": 4,
+      "event": "level_5",
+      "title": "First Steps",
+      "description": "Reach level 5 with Flynn."
+    },
+    {
+      "id": 5,
+      "event": "level_10",
+      "title": "Apprentice",
+      "description": "Reach level 10 with Flynn."
+    },
+    {
+      "id": 6,
+      "event": "level_25",
+      "title": "Samurai",
+      "description": "Reach level 25 with Flynn."
+    },
+    {
+      "id": 7,
+      "event": "level_50",
+      "title": "Veteran",
+      "description": "Reach level 50 with Flynn."
+    },
+    {
+      "id": 8,
+      "event": "level_75",
+      "title": "Master",
+      "description": "Reach level 75 with Flynn."
+    },
+    {
+      "id": 9,
+      "event": "level_99",
+      "title": "At the Summit",
+      "description": "Reach level 99 with Flynn."
+    },
+    {
+      "id": 10,
+      "event": "quests_1",
+      "title": "Duty Calls",
+      "description": "Complete your first base-game quest."
+    },
+    {
+      "id": 11,
+      "event": "quests_10",
+      "title": "Ten Tasks",
+      "description": "Complete 10 different base-game quests."
+    },
+    {
+      "id": 12,
+      "event": "quests_30",
+      "title": "On the Job",
+      "description": "Complete 30 different base-game quests."
+    },
+    {
+      "id": 13,
+      "event": "quests_60",
+      "title": "Long Service",
+      "description": "Complete 60 different base-game quests."
+    },
+    {
+      "id": 14,
+      "event": "quests_100",
+      "title": "A Hundred Requests",
+      "description": "Complete 100 different base-game quests."
+    },
+    {
+      "id": 15,
+      "event": "money_1000",
+      "title": "Pocket Change",
+      "description": "Hold 1000 Macca."
+    },
+    {
+      "id": 16,
+      "event": "money_10000",
+      "title": "Cash Reserve",
+      "description": "Hold 10000 Macca."
+    },
+    {
+      "id": 17,
+      "event": "money_100000",
+      "title": "Merchant Prince",
+      "description": "Hold 100000 Macca."
+    },
+    {
+      "id": 18,
+      "event": "stock_4",
+      "title": "New Friends",
+      "description": "Have 4 demons in your party and stock."
+    },
+    {
+      "id": 19,
+      "event": "stock_8",
+      "title": "Recruiter",
+      "description": "Have 8 demons in your party and stock."
+    },
+    {
+      "id": 20,
+      "event": "stock_12",
+      "title": "Growing Company",
+      "description": "Have 12 demons in your party and stock."
+    },
+    {
+      "id": 21,
+      "event": "stock_20",
+      "title": "Full House",
+      "description": "Have 20 demons in your party and stock."
+    }
+  ]
+}

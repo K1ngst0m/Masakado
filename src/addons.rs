@@ -149,6 +149,7 @@ impl Addons {
 }
 
 fn update(path: &Path) -> Result<(u16, usize)> {
+    mido::mods::check_addon_slot(path, UPDATE)?;
     let package = zakuro_fs::Update::load(path)?;
     if package.title_id != UPDATE || !matches!(package.title.program_id(), UPDATE | iv::TITLE) {
         return Err("Choose a USA Shin Megami Tensei IV update.".into());
@@ -170,6 +171,7 @@ fn update(path: &Path) -> Result<(u16, usize)> {
 }
 
 fn dlc(path: &Path) -> Result<(u16, usize)> {
+    mido::mods::check_addon_slot(path, DLC)?;
     let package = zakuro_fs::Dlc::load(path)?;
     let count = mido::mods::check_dlc(
         &package,
@@ -252,7 +254,21 @@ mod tests {
         }
         assert!(addons.resolve(dir.path(), true, false, true).is_err());
         assert!(addons.set("--dlc", path.clone()).is_err());
-        assert!(update(&path).is_err());
+        assert!(update(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("Selected DLC"));
+        let wrong = dir.path().join("wrong.cia");
+        std::fs::write(&wrong, cia(UPDATE, 1, &[(0, Some(&data))])).unwrap();
+        assert!(dlc(&wrong)
+            .unwrap_err()
+            .to_string()
+            .contains("Selected an update"));
+        std::fs::write(&wrong, cia(0x0004_008c_0019_a200, 1, &[(0, Some(&data))])).unwrap();
+        assert!(dlc(&wrong)
+            .unwrap_err()
+            .to_string()
+            .contains("different title"));
         let foreign = ncch(UPDATE, Some(&[0; 16]), &[]);
         std::fs::write(&path, cia(UPDATE, 1, &[(0, Some(&foreign))])).unwrap();
         assert!(update(&path).unwrap_err().to_string().contains("revision"));

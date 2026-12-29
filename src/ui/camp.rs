@@ -8,18 +8,24 @@ const TRAY_HEIGHT: i32 = 252;
 pub(super) const COMMAND_TOP: i32 = TRAY + TRAY_HEIGHT + 2;
 pub(super) const COMMAND_END: i32 = 600;
 
-fn alignment(value: i16) -> &'static str {
+fn alignment(value: i16, limit: u8) -> &'static str {
     match value {
-        ..=-9 => "CHAOS",
-        9.. => "LAW",
+        v if v < -i16::from(limit) => "CHAOS",
+        v if v > i16::from(limit) => "LAW",
         _ => "NEUTRAL",
     }
 }
 
 #[test]
 fn alignment_uses_the_signed_inclusive_neutral_range() {
+    for n in [10i16, 12] {
+        assert_eq!(
+            [-n - 1, -n, n, n + 1].map(|v| alignment(v, n as u8)),
+            ["CHAOS", "NEUTRAL", "NEUTRAL", "LAW"]
+        );
+    }
     assert_eq!(
-        [-9, -8, 0, 8, 9].map(alignment),
+        [-9, -8, 0, 8, 9].map(|v| alignment(v, 8)),
         ["CHAOS", "NEUTRAL", "NEUTRAL", "NEUTRAL", "LAW"]
     );
 }
@@ -143,7 +149,13 @@ impl Ui {
             .alignment
             .filter(|_| self.show_alignment && c.parent == "Camp")
         {
-            self.align([192, 6, 336, 44], GOLD, 28., alignment(value), 0.);
+            self.align(
+                [192, 6, 336, 44],
+                GOLD,
+                28.,
+                alignment(value, self.neutral_limit),
+                0.,
+            );
         }
         self.band(60, "Party", None);
         let mut cursor = None;

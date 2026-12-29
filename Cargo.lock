@@ -1341,6 +1341,7 @@ name = "masakado"
 version = "0.3.2"
 dependencies = [
  "ab_glyph",
+ "cc",
  "chrono",
  "discord-rich-presence",
  "encoding_rs",

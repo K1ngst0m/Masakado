@@ -18,20 +18,23 @@ pub const ACTIONS: [(&str, Pad, Key, Button); 13] = [
     ("Right", Pad::RIGHT, Key::Right, Button::DPadRight),
     ("Mapper", Pad::ZL, Key::M, Button::Back),
 ];
-const MOVE: [(&str, Key); 4] = [
+const EXTRA_KEYS: [(&str, Key); 7] = [
     ("Move forward", Key::W),
     ("Move back", Key::S),
     ("Move left", Key::A),
     ("Move right", Key::D),
+    ("Fast forward", Key::LShift),
+    ("Save field state", Key::F5),
+    ("Load field state", Key::F9),
 ];
 pub const BUTTONS: usize = ACTIONS.len();
-pub const KEYS: usize = BUTTONS + MOVE.len();
+pub const KEYS: usize = BUTTONS + EXTRA_KEYS.len();
 
 pub fn label(i: usize) -> &'static str {
     if i < BUTTONS {
         ACTIONS[i].0
     } else {
-        MOVE[i - BUTTONS].0
+        EXTRA_KEYS[i - BUTTONS].0
     }
 }
 
@@ -62,6 +65,7 @@ pub struct Bindings {
     custom_faces: bool,
     keys: [Key; KEYS],
     buttons: [Button; BUTTONS],
+    state_buttons: [Button; 2],
 }
 impl Default for Bindings {
     fn default() -> Self {
@@ -72,10 +76,11 @@ impl Default for Bindings {
                 if i < BUTTONS {
                     ACTIONS[i].2
                 } else {
-                    MOVE[i - BUTTONS].1
+                    EXTRA_KEYS[i - BUTTONS].1
                 }
             }),
             buttons: ACTIONS.map(|a| a.3),
+            state_buttons: [Button::LeftShoulder, Button::RightShoulder],
         }
     }
 }
@@ -138,6 +143,7 @@ impl Bindings {
         self.custom_faces = false;
         self.keys = Self::default().keys;
         self.buttons = Self::default().buttons;
+        self.state_buttons = Self::default().state_buttons;
         self.buttons[..4].copy_from_slice(&self.layout.faces());
     }
 
@@ -153,6 +159,10 @@ impl Bindings {
         true
     }
     pub fn bind_button(&mut self, row: usize, b: Button) -> bool {
+        if (KEYS - 2..KEYS).contains(&row) && button_name(b, Legends::default()).is_some() {
+            assign(&mut self.state_buttons, row - (KEYS - 2), b);
+            return true;
+        }
         if row >= BUTTONS || button_name(b, Legends::default()).is_none() {
             return false;
         }
@@ -171,7 +181,7 @@ impl Bindings {
             if let Some(k) = read("keyboard").and_then(Key::from_name) {
                 b.bind_key(i, k);
             }
-            if i < BUTTONS {
+            if !(BUTTONS..KEYS - 2).contains(&i) {
                 if let Some(k) = read("gamepad").and_then(Button::from_string) {
                     if b.bind_button(i, k) && i < 4 {
                         face_override = true;
@@ -191,8 +201,10 @@ impl Bindings {
             ("keyboard", self.keys != old.keys, KEYS),
             (
                 "gamepad",
-                self.buttons != old.buttons || self.custom_faces != old.custom_faces,
-                BUTTONS,
+                self.buttons != old.buttons
+                    || self.custom_faces != old.custom_faces
+                    || self.state_buttons != old.state_buttons,
+                KEYS,
             ),
         ] {
             if !dirty {
@@ -206,6 +218,10 @@ impl Bindings {
             for i in 0..count {
                 let v = if group == "keyboard" {
                     self.keys[i].name().to_owned()
+                } else if i >= KEYS - 2 {
+                    self.state_buttons[i - (KEYS - 2)].string()
+                } else if i >= BUTTONS {
+                    continue;
                 } else if i < 4 && !self.custom_faces {
                     // Keep the preset transient. Reset removes an earlier
                     // override so switching packs picks up its own positions.
@@ -218,6 +234,24 @@ impl Bindings {
             }
         }
         Ok(())
+    }
+    pub fn boost_key(&self) -> Key {
+        self.keys[KEYS - 3]
+    }
+    pub fn state_button(&self, button: Button) -> Option<bool> {
+        self.state_buttons
+            .iter()
+            .position(|&b| b == button)
+            .map(|n| n == 1)
+    }
+    pub fn state_key(&self, key: Key) -> Option<bool> {
+        if key == self.keys[KEYS - 2] {
+            Some(false)
+        } else if key == self.keys[KEYS - 1] {
+            Some(true)
+        } else {
+            None
+        }
     }
     pub fn minimap_key(&self, key: Key) -> bool {
         key == Key::N && !self.keys.contains(&key)
@@ -251,6 +285,9 @@ impl Bindings {
     }
     pub fn caption(&self, index: usize, device: Option<Legends>) -> &'static str {
         if let Some(face) = device {
+            if (KEYS - 2..KEYS).contains(&index) {
+                return button_name(self.state_buttons[index - (KEYS - 2)], face).unwrap_or("");
+            }
             return self
                 .buttons
                 .get(index)
@@ -330,7 +367,7 @@ pub struct Editor {
 }
 
 pub const FIRST: i32 = 123;
-pub const HEIGHT: i32 = 27;
+pub const HEIGHT: i32 = 23;
 const FOOT: i32 = FIRST + HEIGHT * KEYS as i32 + 5;
 pub const FOOTER: [[i32; 4]; 2] = [[250, FOOT, 382, 30], [648, FOOT, 382, 30]];
 impl Editor {
@@ -353,7 +390,7 @@ impl Editor {
             return None;
         }
         let pad = x >= 860;
-        if pad && row >= BUTTONS {
+        if pad && (BUTTONS..KEYS - 2).contains(&row) {
             return None;
         }
         Some(Click(row, i32::from(pad)))
@@ -367,19 +404,22 @@ impl Editor {
             }
             return false;
         }
-        let last = if self.pad { BUTTONS } else { KEYS };
+        let last = KEYS;
         match cmd {
             Back => return true,
             Previous => {
                 self.row = match self.row {
                     0 => KEYS,
                     KEYS => last - 1,
+                    i if self.pad && i == KEYS - 2 => BUTTONS - 1,
                     i => i - 1,
                 }
             }
             Next => {
                 self.row = if self.row == KEYS {
                     0
+                } else if self.pad && self.row + 1 == BUTTONS {
+                    KEYS - 2
                 } else if self.row + 1 == last {
                     KEYS
                 } else {
@@ -389,12 +429,12 @@ impl Editor {
             Left | Right => {
                 // The four movement rows have keyboard bindings only.
                 // Never turn a horizontal move into a jump up to Mapper.
-                if !(BUTTONS..KEYS).contains(&self.row) {
+                if !(BUTTONS..KEYS - 2).contains(&self.row) {
                     self.pad = !self.pad;
                 }
             }
             Click(row, dev) => {
-                if row > KEYS || (dev != 0 && (BUTTONS..KEYS).contains(&row)) {
+                if row > KEYS || (dev != 0 && (BUTTONS..KEYS - 2).contains(&row)) {
                     return false;
                 }
                 self.row = row;
@@ -541,6 +581,23 @@ mod tests {
     }
 
     #[test]
+    fn trigger_shortcuts_survive_reload_without_changing_normal_actions() -> crate::Result<()> {
+        let mut b = Bindings::default();
+        let mut e = Editor::default();
+        let cmd = e
+            .click(900, FIRST + HEIGHT * (KEYS - 2) as i32 + 3)
+            .unwrap();
+        e.apply(cmd, &mut b);
+        e.capture(&mut b, None, Some(Button::North));
+        assert_eq!(b.state_button(Button::North), Some(false));
+        assert_eq!(b.poll(|_| false, |k| k == Button::North).0, Pad::X);
+        assert!(b.bind_button(KEYS - 1, Button::South));
+        let mut doc = DocumentMut::new();
+        b.write(&Bindings::default(), &mut doc)?;
+        assert_eq!(Bindings::load(&doc), b);
+        Ok(())
+    }
+    #[test]
     fn fixed_stick_and_footer_gaps_never_start_editing_or_reset() {
         let mut e = Editor {
             row: BUTTONS - 1,
@@ -550,10 +607,10 @@ mod tests {
         let mut b = Bindings::default();
         assert!(b.bind_key(0, Key::X));
         e.apply(Next, &mut b);
-        assert_eq!((e.row, e.pad), (KEYS, true));
+        assert_eq!((e.row, e.pad), (KEYS - 2, true));
         e.apply(Previous, &mut b);
         e.apply(Left, &mut b);
-        for i in BUTTONS..KEYS {
+        for i in BUTTONS..KEYS - 2 {
             e.apply(Next, &mut b);
             e.apply(Right, &mut b);
             assert_eq!((e.row, e.pad), (i, false));

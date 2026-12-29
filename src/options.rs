@@ -10,7 +10,7 @@ masakado --prepare --game FILE [--update CIA] [--dlc CIA] [--data DIR] [--mod ZI
     [--undub FILE] [--buttons ZIP] [--add-example training|payout]
 masakado --game FILE [--update CIA] [--dlc CIA] [--verify] [--data DIR] [--console]
     [--no-dlc] [--no-update] [--safe-mode | --manage-mods] [--profile FILE]
-    [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--show-alignment] [--font-rendering original|smooth] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
+    [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--show-alignment] [--neutral-limit 8|10|12] [--practice-fiend NAME] [--font-rendering original|smooth] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
     [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation] [--free-camera]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
@@ -21,6 +21,7 @@ masakado --data DIR [--backup | --list-backups | --restore ID]";
 pub struct Options {
     pub profile: Option<PathBuf>,
     pub verify: bool,
+    pub practice: Option<u16>,
     pub safe_mode: bool,
     pub manage_mods: bool,
     pub prefs: Settings,
@@ -47,6 +48,8 @@ impl Options {
         let mut args = ::mido::support::diagnostics::arguments();
         let mut movies = None;
         let mut show_alignment = false;
+        let mut neutral_limit = None;
+        let mut practice = None;
         let mut smooth_fonts = None;
         let (mut no_update, mut no_dlc) = (false, false);
         let mut addons = crate::addons::Addons::default();
@@ -98,6 +101,17 @@ impl Options {
                 }
                 Some("--install-mod") => install.push(PathBuf::from(value()?)),
                 Some("--safe-mode") => safe_mode = true,
+                Some("--practice-fiend") => {
+                    practice = Some(crate::practice::select(&value()?.to_string_lossy())?)
+                }
+                Some("--neutral-limit") => {
+                    neutral_limit = Some(match value()?.to_str() {
+                        Some("8") => 8,
+                        Some("10") => 10,
+                        Some("12") => 12,
+                        _ => return Err("Choose 8, 10 or 12 for the neutral limit".into()),
+                    })
+                }
                 Some("--show-alignment") => show_alignment = true,
                 Some("--font-rendering") => {
                     smooth_fonts = Some(match value()?.to_str() {
@@ -284,6 +298,12 @@ impl Options {
             prefs.smooth_fonts = smooth;
         }
         prefs.show_alignment |= show_alignment;
+        if let Some(n) = neutral_limit {
+            prefs.neutral_limit = n;
+        }
+        if console {
+            prefs.neutral_limit = 8;
+        }
         if safe_mode {
             prefs = Settings::default();
             profile = None;
@@ -307,6 +327,7 @@ impl Options {
             interpolate = false;
         }
         Ok(Some(Self {
+            practice,
             profile,
             safe_mode,
             manage_mods,

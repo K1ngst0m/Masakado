@@ -47,7 +47,8 @@ pub struct Desktop {
     deadline: Instant,
     fifo: bool,
     cadence: Cadence,
-    fast: bool,
+    rate: u8,
+    boost: Boost,
     fast_phase: u8,
     ramp_play: bool,
     unpaced: bool,
@@ -66,6 +67,8 @@ pub struct Desktop {
     pub motion: mido::camera::Motion,
     pub mapper: bool,
     pub scale_tap: bool,
+    pub state_request: Option<bool>,
+    pub fiends: bool,
     scale_button: bool,
     pub mouse_held: bool,
     pub presented: u64,
@@ -92,7 +95,15 @@ impl Desktop {
         let video = sdl.video()?;
         ::mido::support::backend("video", video.current_video_driver());
         let window = |vulkan: bool| -> Result<_> {
-            let mut builder = video.window("Masakado", 1280, (1280. / o.aspect).round() as u32);
+            let mut builder = video.window(
+                if o.practice.is_some() {
+                    "Masakado | Fiend practice | Saves discarded on exit"
+                } else {
+                    "Masakado"
+                },
+                1280,
+                (1280. / o.aspect).round() as u32,
+            );
             builder.resizable().position_centered().high_pixel_density();
             if vulkan {
                 builder.vulkan();
@@ -158,7 +169,8 @@ impl Desktop {
             deadline: Instant::now(),
             fifo: false,
             cadence: Cadence::default(),
-            fast: false,
+            rate: 10,
+            boost: Default::default(),
             fast_phase: 0,
             ramp_play: !o.console && o.replay.is_none() && mido::pacing::prefer_ramp(),
             unpaced: false,
@@ -173,6 +185,8 @@ impl Desktop {
             motion: Default::default(),
             mapper: false,
             scale_tap: false,
+            state_request: None,
+            fiends: false,
             scale_button: false,
             mouse_held: false,
             presented: 0,
@@ -193,6 +207,18 @@ impl Desktop {
     }
     fn connect(&mut self) {
         mido::input::reconnect(self.pads.as_ref(), &mut self.pad);
+    }
+    pub fn after_restore(&mut self) -> Result<()> {
+        self.await_release = true;
+        self.boost = Default::default();
+        self.fast_forward(10)?;
+        self.playback.suspend();
+        if let Some(stream) = &self.audio {
+            stream.pause()?;
+            stream.clear()?;
+        }
+        self.deadline = std::time::Instant::now();
+        Ok(())
     }
     pub fn naming(&mut self, editing: bool) {
         if self.naming == editing {
@@ -222,6 +248,7 @@ impl Desktop {
         minimap: bool,
     ) -> Result<Option<InputState>> {
         self.scale_tap = false;
+        self.state_request = None;
         self.typed.clear();
         let mut reconnect = false;
         self.clicked = false;
@@ -279,6 +306,23 @@ impl Desktop {
                     repeat: false,
                     ..
                 } if minimap && self.prefs.bindings.minimap_key(k) => self.scale_tap = true,
+                Event::KeyDown {
+                    scancode: Some(k),
+                    repeat: false,
+                    ..
+                } if field && self.prefs.bindings.state_key(k).is_some() => {
+                    self.state_request = self.prefs.bindings.state_key(k);
+                }
+                Event::GamepadButtonDown { which, button, .. }
+                    if field
+                        && !self.await_release
+                        && self.pad.as_ref().is_some_and(|p| {
+                            p.id().ok() == Some(which) && p.axis(Axis::TriggerLeft) > 16384
+                        })
+                        && self.prefs.bindings.state_button(button).is_some() =>
+                {
+                    self.state_request = self.prefs.bindings.state_button(button);
+                }
                 Event::GamepadButtonDown { which, button, .. }
                     if minimap
                         && !self.await_release
@@ -370,7 +414,20 @@ impl Desktop {
         }
         input.c_stick_x = axis(Axis::RightX);
         input.c_stick_y = -axis(Axis::RightY);
-        self.inspect = held(Key::F1) || axis(Axis::TriggerRight) > 0.5;
+        let trigger = axis(Axis::TriggerRight);
+        let enabled =
+            ready && !self.await_release && !self.open_settings && !self.naming && !reconnect;
+        self.boost.sample(
+            held(self.prefs.bindings.boost_key()),
+            if self.prefs.speed_trigger {
+                trigger
+            } else {
+                0.
+            },
+            enabled,
+            self.prefs.speed_toggle,
+        );
+        self.inspect = held(Key::F1) || (!self.prefs.speed_trigger && trigger > 0.5);
         let alt = held(Key::LAlt) || held(Key::RAlt);
         self.peek = (held(Key::Tab) && !alt) || axis(Axis::TriggerLeft) > 0.5;
         let mouse = self.events.mouse_state();
@@ -441,8 +498,18 @@ impl Desktop {
             self.scale_tap = false;
             self.inspect = false;
             self.peek = false;
+            self.state_request = None;
             return Ok(Some(InputState::default()));
         }
+        if self.state_request.is_some() && !reconnect && !self.open_settings {
+            self.peek = false;
+            self.mapper = false;
+            self.scale_tap = false;
+            self.await_release = true;
+            self.clicked = false;
+            return Ok(Some(InputState::default()));
+        }
+        self.state_request = None;
         Ok(Some(input))
     }
     // Only explicit diagnostic frames can block on reading back SDL.

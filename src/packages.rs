@@ -4,6 +4,7 @@ const TITLE_NAME: &str = "Masakado USA";
 const ARCHIVE: bool = false;
 pub(crate) const RUSSIAN: install::Translation = install::Translation {
     id: "smt-iv-ru",
+    mirror: None,
     version: "1.0",
     locale: "ru",
     archive: "ce919d8169dc85dba88230b89b1f2cdb902df8c1a3b4971c0aa126e2454b08aa",
@@ -25,6 +26,7 @@ pub(crate) fn update_address(pc: u32) -> u32 {
         _ => pc,
     }
 }
+use crate::community::{normalize_archive,extended_patch};
 const EXTRA_EXTENSIONS: &[&str] = &["7z"];
 use crate::mods::{inspect_extra, VerifiedAddon as Extra};
 const FONTS: &[&str] = &[

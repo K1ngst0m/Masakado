@@ -242,6 +242,10 @@ fn install_into(
     if !meta.is_file() {
         return Err("Expected a file or folder".into());
     }
+    if crate::community::recognized(source)? {
+        crate::packages::install_into(data,options,Some(source),&[],batch)?;
+        return Ok(None)
+    }
     if source
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"))

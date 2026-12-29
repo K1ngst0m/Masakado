@@ -43,6 +43,33 @@ pub fn check_code(code: &[u8], update: bool) -> Result<String> {
     Ok(digest)
 }
 
+// The USA query reads the signed score at +116, then tests <= -9 and
+// >= 9. Require the whole result mapping and a unique instruction boundary.
+fn neutral_comparisons(code: &[u8]) -> Result<usize> {
+    let mut offsets = code
+        .windows(32)
+        .step_by(4)
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let word = |n: usize| u32::from_le_bytes(b[n..n + 4].try_into().unwrap());
+            (word(0) == 0xe1d007f4
+                && word(4) == 0xe3700009
+                && word(8) == 0xd3a00005
+                && word(12) == 0xda000002
+                && word(16) == 0xe3500009
+                && word(20) == 0xa3a00004
+                && word(24) == 0xb3a00001
+                && word(28) == 0xe8bd8010)
+                .then_some(i * 4)
+        });
+    match (offsets.next(), offsets.next()) {
+        (Some(n), None) => Ok(n),
+        _ => {
+            Err("Could not identify a unique alignment query. Set neutral_limit back to 8.".into())
+        }
+    }
+}
+
 pub fn boot(
     o: &Options,
     active: &mut crate::packages::Active,
@@ -58,8 +85,11 @@ pub fn boot(
         None
     };
     let root = active.root();
-    let mut s = loader::load(
-        &o.game,
+    let mut title = zakuro_fs::Title::load(&o.game)?;
+    let expanded =
+        crate::community::configure_title(&mut title, root.as_deref(), o.addons.update.is_some())?;
+    let mut s = loader::load_title(
+        title,
         Config {
             data_dir: Some(o.data.clone()),
             update: o.addons.update.clone(),
@@ -100,12 +130,16 @@ pub fn boot(
     s.memory.text_codec = active.codec.encoding();
     // The loader maps the update first, then applies code mods. Compile that
     // same image even when there were no mods (changed == false).
-    let (image, changed) = zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?;
+    let (mut image, changed) =
+        zakuro_core::mods::code(t, Some(root.as_deref().unwrap_or(&o.data)))?;
     let code = image.as_slice();
-    if changed && code.len() != t.code()?.len() {
+    if changed && !expanded && code.len() != t.code()?.len() {
         return Err("IV code patches must preserve the original image size".into());
     }
     let digest = format!("{:x}", Sha256::digest(code));
+    if expanded && digest != crate::community::EDITION {
+        return Err("Expanded code image does not match the verified edition".into());
+    }
     let russian = digest == crate::packages::RUSSIAN.code;
     if updated && !russian && digest != UPDATE_CODE {
         return Err("This code mod is not verified for the USA update. Disable the code mod or remove the update.".into());
@@ -118,7 +152,70 @@ pub fn boot(
         ]);
         ::mido::support::backend("active-code-sha256-prefix", &digest[..16]);
     }
-    println!("active_code_sha256={digest}");
+    if o.prefs.visual_fix != 0 && !o.console && !o.safe_mode && active.selection.failure().is_none()
+    {
+        // USA coordinate and pass entry points from the community fix
+        // https://gbatemp.net/threads/684175/ . Patch RAM and compiled code
+        // together, only for the two known unmodified retail revisions.
+        let (xy, a, b) = match digest.as_str() {
+            CODE => (0xdd070, 0x8300, 0x84f0),
+            UPDATE_CODE => (0xdd178, 0x835c, 0x854c),
+            _ => return Err("Disable other code patches before changing screen effects.".into()),
+        };
+        let edits = if o.prefs.visual_fix == 1 {
+            [
+                (xy, 0xee301a40u32),
+                (xy + 4, 0xeeb00a61),
+                (xy + 12, 0xee702ae0),
+                (xy + 16, 0xeef00a42),
+            ]
+        } else {
+            [
+                (a, 0xe3a00000),
+                (a + 4, 0xe12fff1e),
+                (b, 0xe3a00000),
+                (b + 4, 0xe12fff1e),
+            ]
+        };
+        for (offset, word) in edits {
+            image[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+            if !s
+                .memory
+                .write32_privileged(t.exheader.text.address + offset as u32, word)
+            {
+                return Err("Cannot set screen effect".into());
+            }
+        }
+        active.modified = true;
+    }
+    let limit = o.prefs.neutral_limit;
+    if limit != 8 {
+        if o.console
+            || o.safe_mode
+            || active.selection.failure().is_some()
+            || !(digest == CODE || revised)
+        {
+            return Err("Use the original neutral limit for this code revision or profile".into());
+        }
+        let offset = neutral_comparisons(&image)?;
+        let pc = t.exheader.text.address + offset as u32;
+        // Keep the interpreter and the compiled image in sync. Never write the
+        // saved alignment score or change an existing route lock.
+        for n in [offset + 4, offset + 16] {
+            image[n] = limit + 1;
+            let word = u32::from_le_bytes(image[n..n + 4].try_into()?);
+            if !s
+                .memory
+                .write32_privileged(t.exheader.text.address + n as u32, word)
+            {
+                return Err("Cannot apply neutral limit".into());
+            }
+        }
+        println!("neutral_limit={limit} alignment_query={pc:#x}");
+        active.modified = true;
+    }
+    let code = image.as_slice();
+    println!("active_code_sha256={:x}", Sha256::digest(code));
     let mut hooks = Vec::new();
     if o.aspect != projection::BASE {
         hooks.extend_from_slice(if revised {
@@ -140,7 +237,8 @@ pub fn boot(
     } else {
         crate::packages::logic::install(rules, &mut hooks);
     }
-    println!("patched={changed} modified={}", active.modified || changed);
+    active.modified |= changed;
+    println!("patched={changed} modified={}", active.modified);
     let pcs = hooks.iter().map(|h| h.0).collect::<Vec<_>>();
     let start = Instant::now();
     let hints = include_str!("usa.entries")
