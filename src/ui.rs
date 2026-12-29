@@ -170,6 +170,9 @@ pub struct Ui {
     foot: Option<i32>,
     /// What the game drew of the bars beside its portrait.
     bars: Vec<bars::Piece>,
+    /// The last ones and when they went, and how much of them still shows.
+    bars_gone: Option<(u64, Vec<bars::Piece>)>,
+    bars_left: f32,
     /// The next ones, and the frames they show from.
     bars_due: std::collections::VecDeque<(u64, Vec<bars::Piece>)>,
     /// A kind of gear, and the pictures of what L and R turn to from it.
@@ -267,6 +270,8 @@ impl Ui {
             bare: None,
             foot: None,
             bars: Vec::new(),
+            bars_gone: None,
+            bars_left: 0.,
             bars_due: Default::default(),
             gear_sides: Default::default(),
             edge: None,
@@ -963,7 +968,8 @@ impl Ui {
             self.iv_name([right - 23, mid - 4, 22, 15], 0xc6ff69, "MP", 0.);
         } else if let Some(n) = entry.detail.strip_prefix('×') {
             let fg = if on { 0xffffff } else { 0 };
-            self.iv_name([right - 48, mid - 9, 14, 18], fg, "×", 0.);
+            // The letter: the sign has only a coarse strike.
+            self.iv_name([right - 52, mid - 11, 26, 22], fg, "x", 0.);
             self.iv_number([right - 35, mid - 12, 35, 24], fg, n, 1.);
         } else if !entry.detail.is_empty() {
             self.iv_name(

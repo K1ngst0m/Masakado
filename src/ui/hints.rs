@@ -52,6 +52,7 @@ impl Ui {
     }
 
     pub fn inspect(&mut self, frame: u64, view: &View, held: bool, buttons: Pad) {
+        self.tabs.press(frame, buttons);
         let mut h = self.hints;
         h.held = held;
         if held {

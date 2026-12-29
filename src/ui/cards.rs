@@ -1621,7 +1621,9 @@ impl Ui {
             self.iv_number([right - 43, mid - 8, 26, 16], 0xffffff, cost, 1.);
             self.iv_name([right - 15, mid - 4, 15, 11], 0x6cc031, "MP", 0.);
         } else if !entry.detail.is_empty() {
-            self.iv_name([right - 45, mid - 9, 45, 18], ink, &entry.detail, 1.);
+            // The letter: the sign has only a coarse strike.
+            let detail = entry.detail.replace('×', "x");
+            self.iv_name([right - 45, mid - 9, 45, 18], ink, &detail, 1.);
         }
     }
 

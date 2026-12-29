@@ -16,6 +16,8 @@ pub(crate) const SHEETS: [(&str, u16); 4] = [
 ];
 /// What the game draws is on its screen this many frames later.
 const LAG: u64 = 3;
+/// Ticks they take to go, when nobody is chosen any more.
+const GOING: u64 = 10;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Piece {
@@ -114,7 +116,16 @@ impl Ui {
         });
         let mut changed = false;
         while self.bars_due.front().is_some_and(|due| due.0 <= frame) {
-            self.bars = self.bars_due.pop_front().unwrap().1;
+            let next = self.bars_due.pop_front().unwrap().1;
+            let last = std::mem::replace(&mut self.bars, next);
+            self.bars_gone = self.bars.is_empty().then_some((frame, last));
+            changed = true;
+        }
+        if let Some((since, _)) = self.bars_gone {
+            self.bars_left = 1. - (frame - since) as f32 / GOING as f32;
+            if self.bars_left <= 0. || !WATCH.with_borrow(|w| w.on) {
+                self.bars_gone = None;
+            }
             changed = true;
         }
         changed
@@ -125,10 +136,16 @@ impl Ui {
     pub(super) fn draw_bars(&mut self) {
         let zoom = self.canvas.zoom;
         let gear = matches!(&self.previous, View::Shop(v) if v.equipment);
-        for piece in self.bars.iter().rev() {
-            if gear && piece.is_empty_cell(&self.bars) {
+        let (bars, left) = match &self.bars_gone {
+            Some((_, gone)) => (gone, self.bars_left),
+            None => (&self.bars, 1.),
+        };
+        for piece in bars.iter().rev() {
+            if gear && piece.is_empty_cell(bars) {
                 continue;
             }
+            let mut colors = piece.colors;
+            colors.iter_mut().for_each(|c| c[3] *= left);
             let mut area = piece.area.map(|v| v * zoom);
             let from = match piece.from {
                 Some((sheet, part)) => {
@@ -143,7 +160,7 @@ impl Ui {
                 }
                 None => None,
             };
-            paint(&mut self.canvas.pixels, from, area, &piece.colors);
+            paint(&mut self.canvas.pixels, from, area, &colors);
         }
     }
 }
@@ -369,8 +386,9 @@ mod tests {
             }
             // Nothing shows before the picture it belongs to.
             let before = ui.bars.len();
+            let going = ui.bars_gone.is_some();
             let first = ui.sample_bars(now);
-            assert!(!first && ui.bars.len() == before);
+            assert!(first == going && ui.bars.len() == before);
             now += LAG + u64::from(!on);
             WATCH.set(Watch {
                 on: true,
@@ -385,8 +403,36 @@ mod tests {
         assert_eq!(frame(&mut ui, true, false, 0), (false, 1));
         assert_eq!(frame(&mut ui, true, true, 2), (true, 2));
         assert_eq!(frame(&mut ui, true, true, 0), (true, 0));
+        assert!(ui.bars_gone.is_some() && ui.bars_left == 1.);
         assert_eq!(frame(&mut ui, true, true, 1), (true, 1));
+        assert!(ui.bars_gone.is_none());
         // On another page they are the game's own again.
         assert_eq!(frame(&mut ui, false, true, 1), (true, 0));
+    }
+
+    #[test]
+    fn the_last_pieces_fade_when_nobody_is_chosen() {
+        let mut ui = Ui::new(None, 5. / 3.).unwrap();
+        let piece = Piece {
+            area: [10., 100., 40., 110.],
+            from: None,
+            colors: WHITE,
+        };
+        ui.bars_gone = Some((7, vec![piece]));
+        let mut last = 255;
+        for tick in 7..=7 + GOING {
+            WATCH.set(Watch {
+                on: true,
+                ..Default::default()
+            });
+            assert!(ui.sample_bars(tick));
+            ui.canvas.pixels.fill(tiny_skia::Color::TRANSPARENT);
+            ui.draw_bars();
+            let now = ui.canvas.pixels.pixel(20, 105).unwrap().alpha();
+            assert!(now <= last && last - now < 30);
+            last = now;
+        }
+        assert_eq!(last, 0);
+        assert!(ui.bars_gone.is_none());
     }
 }

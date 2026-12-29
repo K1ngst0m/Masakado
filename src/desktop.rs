@@ -22,7 +22,7 @@ pub struct Pictures<'a> {
     details: Overlay<'a>,
     composed: Option<presenter::FrameTexture<'a>>,
     // The pictures before the scene behind Camp changed, the upper one last.
-    melting: [Option<presenter::FrameTexture<'a>>; 2],
+    melting: [Option<presenter::FrameTexture<'a>>; 3],
     melt: Melt,
     // The picture of a page the game has begun to close, and how it is laid
     // out. It stays until that page has gone.
@@ -34,19 +34,21 @@ pub struct Pictures<'a> {
 /// Camp has a frozen picture of the scene behind it, darkened. As it closes
 /// the game lights that up in a few steps, and then puts the scene in its
 /// place at once. Both go smoothly here: the picture before lies over the one
-/// after, and fades.
+/// after, and fades. So does someone who stood before it, whom the game takes
+/// away from one picture to the next.
 #[derive(Default)]
 struct Melt {
     before: zakuro_gpu::Backdrop,
     // The squares have just gone. The next picture is the first without.
     cleared: bool,
-    // When the scene took over, and when its frozen picture lit up. The
-    // first may come before the second is over.
-    since: [Option<u64>; 2],
+    // When the scene took over, when its frozen picture lit up, and when
+    // someone left it. The first may come before the second is over.
+    since: [Option<u64>; 3],
 }
 
 impl Melt {
-    const STEPS: f32 = 14.;
+    /// Someone has gone just before the next one comes.
+    const STEPS: [f32; 3] = [14., 14., 12.];
 
     /// Call it with what every new picture has. The last one is to be kept in
     /// the place it returns.
@@ -54,14 +56,16 @@ impl Melt {
         let before = std::mem::replace(&mut self.before, now);
         let cleared = std::mem::take(&mut self.cleared);
         let Some(tick) = tick else {
-            self.since = [None; 2];
+            self.since = [None; 3];
             return None;
         };
         let thawed = before.frozen && !now.frozen;
         self.cleared = before.frozen && now.frozen && before.tiles > 1 && now.tiles <= 1;
-        let place = match (thawed, cleared) {
-            (true, _) => 0,
-            (_, true) => 1,
+        let left = before.frozen && now.frozen && before.figure && !now.figure;
+        let place = match (thawed, cleared, left) {
+            (true, ..) => 0,
+            (_, true, _) => 1,
+            (.., true) => 2,
             _ => return None,
         };
         self.since[place] = Some(tick);
@@ -74,7 +78,7 @@ impl Melt {
             return 0.;
         };
         let passed = tick.saturating_sub(since) as f32 + if extra { 1.5 } else { 1. };
-        let part = (passed / Self::STEPS).min(1.);
+        let part = (passed / Self::STEPS[place]).min(1.);
         1. - part * part * (3. - 2. * part)
     }
 }
@@ -572,6 +576,10 @@ impl Desktop {
         }
         let dst = viewport(self.canvas.output_size()?, aspect);
         let regions = ui.map(crate::ui::Ui::regions).unwrap_or_default();
+        // They are laid out as the page is, and would not fit another one.
+        if regions != pictures.regions {
+            pictures.melt.since[2] = None;
+        }
         // Keep a rearranged sheet in guest pixels until SDL places its
         // individual regions. Otherwise compose straight to the drawable.
         let (w, h) = if regions.is_empty() {
@@ -1082,10 +1090,34 @@ mod melt_tests {
     use zakuro_gpu::Backdrop;
 
     #[test]
+    fn someone_on_a_page_leaves_smoothly() {
+        let with = |figure| Backdrop {
+            frozen: true,
+            tiles: 1,
+            figure,
+        };
+        let mut m = Melt::default();
+        assert_eq!(m.sample(with(true), Some(1)), None);
+        assert_eq!(m.sample(with(false), Some(2)), Some(2));
+        let mut last = 1.;
+        for tick in 2..14 {
+            // The next one comes in meanwhile.
+            if tick > 2 {
+                assert_eq!(m.sample(with(tick > 11), Some(tick)), None);
+            }
+            let left = m.left(2, Some(tick), false);
+            assert!(left <= last && last - left < 0.14, "{tick}");
+            last = left;
+        }
+        assert_eq!(last, 0.);
+    }
+
+    #[test]
     fn the_scene_behind_camp_comes_back_smoothly() {
         let with = |tiles| Backdrop {
             frozen: true,
             tiles,
+            figure: false,
         };
         let live = Backdrop::default();
         let mut m = Melt::default();

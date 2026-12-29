@@ -86,6 +86,19 @@ impl Ui {
         self.framed = None;
     }
     pub(super) fn skills(&mut self, v: &crate::camp::Skills) {
+        if self.turn_skills(v) {
+            return;
+        }
+        self.skills_body(v);
+        if let Some(row) = v.sort {
+            self.sheet_sort(&crate::camp::Skills::SORT_LABELS, row);
+        }
+        self.all_keys = true;
+        self.sheet_footer(&v.said(), &v.keys);
+        self.all_keys = false;
+    }
+
+    pub(super) fn skills_body(&mut self, v: &crate::camp::Skills) {
         self.sheet_label(if v.have { "SKILLS" } else { "Skill" });
         let demon = v.have && v.list.first().is_some_and(|s| s.caster.species != 0);
         let (eye, step, right) = if v.have {
@@ -140,18 +153,13 @@ impl Ui {
         if v.sort.is_some() {
             self.edge = None;
         }
-        if let Some(row) = v.sort {
-            self.sheet_sort(&crate::camp::Skills::SORT_LABELS, row);
-        }
-        let mut lines = v.help.lines();
-        self.all_keys = true;
-        self.sheet_footer(
-            &[
-                lines.next().unwrap_or_default().into(),
-                lines.next().unwrap_or_default().into(),
-            ],
-            &v.keys,
-        );
-        self.all_keys = false;
+    }
+}
+
+impl crate::camp::Skills {
+    /// What the box below says of the skill the cursor is on.
+    pub(super) fn said(&self) -> [String; 2] {
+        let mut lines = self.help.lines();
+        std::array::from_fn(|_| lines.next().unwrap_or_default().into())
     }
 }

@@ -2,6 +2,7 @@
 //! to one side and the next one follows it, over a backdrop that stays. The
 //! box of help empties, and the new keys come up one after another.
 use super::*;
+use crate::camp::Skills;
 use crate::status::{Content, Status};
 
 /// Ticks for the old one to leave, at an even pace.
@@ -11,10 +12,12 @@ const IN: u64 = 20;
 /// The sheet from its heading down to the box of help.
 const BODY: Box2 = [0, 216, 520, 396];
 
-struct Change {
-    from: Status,
+struct Change<T = Status> {
+    from: T,
     back: bool,
     since: u64,
+    /// Ticks until the next one sets out.
+    enters: u64,
     /// When the next one's keys began to come up.
     risen: Option<u64>,
 }
@@ -22,26 +25,25 @@ struct Change {
 /// Ticks after which the last of them is up.
 const RISE: u64 = 19;
 
-impl Change {
-    /// When the next one sets out. To the left it does not wait for the old
-    /// one to be gone.
-    fn enters(&self) -> u64 {
-        if self.back {
-            2
-        } else {
-            OUT
-        }
+/// To the left the next tab does not wait for the old one to be gone.
+fn enters(back: bool) -> u64 {
+    if back {
+        2
+    } else {
+        OUT
     }
+}
 
+impl<T> Change<T> {
     fn end(&self) -> u64 {
-        self.enters() + IN
+        self.enters + IN
     }
 
     /// How far each is to the right of its place, in sheets, if it shows.
     fn places(&self, passed: u64) -> [Option<f32>; 2] {
         let side = if self.back { 1. } else { -1. };
         let old = (passed < OUT).then(|| side * passed as f32 / OUT as f32);
-        let new = passed.checked_sub(self.enters()).map(|t| {
+        let new = passed.checked_sub(self.enters).map(|t| {
             let rest = 1. - (t as f32 / IN as f32).min(1.);
             -side * rest * rest
         });
@@ -57,16 +59,35 @@ pub(super) struct Tabs {
     keys: Vec<Action>,
     /// The cards as they were left, for the way back.
     cards: Option<Status>,
+    /// The skills of one demon, and those of all of them.
+    skills: Option<Change<Skills>>,
+    /// The last press of L or R, and whether it was L.
+    pressed: Option<(u64, bool)>,
+    held: Pad,
 }
+
+/// Ticks from the press of a key until the game takes the page's keys away.
+const NOTICE: u64 = 8;
+/// Ticks the page then stands without its cursor.
+const STILL: u64 = 3;
 
 impl Tabs {
     /// Pass every tick. True while there is a step to repaint.
     pub(super) fn sample(&mut self, view: &View, tick: u64) -> bool {
-        let View::Status(v) = view else {
-            let was = self.change.is_some();
-            *self = Self::default();
-            return was;
+        let v = match view {
+            View::Status(v) => v,
+            View::Skills(v) => return self.sample_skills(v, tick),
+            _ => {
+                let was = self.change.is_some() || self.skills.is_some();
+                *self = Self {
+                    pressed: self.pressed,
+                    held: self.held,
+                    ..Self::default()
+                };
+                return was;
+            }
         };
+        self.skills = None;
         let begins = v.turn.is_some() && !self.turning;
         self.turning = v.turn.is_some();
         if let (true, Some(turn)) = (begins, &v.turn) {
@@ -81,6 +102,7 @@ impl Tabs {
                 },
                 back: turn.back,
                 since: tick,
+                enters: enters(turn.back),
                 risen: None,
             });
             return true;
@@ -94,7 +116,7 @@ impl Tabs {
         let passed = tick.saturating_sub(change.since);
         let next = v.turn.as_ref().map_or(Some(v), |t| t.to.as_deref());
         // The game has the old ones a little longer.
-        if passed >= change.enters() + 2
+        if passed >= change.enters + 2
             && next.is_some_and(|v| !v.keys.is_empty() && v.keys != change.from.keys)
         {
             change.risen.get_or_insert(tick);
@@ -107,6 +129,57 @@ impl Tabs {
             return true;
         }
         passed <= change.end() || !up
+    }
+
+    /// Both keys of the Skill page say the same, so only the one pressed
+    /// tells the side.
+    pub(super) fn press(&mut self, tick: u64, buttons: Pad) {
+        let new = buttons & !self.held & (Pad::L | Pad::R);
+        self.held = buttons;
+        if !new.is_empty() {
+            self.pressed = Some((tick, new.contains(Pad::L)));
+        }
+    }
+
+    fn sample_skills(&mut self, v: &Skills, tick: u64) -> bool {
+        self.change = None;
+        let begins = v.keys.is_empty() && !self.turning && !self.keys.is_empty();
+        self.turning = v.keys.is_empty();
+        let pressed = self
+            .pressed
+            .filter(|(since, _)| begins && v.sort.is_none() && tick - since <= NOTICE);
+        if let Some((_, back)) = pressed {
+            self.skills = Some(Change {
+                from: Skills {
+                    keys: std::mem::take(&mut self.keys),
+                    ..v.clone()
+                },
+                back,
+                since: tick + STILL,
+                // The list of all takes the game a moment to leave.
+                enters: if v.have { enters(true) } else { OUT },
+                risen: None,
+            });
+            return true;
+        }
+        if !v.keys.is_empty() {
+            self.keys.clone_from(&v.keys);
+        }
+        let Some(change) = &mut self.skills else {
+            return false;
+        };
+        let there = v.have != change.from.have;
+        let passed = tick.saturating_sub(change.since);
+        if passed >= change.enters + 2 && there && !v.keys.is_empty() {
+            change.risen.get_or_insert(tick);
+        }
+        let up = change.risen.is_some_and(|since| tick >= since + RISE);
+        // The game may think better of it.
+        let stays = !there && !v.keys.is_empty();
+        if stays || passed >= change.end() && up {
+            self.skills = None;
+        }
+        true
     }
 }
 
@@ -176,7 +249,7 @@ impl Ui {
             self.edge = None;
         }
         // The box and the keys keep their place.
-        let coming = passed >= change.enters();
+        let coming = passed >= change.enters;
         let below = if coming { next } else { Some(&change.from) };
         if let Some(page) = below {
             let sheet = !matches!(page.content, Content::Roster { .. });
@@ -192,20 +265,9 @@ impl Ui {
                 self.footer_box(520, sheet, help);
             }
             let risen = change.risen.map_or(0., |t| (self.tick - t) as f32);
-            self.key_rise = coming.then_some(risen);
-            // Soft where they come from: the screen goes on below the page.
-            let left = if coming {
-                (1. - risen / RISE as f32).clamp(0., 1.)
-            } else {
-                0.
-            };
-            let shown = |y: f32| 1. - left * (1. - ((720. - y) / 20.).clamp(0., 1.));
             if !coming || change.risen.is_some() {
-                self.popup([0, 672, 520, 48], 0., shown, |ui| {
-                    ui.footer_keys(520, &page.keys)
-                });
+                self.rising_keys(&page.keys, coming.then_some(risen));
             }
-            self.key_rise = None;
         } else {
             self.footer_box(520, false, &Default::default());
         }
@@ -214,6 +276,61 @@ impl Ui {
             self.hits.truncate(first);
         }
         self.tabs.change = Some(change);
+        true
+    }
+
+    /// The keys of a sheet, some ticks after they began to come up.
+    fn rising_keys(&mut self, keys: &[Action], risen: Option<f32>) {
+        self.key_rise = risen;
+        // Soft where they come from: the screen goes on below the page.
+        let left = risen.map_or(0., |t| (1. - t / RISE as f32).clamp(0., 1.));
+        let shown = |y: f32| 1. - left * (1. - ((720. - y) / 20.).clamp(0., 1.));
+        self.popup([0, 672, 520, 48], 0., shown, |ui| ui.footer_keys(520, keys));
+        self.key_rise = None;
+    }
+
+    /// Paint the Skill page while it goes from one demon to all, or back.
+    /// False if it does not.
+    pub(super) fn turn_skills(&mut self, v: &Skills) -> bool {
+        let Some(change) = self.tabs.skills.take() else {
+            return false;
+        };
+        let passed = self.tick.saturating_sub(change.since);
+        let next = (v.have != change.from.have).then_some(v);
+        let there = passed >= change.end();
+        let [old, new] = change.places(passed);
+        self.page(glass::SHEET);
+        let first = self.hits.len();
+        for (page, at) in [(Some(&change.from), old), (next, new)] {
+            self.hits.truncate(first);
+            let (Some(page), Some(at)) = (page, at) else {
+                continue;
+            };
+            let mut page = page.clone();
+            if !there {
+                page.row = usize::MAX;
+            }
+            let right = at * BODY[2] as f32;
+            self.popup(BODY, right, |_| 1., |ui| ui.skills_body(&page));
+        }
+        let help = next.filter(|_| there).map(Skills::said);
+        if help.is_none() {
+            self.edge = None;
+        }
+        self.footer_box(520, true, &help.unwrap_or_default());
+        // The old keys stay until the game has the new ones.
+        self.all_keys = true;
+        match (change.risen, next) {
+            (Some(since), Some(page)) => {
+                self.rising_keys(&page.keys, Some((self.tick - since) as f32))
+            }
+            _ => self.rising_keys(&change.from.keys, None),
+        }
+        self.all_keys = false;
+        if v.keys.is_empty() || next.is_none() {
+            self.hits.truncate(first);
+        }
+        self.tabs.skills = Some(change);
         true
     }
 }
@@ -273,13 +390,14 @@ mod tests {
                 from: profile(&[]),
                 back,
                 since: 0,
+                enters: enters(back),
                 risen: None,
             };
             let side = if back { 1. } else { -1. };
             assert_eq!(change.places(0)[0], Some(0.));
             assert_eq!(change.places(4)[0], Some(side * 0.5));
             assert_eq!(change.places(OUT)[0], None);
-            let start = change.enters();
+            let start = change.enters;
             assert_eq!(change.places(start - 1)[1], None);
             assert_eq!(change.places(start)[1], Some(-side));
             assert_eq!(change.places(change.end())[1].map(f32::abs), Some(0.));
@@ -288,6 +406,67 @@ mod tests {
                 assert!(b < a);
             }
         }
+    }
+
+    #[test]
+    fn one_demons_skills_and_all_skills_slide_from_the_side_of_the_key() {
+        let page = |have: bool, keys: bool| Skills {
+            have,
+            help: if have {
+                "Weak Force attack"
+            } else {
+                "Heals HP"
+            }
+            .into(),
+            keys: match (keys, have) {
+                (false, _) => vec![],
+                (_, true) => vec![Action(Pad::L, "All"), Action(Pad::R, "All")],
+                _ => vec![Action(Pad::L, "Have"), Action(Pad::R, "Have")],
+            },
+            ..Default::default()
+        };
+        let step = |ui: &mut Ui, page: &Skills, tick: u64, pad: Pad| {
+            let view = View::Skills(page.clone());
+            ui.tabs.press(tick, pad);
+            let changed = ui.tabs.sample(&view, tick);
+            ui.animation[0] |= changed;
+            ui.update(&view, tick, None);
+        };
+        for (have, key) in [false, true]
+            .into_iter()
+            .flat_map(|h| [(h, Pad::L), (h, Pad::R)])
+        {
+            let mut ui = Ui::new(None, 5. / 3.).unwrap();
+            for tick in 1..=3 {
+                step(&mut ui, &page(have, true), tick, Pad::empty());
+            }
+            step(&mut ui, &page(have, true), 4, key);
+            step(&mut ui, &page(have, false), 8, key);
+            let change = ui.tabs.skills.as_ref().unwrap();
+            assert_eq!(change.back, key == Pad::L);
+            assert_eq!(change.since, 8 + STILL);
+            let mut seen = vec![ui.layer().data().to_vec()];
+            for tick in 9..80 {
+                let page = page(have ^ (tick >= 14), tick >= 30);
+                step(&mut ui, &page, tick, Pad::empty());
+                assert!(tick >= 30 || ui.hits.is_empty(), "tick {tick}");
+                seen.push(ui.layer().data().to_vec());
+            }
+            assert!(ui.tabs.skills.is_none());
+            // It moves on every tick of the way.
+            let way = &seen[STILL as usize..26];
+            assert!(way.windows(2).filter(|w| w[0] == w[1]).count() < 5);
+            let mut fresh = Ui::new(None, 5. / 3.).unwrap();
+            step(&mut fresh, &page(!have, true), 80, Pad::empty());
+            assert!(ui.layer().data() == fresh.layer().data());
+            assert_eq!(ui.hits, fresh.hits);
+        }
+        // Back closes the page as before, however long ago the last key was.
+        let mut ui = Ui::new(None, 5. / 3.).unwrap();
+        step(&mut ui, &page(true, true), 1, Pad::L);
+        step(&mut ui, &page(true, true), 30, Pad::B);
+        step(&mut ui, &page(true, false), 33, Pad::empty());
+        assert!(ui.tabs.skills.is_none());
     }
 
     #[test]

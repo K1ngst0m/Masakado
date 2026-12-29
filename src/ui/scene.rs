@@ -2,7 +2,7 @@
 //! canvas for SDL, shared Vulkan presentation and offline captures.
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Region {
     pub source: Box2,
     pub dest: Box2,
