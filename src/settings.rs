@@ -226,6 +226,9 @@ impl Settings {
         if old.map_always_see_through != self.map_always_see_through {
             d["map_always_see_through"] = value(self.map_always_see_through);
         }
+        if old.modern_battle_ui != self.modern_battle_ui {
+            d["modern_battle_ui"] = value(self.modern_battle_ui);
+        }
         if old.crt_speed != self.crt_speed {
             d["crt_speed"] = value(CRT_SPEEDS[self.crt_speed].0);
         }
@@ -286,6 +289,7 @@ pub enum Row {
     Interpolation,
     FontRendering,
     MapOverlap,
+    BattleUi,
     CrtSpeed,
     TownList,
     Volume,
@@ -326,7 +330,7 @@ pub const CRT_NORMAL: usize = 2;
 // D: Camp's glossy rows.
 pub const TOWN_LISTS: [&str; 4] = ["A", "B", "C", "D"];
 pub const TOWN_MIRRORED: usize = 1;
-pub const ROWS: [Row; 16] = [
+pub const ROWS: [Row; 17] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
@@ -334,6 +338,7 @@ pub const ROWS: [Row; 16] = [
     Row::Interpolation,
     Row::FontRendering,
     Row::MapOverlap,
+    Row::BattleUi,
     Row::CrtSpeed,
     Row::TownList,
     Row::Volume,
@@ -605,6 +610,7 @@ impl Menu {
                 p.map_see_through = next == 1;
                 p.map_always_see_through = next == 2;
             }
+            Row::BattleUi => p.modern_battle_ui = !p.modern_battle_ui,
             Row::CrtSpeed => {
                 let next = p.crt_speed as i32 + if delta < 0 { -1 } else { 1 };
                 p.crt_speed = next.rem_euclid(CRT_SPEEDS.len() as i32) as usize;
@@ -695,6 +701,22 @@ mod tests {
         ] {
             fs::write(data.join("settings.toml"), contents)?;
             assert_eq!(Settings::load(data)?.modern_battle_ui, modern, "{contents}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_battle_ui_is_chosen_in_the_menu_and_kept() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let mut menu = Menu::new(Settings::load(data)?, true);
+        menu.index = ROWS.iter().position(|&r| r == Row::BattleUi).unwrap();
+        for modern in [true, false] {
+            let old = menu.prefs;
+            menu.apply(Command::Right);
+            assert_eq!(menu.prefs.modern_battle_ui, modern);
+            menu.prefs.save_changes(old, data)?;
+            assert_eq!(Settings::load(data)?.modern_battle_ui, modern);
         }
         Ok(())
     }

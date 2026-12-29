@@ -142,6 +142,15 @@ impl Ui {
                     }
                     .to_owned(),
                 ),
+                Row::BattleUi => (
+                    "Battle UI",
+                    if p.modern_battle_ui {
+                        "Modern"
+                    } else {
+                        "Traditional"
+                    }
+                    .to_owned(),
+                ),
                 Row::CrtSpeed => (
                     "Gauntlet BG Effect Speed",
                     CRT_SPEEDS[p.crt_speed].0.to_owned(),
@@ -305,6 +314,10 @@ impl Ui {
                 Row::MapOverlap => {
                     "Hide or fade the minimap behind field signs, or always fade it."
                 }
+                Row::BattleUi if p.modern_battle_ui => {
+                    "Full-length cards, with skills listed on the right."
+                }
+                Row::BattleUi => "Skills on the portraits and short cards, as on the 3DS.",
                 Row::CrtSpeed => {
                     "How fast the lines and dots move on the battle portraits and menus."
                 }
