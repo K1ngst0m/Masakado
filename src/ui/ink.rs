@@ -80,6 +80,8 @@ impl Fonts {
 struct Face {
     h: i32,
     glyphs: HashMap<char, Glyph>,
+    // Battle digits rarely land on whole pixels, so average them.
+    antialias: bool,
 }
 struct Glyph {
     left: i32,
@@ -304,6 +306,7 @@ impl Face {
         let src = &sheet.pixels;
         let mut face = Face {
             h: 12,
+            antialias: true,
             ..Self::default()
         };
         let first = word(&meta, 28)?;
@@ -403,7 +406,7 @@ impl Face {
                 continue;
             }
             let filtered = smooth && gl.edges.is_some();
-            let bleed = i32::from(filtered);
+            let bleed = i32::from(filtered || self.antialias);
             let x0 = (l.round() as i32 - bleed).max(0).max(x);
             let x1 = ((l + gl.width as f32 * scale).round() as i32 + bleed)
                 .min(stride)
@@ -422,7 +425,21 @@ impl Face {
                 let off = ((dy * stride + x0) * 4) as usize;
                 for (dx, p) in (x0..x1).zip(pixels[off..].chunks_exact_mut(4)) {
                     let u = (dx as f32 + 0.5 - l) / sample_scale;
-                    let a = if filtered {
+                    let a = if self.antialias {
+                        // Sixteen samples across the pixel.
+                        let sum: u16 = (0..16)
+                            .map(|n| {
+                                let ox = ((n % 4) as f32 + 0.5) / 4.;
+                                let oy = ((n / 4) as f32 + 0.5) / 4.;
+                                gl.coverage(
+                                    pitch,
+                                    (dx as f32 + ox - l) / sample_scale - 0.5,
+                                    (dy as f32 + oy - top) / sample_scale - 0.5,
+                                )
+                            })
+                            .sum();
+                        sum / 16
+                    } else if filtered {
                         gl.coverage(pitch, u - 0.5, (dy as f32 + 0.5 - top) / sample_scale - 0.5)
                     } else {
                         u16::from(row[(u as i32).clamp(0, pitch - 1) as usize])

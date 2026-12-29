@@ -26,9 +26,13 @@ mod reserve;
 mod roster;
 mod scene;
 pub(crate) use scene::{sheet, Region};
+mod crt;
+mod sharp;
 mod shop;
 mod skills;
+mod sprites;
 mod status;
+mod swap;
 mod title;
 use crate::{
     controls::Intent,
@@ -52,6 +56,44 @@ pub struct Ui {
     cjk: FontArc,
     custom_font: Option<FontArc>,
     show_alignment: bool,
+    skills_on_portraits: bool,
+    // Keep those cards long while a command menu is up.
+    full_length_cards: bool,
+    // How far short cards have grown back, and when that was last stepped.
+    card_grow: u8,
+    card_tick: u64,
+    sprites: std::sync::Arc<Vec<zakuro_gpu::Sprite>>,
+    // How far the guest has each card's portrait off its place.
+    shake: [[i32; 2]; 4],
+    // And how far down its place, as a demon is swapped.
+    drop: [i32; 4],
+    faces: swap::Faces,
+    // When each place was last empty, or its card on the way out.
+    vacated: [Option<u64>; 4],
+    // When a returned demon's card started to leave, which places were last
+    // drawn empty, and until when a new arrival stays out of sight.
+    leaving: [Option<u64>; 4],
+    emptied: [bool; 4],
+    unseen_until: [u64; 4],
+    // Who was last drawn in each place, and whether that has changed since the
+    // last command menu.
+    lineup: [Option<u16>; 4],
+    swapped: bool,
+    // What each card last showed of its own member, and that one's turn.
+    worn: [Option<(crate::pages::Hero, Option<u16>)>; 4],
+    drops: swap::Drops,
+    // Set once the guest's damage figures have been seen in this fight.
+    guest_numbers: bool,
+    // The turn number of whoever is acting. Lower ones have had their go.
+    turn_now: u16,
+    // Nobody has had their menu yet this turn.
+    turn_fresh: bool,
+    had_order: bool,
+    auto_run: u8,
+    // A wrong actor from the game: what it says, the turn numbers then, and
+    // who the guest's cards show instead.
+    actor_fix: Option<(usize, [Option<u16>; 4], usize)>,
+    menu_shade: bool,
     pub undub: bool,
     subtitles: prologue::Subtitles,
     translate: bool,
@@ -71,15 +113,30 @@ pub struct Ui {
     effects_tail: u8,
     clearance: combat::Clearance,
     glow: [u8; 3],
+    // The acting card's outline: its brightness, and whether one is drawn.
+    pulse: u8,
+    outlined: bool,
     feedback: crate::battle::FeedbackQueue,
     impacts: cards::Impacts,
+    // The guest faces on the canvas, to redraw at the window's resolution.
+    sharp: Vec<sharp::Patch>,
+    crt: crt::Crt,
+    tick: u64,
+    // The list on the portraits and whose it is, and when it appeared.
+    list_shown: Option<(usize, Vec<crate::battle::Entry>)>,
+    list_since: u64,
+    // Each card's level tag as we drew it, and whether it was washed out.
+    tags: [Option<(Vec<u8>, bool)>; 4],
+    // Whether each card's header was washed out, as first drawn.
+    grey_head: [bool; 4],
     conditions: roster::Conditions,
     award: growth::Award,
     reserve: reserve::Reserve,
     allot_age: u8,
     smirk: Option<crate::smirk::Art>,
     card_pixels: Pixmap,
-    cards: [Option<cards::Card>; 4],
+    // Each card as last drawn, and what it was drawn from.
+    card_cache: [Option<(String, Pixmap)>; 4],
     number: Pixmap,
     animation: [bool; 2],
     eye: Pixmap,
@@ -128,14 +185,22 @@ impl Ui {
             effects_tail: 0,
             clearance: Default::default(),
             glow: [0; 3],
+            pulse: cards::PULSE_PEAK,
+            outlined: false,
             feedback: Default::default(),
             impacts: Default::default(),
+            sharp: Vec::new(),
+            crt: Default::default(),
+            tick: 0,
+            list_shown: None,
+            list_since: 0,
+            tags: Default::default(),
+            grey_head: Default::default(),
             conditions: Default::default(),
             award: Default::default(),
             reserve: Default::default(),
             allot_age: 0,
             smirk: crate::smirk::Art::load(&art),
-            cards: Default::default(),
             card_pixels: if art.hd_cards() {
                 Pixmap::new(154, 256)
             } else {
@@ -143,6 +208,7 @@ impl Ui {
             }
             .unwrap(),
             number: Pixmap::new(96, 44).unwrap(),
+            card_cache: Default::default(),
             animation: [false; 2],
             eye: if art.hd_eyes() {
                 Pixmap::new(128, 64)
@@ -162,6 +228,29 @@ impl Ui {
             custom_font: None,
             strings: None,
             show_alignment: false,
+            skills_on_portraits: false,
+            full_length_cards: false,
+            card_grow: cards::GROW,
+            card_tick: 0,
+            sprites: Default::default(),
+            shake: Default::default(),
+            drop: Default::default(),
+            faces: Default::default(),
+            vacated: Default::default(),
+            leaving: Default::default(),
+            emptied: Default::default(),
+            unseen_until: Default::default(),
+            lineup: Default::default(),
+            swapped: false,
+            worn: Default::default(),
+            drops: Default::default(),
+            guest_numbers: false,
+            turn_now: 0,
+            turn_fresh: true,
+            had_order: false,
+            auto_run: 0,
+            actor_fix: None,
+            menu_shade: false,
             undub: false,
             subtitles: Default::default(),
             translate: false,
@@ -182,6 +271,28 @@ impl Ui {
     }
     // The battle HUD is bottom-aligned instead of centred on taller
     // displays. Use the same origin for both compositors and input.
+    // Battle faces at `k` window pixels a canvas pixel, with where they go.
+    /// Whether there are cards with moving lines and dots under them. The HUD
+    /// is then drawn apart from the game picture, to leave room for those.
+    pub fn has_crt(&self) -> bool {
+        !self.crt.cards.is_empty()
+    }
+
+    /// Those lines and dots, in canvas pixels.
+    pub fn crt_rects(&self) -> Vec<([f32; 4], u8)> {
+        // Cards still sliding in are not yet where the effects would go.
+        if self.entrance.sliding() {
+            return Vec::new();
+        }
+        self.crt.rects(self.tick)
+    }
+
+    pub fn sharp_faces(&self, origin: [f32; 2], k: f32) -> Option<([i32; 4], Vec<u8>)> {
+        if !matches!(self.previous, View::Battle(_)) || k <= 1. {
+            return None;
+        }
+        sharp::render(self.canvas.data(), &self.sharp, origin, k)
+    }
     pub fn battle_inset(&self) -> i32 {
         match &self.previous {
             View::Battle(b) if b.mode != 2 || b.auto => (self.viewport[1] - 720) / 2,
@@ -297,6 +408,21 @@ impl Ui {
     pub fn show_alignment(&mut self, enabled: bool) {
         self.hints_changed |= self.show_alignment != enabled;
         self.show_alignment = enabled;
+    }
+    pub fn battle_ui(&mut self, modern: bool) {
+        self.hints_changed |=
+            self.skills_on_portraits == modern || self.full_length_cards != modern;
+        self.skills_on_portraits = !modern;
+        self.full_length_cards = modern;
+    }
+    pub fn crt_speed(&mut self, speed: usize) {
+        self.crt.pace = crate::settings::CRT_SPEEDS[speed].1;
+    }
+    pub fn map_see_through(&mut self, enabled: bool, always: bool) {
+        self.hints_changed |= self.sign.see_through != enabled;
+        self.sign.see_through = enabled;
+        self.hints_changed |= self.sign.always != always;
+        self.sign.always = always;
     }
     pub fn bindings(&mut self, bindings: crate::desktop::bindings::Bindings) {
         if self.bindings != bindings {
@@ -424,10 +550,15 @@ impl Ui {
         self.animation[0] |= self.motion.advance(context, row, frame);
         self.animation[1] |= self.list_motion.advance(list, entry, frame);
         let actor = match view {
-            View::Battle(b) => b.command_actor().unwrap_or(usize::MAX),
+            View::Battle(b) => b.command_actor().map_or(usize::MAX, |actor| {
+                self.actor_fix
+                    .filter(|(said, ..)| *said == actor)
+                    .map_or(actor, |(.., shown)| shown)
+            }),
             _ => usize::MAX,
         };
         self.animation[0] |= self.actor_motion.advance(1, actor, frame);
+        self.animation[0] |= self.resize_cards(view, frame);
         self.animation[0] |= self.entrance.sample(view, m, frame);
         self.animation[0] |= self.departing.sample(view, m, frame);
         self.feedback.sample(view, m, frame);
@@ -669,6 +800,7 @@ impl Ui {
         self.revision += 1;
     }
     fn paint(&mut self, view: &View, frame: u64, pad: Option<crate::desktop::Legends>) {
+        self.tick = frame;
         let [buttons, grid] = std::mem::take(&mut self.animation);
         let sign_changed = self.sign.changed();
         let moving = buttons || grid || sign_changed;
@@ -676,7 +808,17 @@ impl Ui {
         self.glow = self.ally_since.map_or(self.target_light, |start| {
             crate::targets::Targets::glow(frame.saturating_sub(start))
         });
+        let pulse = cards::pulse(frame);
+        let pulsed = std::mem::replace(&mut self.pulse, pulse) != pulse
+            && self.outlined
+            && matches!(view, View::Battle(_));
+        // Repaint each tick while a list is fading in.
+        let listing = self.list_shown.is_some()
+            && frame.saturating_sub(self.list_since) <= cards::LIST_SETTLED
+            && matches!(view, View::Battle(_));
         let pop_changed = self.feedback.latch()
+            | pulsed
+            | listing
             | std::mem::take(&mut self.impacts.changed)
             | std::mem::take(&mut self.hints_changed)
             | (old_glow != self.glow && matches!(view, View::Battle(b) if b.target.is_some()));
@@ -685,6 +827,7 @@ impl Ui {
                 View::Status(v) if grid && !buttons && self.refresh_history_focus(v) => return,
                 View::Battle(b)
                     if self.effects_tail == 0
+                        && !self.skills_on_portraits
                         && grid
                         && b.total <= 6
                         && self.clearance.info_lift() == 0
@@ -750,6 +893,8 @@ impl Ui {
         self.gamepad = pad;
         self.revision += 1;
         self.canvas.data_mut().fill(0);
+        self.sharp.clear();
+        self.crt.clear();
         self.hits.clear();
         self.secondary.clear();
         self.hint_hits.clear();

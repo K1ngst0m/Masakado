@@ -1,7 +1,7 @@
 //! A full-screen host page with the game's own paper, masks and glyphs.
 //! Render to an isolated texture; guest overlays and hit regions stay cached.
 use super::*;
-use crate::settings::{Menu, Row, Window, ASPECTS, STEP, TOP};
+use crate::settings::{Menu, Row, Window, ASPECTS, CRT_SPEEDS, STEP, TOP};
 
 impl Ui {
     pub fn pause_page(
@@ -128,6 +128,21 @@ impl Ui {
                         crate::i18n::IV_FONT_ORIGINAL
                     }
                     .to_owned(),
+                ),
+                Row::MapOverlap => (
+                    "Minimap overlap",
+                    if p.map_always_see_through {
+                        "Always see-through"
+                    } else if p.map_see_through {
+                        "See-through"
+                    } else {
+                        "Hide"
+                    }
+                    .to_owned(),
+                ),
+                Row::CrtSpeed => (
+                    "Gauntlet BG Effect Speed",
+                    CRT_SPEEDS[p.crt_speed].0.to_owned(),
                 ),
                 Row::Volume => ("Volume", format!("{}%", p.volume)),
                 Row::Mute => ("Mute", toggle(p.mute)),
@@ -284,6 +299,10 @@ impl Ui {
                     "Generate intermediate frames without changing the speed of the game."
                 }
                 Row::FontRendering => crate::i18n::IV_FONT_HELP,
+                Row::MapOverlap => {
+                    "Hide or fade the minimap behind field signs, or always fade it."
+                }
+                Row::CrtSpeed => "How fast the lines and dots move on the battle portraits.",
                 Row::Volume => "Adjust the volume of all game audio in steps of 5%.",
                 Row::Mute => "Silence the game without changing the saved volume.",
                 Row::Camera | Row::CameraMode if p.camera.free_camera => {

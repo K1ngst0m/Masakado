@@ -72,7 +72,8 @@ pub fn observe_battle(
     // Turn it down into the top border, preserving the one-pixel width
     // and winding. The bottom of the translated plate (219) stays clear
     // of the Info strip at 220 and the enemy selection controls.
-    if z == 191. / 256.
+    if MOVE_LEFT_PLATE
+        && z == 191. / 256.
         && dim == 0x01000100
         && [u, v] == [0., 0.]
         && [y, right, bottom] == [202., 176., 203.]
@@ -147,6 +148,10 @@ pub fn observe_battle(
         }
     }
 }
+
+// The guest only shows the left-hand enemy plate as far as the target marker,
+// so moving it right cuts the name off. Leave it in place and lift the cards.
+const MOVE_LEFT_PLATE: bool = false;
 
 fn shift_plate(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], top: f32) {
     for vertex in vertices {
@@ -410,7 +415,8 @@ impl Ui {
         if self.effects_tail > 0 || self.entrance.offscreen() {
             return;
         }
-        let formation = cards::Formation::new(self.clearance.bottom(), b.partner.is_some());
+        let formation = cards::Formation::new(self.clearance.bottom(), b.partner.is_some())
+            .full_length(self.skills_on_portraits);
         self.battle_cards(b, formation);
         if let (Some(p), Some(y)) = (b.partner.as_ref().filter(|p| p.escort), formation.partner_y) {
             self.escort_strip(p, 38, y);
@@ -546,6 +552,10 @@ impl Ui {
                 _ => 302,
             };
             self.actions_at(&b.keys, EDGE, keys_y - lift);
+            if self.skills_on_portraits && matches!(b.mode, 8 | 10) {
+                self.list_help(formation, &b.help);
+                return;
+            }
             let width = if root {
                 528.max(88 * b.commands.len() as i32)
             } else {
@@ -568,16 +578,16 @@ impl Ui {
                             .rsplit_once(' ')
                             .filter(|(_, r)| r.ends_with('%'))
                         {
-                            let y = 647 - lift + 30 * i as i32;
+                            let y = 651 - lift + 27 * i as i32;
                             let w = (width - 96)
-                                .min(self.iv_font.text_width(prefix, 28).unwrap_or(300));
-                            self.iv_text([x + 6, y, w, 28], 0, prefix, 0.);
-                            self.iv_text([x + 14 + w, y, 80, 28], 0xe41818, rate, 0.);
+                                .min(self.iv_font.text_width(prefix, 26).unwrap_or(300));
+                            self.iv_text([x + 14, y, w, 26], 0, prefix, 0.);
+                            self.iv_text([x + 22 + w, y, 80, 26], 0xe41818, rate, 0.);
                             continue;
                         }
                     }
                     self.iv_text(
-                        [x + 6, 647 - lift + 30 * i as i32, width - 12, 28],
+                        [x + 14, 651 - lift + 27 * i as i32, width - 28, 26],
                         0,
                         line,
                         0.,
@@ -589,6 +599,10 @@ impl Ui {
     pub(super) fn battle_grid(&mut self, b: &Battle) {
         // Keep the item tray at the bottom even with a full inventory.
         // Indices and eligibility still refer to the guest's six-row page.
+        // The guest's skill and item lists are already on the portraits.
+        if self.skills_on_portraits && matches!(b.mode, 8 | 10) {
+            return;
+        }
         let items = b.mode == 10;
         let limit = if items { 3 } else { 6 };
         let skip = b
@@ -968,6 +982,7 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "the left plate is no longer moved"]
     fn left_leader_attaches_to_the_translated_plate_and_keeps_text_unscaled() {
         use zakuro_gpu::{
             registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG},

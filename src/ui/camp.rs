@@ -299,12 +299,8 @@ impl Ui {
         self.art
             .sprite(&mut self.canvas, "common", 0, 0, [x, bottom + 6, w, 76], 1.);
         for (i, line) in c.help.lines().take(2).enumerate() {
-            self.iv_text(
-                [x + 12, bottom + 12 + i as i32 * 32, w - 24, 30],
-                INK,
-                line,
-                0.,
-            );
+            let y = bottom + 6 + help_line(76, c.help.contains('\n'), i);
+            self.iv_text([x + 12, y, w - 24, 30], INK, line, 0.);
         }
         self.actions_at(&c.keys, x + w, bottom + 89);
     }
@@ -443,21 +439,38 @@ impl Ui {
             1.,
         );
         for (i, line) in help.lines().take(2).enumerate() {
-            let y = if help.contains('\n') {
-                top + 6 + i as i32 * ((height - 6) / 2)
-            } else {
-                top + (height - 35) / 2
-            };
+            let y = top + help_line(height, help.contains('\n'), i);
             self.iv_text([57, y, 1166, 30], 0, line, 0.);
         }
         self.actions_at(keys, 1238, 677);
     }
 }
 
+/// Where a line of help starts in its box, clear of the rules at both edges.
+fn help_line(height: i32, two: bool, i: usize) -> i32 {
+    if !two {
+        return (height - 24) / 2;
+    }
+    let step = ((height - 12) / 2).min(32);
+    (height - step - 26) / 2 + i as i32 * step
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::camp::Inventory;
+
+    #[test]
+    fn help_stays_between_the_rules_of_its_box() {
+        // The same places as a facility's help, in a box of the same height.
+        assert_eq!([0, 1].map(|i| help_line(76, true, i)), [9, 41]);
+        assert_eq!(help_line(76, false, 0), 26);
+        // Capitals start 2 below the line's top and tails end 26 below it.
+        for height in [672 - COMMAND_END, 672 - 593] {
+            assert!(help_line(height, true, 0) + 2 > 7);
+            assert!(help_line(height, true, 1) + 26 <= height - 7);
+        }
+    }
 
     fn sample_ally() -> crate::pages::Hero {
         crate::pages::Hero {

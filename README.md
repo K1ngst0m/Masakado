@@ -111,6 +111,8 @@ Hold **Alt** to use the cursor while exploring. Open **F6 or L3 → Camera** to 
 
 Type directly on the in-game name grid with your keyboard. Backspace deletes a character and Enter confirms.
 
+**Battle layout (source builds).** Modern shows skills on the right by default. For Traditional, set `modern_battle_ui = false` in `settings.toml` before starting the game. Skills and items appear over the party portraits, with the effect and target below the cards.
+
 Choose **Display style** in RecompLauncher or set `filter = "lcd"` or `filter = "crt"` in `settings.toml` before starting the game. The default is `"off"`. On Vulkan, `filter_scene` and `filter_actors` default to true and `filter_ui` to false. They apply to recognized game textures. PC menus and separately drawn touch panels stay clear. Set `filter_gain` from 10 to 13 and `sharpness` from 0 to 100.
 
 The game caches decoded UI sheets and generated language fonts under `cache/` in your data directory. You can remove this directory with the game closed. The next launch rebuilds it from your game and enabled mods.

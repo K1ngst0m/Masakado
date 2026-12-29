@@ -1,8 +1,10 @@
 //! The condition, splash, rotating ring and portrait glow have separate
 //! lifetimes. Sample them together before the battle display queue.
 use crate::pages::{byte, half};
-use tiny_skia::{BlendMode, FilterQuality, Pixmap, PixmapPaint, Transform};
+use std::sync::Arc;
+use tiny_skia::Pixmap;
 use zakuro_core::memory::Memory;
+use zakuro_gpu::Sprite;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Pose {
@@ -95,8 +97,23 @@ impl Frame {
 
 pub struct Art {
     mask: Pixmap,
-    word: Pixmap,
-    ring: Pixmap,
+    word: Picture,
+    ring: Picture,
+}
+
+// Straight-alpha texels and their size, as the sprite painter takes them.
+type Picture = (Arc<Vec<[u8; 4]>>, [u32; 2]);
+
+fn picture(map: &Pixmap) -> Picture {
+    let pixels = map
+        .pixels()
+        .iter()
+        .map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    (Arc::new(pixels), [map.width(), map.height()])
 }
 impl Art {
     pub fn load(atlas: &crate::iv_art::Atlas) -> Option<Self> {
@@ -112,11 +129,15 @@ impl Art {
             [0, 0, (77 * scale) as i32, (169 * scale) as i32],
             1.,
         );
-        Some(Self { mask, word, ring })
+        Some(Self {
+            mask,
+            word: picture(&word),
+            ring: picture(&ring),
+        })
     }
 
-    /// Call on the opaque card, before badge and action order.
-    /// The card pixmap itself clips the enlarged splash to this member.
+    /// The portrait's dimming and glow. Call on the opaque card, before badge
+    /// and action order.
     pub fn draw(&self, dst: &mut Pixmap, slot: usize, f: Frame) {
         let scale = self.mask.width() / 77;
         let width = self.mask.width();
@@ -125,7 +146,6 @@ impl Art {
         {
             return;
         }
-        let height = dst.height() - 39 * scale;
         let body = &mut dst.data_mut()[39 * scale as usize * stride..];
         if let Some(rgb) = f.light {
             for (row, mask) in body
@@ -156,9 +176,13 @@ impl Art {
                 }
             }
         }
-        let Some(mut portrait) = tiny_skia::PixmapMut::from_bytes(body, width, height) else {
-            return;
-        };
+    }
+
+    /// The word and its ring, which the guest lays over the whole screen and
+    /// no card's edge cuts. Corners are in the card's own 77-wide grid, in the
+    /// order of a triangle strip.
+    pub fn splash(&self, slot: usize, f: Frame) -> Vec<Sprite> {
+        let mut out = Vec::new();
         for (tex, pose, add) in [(&self.word, f.word, false), (&self.ring, f.ring, true)] {
             if !(pose.alpha > 0.
                 && pose.alpha <= 1.
@@ -169,34 +193,31 @@ impl Art {
                 continue;
             }
             let x = f32::from(pose.center[0]) - (3 + 79 * slot) as f32;
-            let y = f32::from(pose.center[1]) - 41.;
+            // Centres are measured from below the 39 rows of vitals.
+            let y = f32::from(pose.center[1]) - 41. + 39.;
             let (s, c) = if add {
                 pose.radians.sin_cos()
             } else {
                 (0., 1.)
             };
-            // The guest publishes centres in the 77-wide card grid. The
-            // word and ring may themselves come from a scaled replacement.
-            let size = if add { 64. } else { 80. };
-            let zoom = pose.scale * scale as f32 * (size / tex.width() as f32);
-            let (x, y) = (x * scale as f32, y * scale as f32);
-            let (s, c) = (s * zoom, c * zoom);
-            let (w, h) = (tex.width() as f32 / 2., tex.height() as f32 / 2.);
-            let tr = Transform::from_row(c, s, -s, c, x - c * w + s * h, y - s * w - c * h);
-            let paint = PixmapPaint {
-                quality: FilterQuality::Bilinear,
-                opacity: pose.alpha,
-                blend_mode: if add {
-                    BlendMode::Plus
-                } else {
-                    BlendMode::SourceOver
-                },
+            // The word and ring may themselves come from a scaled replacement.
+            let (pixels, size) = tex;
+            let wide = pose.scale * if add { 64. } else { 80. };
+            let (w, h) = (wide / 2., wide * size[1] as f32 / size[0] as f32 / 2.);
+            let sprite = Sprite {
+                corners: [[-w, -h], [-w, h], [w, -h], [w, h]]
+                    .map(|[dx, dy]| [x + c * dx - s * dy, y + s * dx + c * dy]),
+                uv: [[0., 1.], [0., 0.], [1., 1.], [1., 0.]],
+                color: [[1., 1., 1., pose.alpha]; 4],
+                size: *size,
+                pixels: pixels.clone(),
+                additive: add,
+                number: false,
             };
             // 0x261254 and 0x261260 both submit the same rotating sprite.
-            for _ in 0..if add { 2 } else { 1 } {
-                portrait.draw_pixmap(0, 0, tex.as_ref(), &paint, tr, None);
-            }
+            out.extend(std::iter::repeat_n(sprite, if add { 2 } else { 1 }));
         }
+        out
     }
 }
 
@@ -208,9 +229,9 @@ mod tests {
         let mut white = Pixmap::new(77, 169).unwrap();
         white.fill(tiny_skia::Color::WHITE);
         let art = Art {
-            mask: white.clone(),
-            word: white.clone(),
-            ring: white,
+            word: picture(&white),
+            ring: picture(&white),
+            mask: white,
         };
         let mut card = Pixmap::new(77, 128).unwrap();
         card.fill(tiny_skia::Color::BLACK);

@@ -56,6 +56,15 @@ impl Entrance {
         self.visible == [320; 4]
     }
 
+    pub(super) fn arriving(&self, slot: usize) -> bool {
+        self.visible[slot] != 0
+    }
+
+    // Some card is still away from its place.
+    pub(super) fn sliding(&self) -> bool {
+        self.visible != [0; 4]
+    }
+
     pub(super) fn apply(&self, canvas: &mut Pixmap, formation: cards::Formation, escort: bool) {
         if self.visible == [0; 4] {
             return;

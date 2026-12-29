@@ -47,6 +47,13 @@ pub struct Settings {
     pub interpolation: bool,
     pub smooth_fonts: bool,
     pub show_alignment: bool,
+    pub map_see_through: bool,
+    pub map_always_see_through: bool,
+    // Modern: full-length cards with the skills to the side. Traditional: the
+    // skills on the portraits and short cards in menus, as on the 3DS.
+    pub modern_battle_ui: bool,
+    // Which of CRT_SPEEDS the lines and dots on the battle cards move at.
+    pub crt_speed: usize,
     pub camera: mido::camera::Settings,
     pub volume: u8,
     pub mute: bool,
@@ -66,6 +73,10 @@ impl Default for Settings {
             interpolation: true,
             smooth_fonts: false,
             show_alignment: false,
+            map_see_through: false,
+            map_always_see_through: false,
+            modern_battle_ui: true,
+            crt_speed: CRT_NORMAL,
             camera: Default::default(),
             volume: 100,
             mute: false,
@@ -106,6 +117,16 @@ impl Settings {
         p.show_alignment = flag("show_alignment").unwrap_or(false);
         p.smooth_fonts = d.get("font_rendering").and_then(|v| v.as_str()) == Some("smooth");
         p.interpolation = flag("interpolation").unwrap_or(true);
+        p.map_see_through = flag("map_see_through").unwrap_or(false);
+        p.map_always_see_through = flag("map_always_see_through").unwrap_or(false);
+        // Traditional is opt-in. Accept the contributor preview setting as well.
+        p.modern_battle_ui = flag("modern_battle_ui")
+            .unwrap_or_else(|| !flag("skills_on_portraits").unwrap_or(false));
+        if let Some(name) = d.get("crt_speed").and_then(|v| v.as_str()) {
+            if let Some(i) = CRT_SPEEDS.iter().position(|s| s.0 == name) {
+                p.crt_speed = i;
+            }
+        }
         p.camera.free_camera = flag("free_camera").unwrap_or(true);
         p.camera.invert_mouse_y = flag("invert_mouse_y").unwrap_or(false);
         if let Some(n) = d.get("mouse_sensitivity").and_then(|v| v.as_integer()) {
@@ -190,6 +211,15 @@ impl Settings {
                 "original"
             });
         }
+        if old.map_see_through != self.map_see_through {
+            d["map_see_through"] = value(self.map_see_through);
+        }
+        if old.map_always_see_through != self.map_always_see_through {
+            d["map_always_see_through"] = value(self.map_always_see_through);
+        }
+        if old.crt_speed != self.crt_speed {
+            d["crt_speed"] = value(CRT_SPEEDS[self.crt_speed].0);
+        }
         if old.interpolation != self.interpolation {
             d["interpolation"] = value(self.interpolation);
         }
@@ -243,6 +273,8 @@ pub enum Row {
     Aspect,
     Interpolation,
     FontRendering,
+    MapOverlap,
+    CrtSpeed,
     Volume,
     Mute,
     Camera,
@@ -268,13 +300,24 @@ pub enum Row {
     Alignment,
     Quit,
 }
-pub const ROWS: [Row; 13] = [
+// Name and pace, where 1 is the 3DS's own.
+pub const CRT_SPEEDS: [(&str, f32); 5] = [
+    ("Still", 0.),
+    ("Slow", 0.35),
+    ("Normal", 0.7),
+    ("3DS", 1.),
+    ("Fast", 1.5),
+];
+pub const CRT_NORMAL: usize = 2;
+pub const ROWS: [Row; 15] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
     Row::Aspect,
     Row::Interpolation,
     Row::FontRendering,
+    Row::MapOverlap,
+    Row::CrtSpeed,
     Row::Volume,
     Row::Mute,
     Row::Camera,
@@ -533,6 +576,21 @@ impl Menu {
                 p.interpolation = !p.interpolation
             }
             Row::FontRendering => p.smooth_fonts = !p.smooth_fonts,
+            Row::MapOverlap => {
+                // Hide, then see-through behind signs, then always see-through.
+                let now = if p.map_always_see_through {
+                    2
+                } else {
+                    i32::from(p.map_see_through)
+                };
+                let next = (now + if delta < 0 { -1 } else { 1 }).rem_euclid(3);
+                p.map_see_through = next == 1;
+                p.map_always_see_through = next == 2;
+            }
+            Row::CrtSpeed => {
+                let next = p.crt_speed as i32 + if delta < 0 { -1 } else { 1 };
+                p.crt_speed = next.rem_euclid(CRT_SPEEDS.len() as i32) as usize;
+            }
             Row::Volume => p.volume = (p.volume as i32 + 5 * delta).clamp(0, 100) as u8,
             Row::Mute => p.mute = !p.mute,
             Row::Camera if accept => {
@@ -751,7 +809,7 @@ mod tests {
         assert!(menu.apply(Confirm).is_none());
         assert!(menu.confirm);
         // Pick the underlying row outside the modal button bounds.
-        assert!(menu.click(442, TOP + menu.row_height() * 9).is_none());
+        assert!(menu.click(442, TOP + menu.row_height() * 11).is_none());
         assert!(menu.apply(Confirm).is_none());
         assert!(!menu.confirm);
         menu.apply(Confirm);

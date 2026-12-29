@@ -218,6 +218,12 @@ fn play_session(
     if !o.console && o.aspect != projection::BASE {
         s.gpu.sprite_transform = Some((projection::BASE / o.aspect, projection::sprites));
     }
+    if !o.console {
+        s.gpu.capture_lower_sprites(zakuro_gpu::SpriteCapture {
+            portrait_size: [91., 145.],
+            figure_hashes: &[0x51f0_5493_e211_d426, 0x598f_ae22_2830_a12c],
+        });
+    }
     s.gpu.set_texture_pack(pack.clone());
     use ::mido::support::diagnostics as diag;
     diag::display(
@@ -249,6 +255,9 @@ fn play_session(
     }
     ui.smooth_fonts(o.prefs.smooth_fonts);
     ui.show_alignment(o.prefs.show_alignment);
+    ui.map_see_through(o.prefs.map_see_through, o.prefs.map_always_see_through);
+    ui.battle_ui(o.prefs.modern_battle_ui);
+    ui.crt_speed(o.prefs.crt_speed);
     ui.undub = o.prefs.mods.japanese;
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
@@ -546,7 +555,8 @@ fn play_session(
             };
             if !rendered {
                 let picture = if peek {
-                    s.read_screen_scaled(Screen::Bottom)
+                    s.upright_screen(Screen::Bottom, false)
+                        .unwrap_or_else(|| s.read_screen_scaled(Screen::Bottom))
                 } else {
                     s.upright_screen(Screen::Top, s.shows_between())
                         .or_else(|| s.upright_screen(Screen::Top, false))
@@ -567,6 +577,7 @@ fn play_session(
                         creator.as_ref().unwrap(),
                         &mut layer,
                         &mut overlay,
+                        &mut pictures.sharp,
                         native,
                         &picture.0,
                         picture.1,

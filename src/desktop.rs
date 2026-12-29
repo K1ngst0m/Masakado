@@ -4,6 +4,7 @@ mod menu;
 use mido::presenter::{self, viewport};
 #[derive(Default)]
 pub struct Pictures<'a> {
+    pub sharp: Faces<'a>,
     details_revision: u64,
     details: Layer<'a>,
     composed: Option<presenter::FrameTexture<'a>>,
@@ -72,6 +73,14 @@ pub struct Desktop {
     _sdl: sdl3::Sdl,
 }
 pub type Layer<'a> = Option<Texture<'a>>;
+
+// Battle faces at the window's resolution, and what they were drawn for.
+#[derive(Default)]
+pub struct Faces<'a> {
+    texture: Layer<'a>,
+    drawn: Option<(u64, [u32; 3])>,
+    rect: [i32; 4],
+}
 impl Desktop {
     pub fn free_camera(&self) -> bool {
         self.prefs.camera.free_camera
@@ -449,7 +458,9 @@ impl Desktop {
         };
         // Only a 1:1 HUD can share the scene pass. Scale the premultiplied
         // overlay separately at other sizes, retaining its logical hit areas.
-        let separate = !regions.is_empty() || (w, h) != crate::ui::extent(aspect);
+        let separate = !regions.is_empty()
+            || (w, h) != crate::ui::extent(aspect)
+            || ui.is_some_and(crate::ui::Ui::has_crt);
         let begin = self.stages.map(|_| Instant::now());
         let pixels = {
             let ui = if separate { None } else { ui };
@@ -496,6 +507,7 @@ impl Desktop {
         self.canvas.clear();
         self.draw_scene(&frame.texture, dst, &regions)?;
         if let Some(ui) = ui.filter(|_| separate) {
+            self.draw_crt(ui, dst)?;
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
             let res = self.draw_layer(creator, &mut pictures.details, ui, dst);
             std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
@@ -506,6 +518,9 @@ impl Desktop {
             t[1] += copied.elapsed().as_micros();
             t[2] += u128::from(extra);
             t[3] = ui.map_or(0, |u| u.revision.into());
+        }
+        if let Some(ui) = ui {
+            self.draw_faces(creator, &mut pictures.sharp, ui, dst)?;
         }
         if extra {
             self.deadline += self.cadence.consume();
@@ -519,6 +534,7 @@ impl Desktop {
         creator: &'a TextureCreator<WindowContext>,
         layer: &mut Layer<'a>,
         overlay: &mut Layer<'a>,
+        faces: &mut Faces<'a>,
         ui: Option<&crate::ui::Ui>,
         pixels: &[u8],
         w: u32,
@@ -538,7 +554,9 @@ impl Desktop {
         self.canvas.clear();
         self.draw_scene(t, dst, &ui.map(crate::ui::Ui::regions).unwrap_or_default())?;
         if let Some(ui) = ui {
+            self.draw_crt(ui, dst)?;
             self.draw_layer(creator, overlay, ui, dst)?;
+            self.draw_faces(creator, faces, ui, dst)?;
         }
         self.read_capture()?;
         self.present();
@@ -569,6 +587,74 @@ impl Desktop {
             );
             self.canvas.copy(tex, src, rect)?;
         }
+        Ok(())
+    }
+    // Over the HUD, placed as draw_layer places a 1280x720 canvas.
+    fn draw_faces<'a>(
+        &mut self,
+        creator: &'a TextureCreator<WindowContext>,
+        faces: &mut Faces<'a>,
+        ui: &crate::ui::Ui,
+        dst: FRect,
+    ) -> Result<()> {
+        let k = (dst.w / 1280.).min(dst.h / 720.);
+        let origin = [
+            dst.x + dst.w / 2. - 640. * k,
+            dst.y + dst.h / 2. - (360. - ui.battle_inset() as f32) * k,
+        ];
+        let key = (ui.revision, [origin[0], origin[1], k].map(f32::to_bits));
+        if faces.drawn != Some(key) {
+            faces.drawn = Some(key);
+            faces.rect = [0; 4];
+            if let Some((rect, pixels)) = ui.sharp_faces(origin, k) {
+                let [_, _, w, h] = rect.map(|v| v as u32);
+                if w > 0 && h > 0 {
+                    if faces.texture.as_ref().is_none_or(|t| {
+                        let q = t.query();
+                        (q.width, q.height) != (w, h)
+                    }) {
+                        let mut tex =
+                            creator.create_texture_streaming(PixelFormat::RGBA32, w, h)?;
+                        tex.set_blend_mode(sdl3::render::BlendMode::Blend);
+                        faces.texture = Some(tex);
+                    }
+                    let tex = faces.texture.as_mut().unwrap();
+                    tex.update(None, &pixels, w as usize * 4)?;
+                    faces.rect = rect;
+                }
+            }
+        }
+        let [x, y, w, h] = faces.rect.map(|v| v as f32);
+        if let Some(tex) = faces.texture.as_ref().filter(|_| w > 0. && h > 0.) {
+            self.canvas.copy(tex, None, FRect::new(x, y, w, h))?;
+        }
+        Ok(())
+    }
+    // The moving lines and dots, under the HUD: its see-through cards, their
+    // art and their lettering all cover them. Drawn straight to the window, so
+    // they move without a repaint.
+    fn draw_crt(&mut self, ui: &crate::ui::Ui, dst: FRect) -> Result<()> {
+        let k = (dst.w / 1280.).min(dst.h / 720.);
+        let origin = [
+            dst.x + dst.w / 2. - 640. * k,
+            dst.y + dst.h / 2. - (360. - ui.battle_inset() as f32) * k,
+        ];
+        let rects = ui.crt_rects();
+        if rects.is_empty() {
+            return Ok(());
+        }
+        self.canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
+        for ([x, y, w, h], alpha) in rects {
+            self.canvas
+                .set_draw_color(sdl3::pixels::Color::RGBA(255, 255, 255, alpha));
+            self.canvas.fill_rect(FRect::new(
+                origin[0] + x * k,
+                origin[1] + y * k,
+                w * k,
+                h * k,
+            ))?;
+        }
+        self.canvas.set_blend_mode(sdl3::render::BlendMode::None);
         Ok(())
     }
     fn draw_layer<'a>(
