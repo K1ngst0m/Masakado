@@ -688,7 +688,7 @@ impl Ui {
             161.min(1196 / labels.len().max(1) as i32)
         };
         let left = if battle {
-            1230 - step * labels.len() as i32
+            combat::command_left(labels.len())
         } else {
             640 - step * labels.len() as i32 / 2
         };
@@ -790,8 +790,9 @@ impl Ui {
             return;
         }
         let y = (527 - self.clearance.info_lift()) as u32;
-        let left = (1230 - 88 * b.commands.len() as i32).max(6) as u32;
-        self.clear_patch([left - 6, y + 11, 1236, y + 116]);
+        let left = combat::command_left(b.commands.len()).max(6) as u32;
+        let right = left + 88 * b.commands.len() as u32;
+        self.clear_patch([left - 6, y + 11, right + 6, y + 116]);
         self.hits.retain(|(_, h)| !matches!(h, Intent::Battle(_)));
         self.commands(&b.commands, b.row, true, true);
     }

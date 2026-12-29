@@ -4,6 +4,16 @@ use crate::{battle::Battle, targets::Targets};
 const EDGE: i32 = 1230;
 const FOOT: i32 = 708;
 
+/// The help box under `n` battle commands, as wide as the row at least.
+fn command_width(n: usize) -> i32 {
+    528.max(88 * n as i32)
+}
+
+/// Where a row of `n` battle commands starts, centered over its help.
+pub(super) fn command_left(n: usize) -> i32 {
+    EDGE - (command_width(n) + 88 * n as i32) / 2
+}
+
 // Observe the plate itself. Hordes with one logical target can skip it. A
 // target left of centre has its plate on the right, clear of the party.
 // Immediate draws run synchronously on the guest thread.
@@ -557,7 +567,7 @@ impl Ui {
                 return;
             }
             let width = if root {
-                528.max(88 * b.commands.len() as i32)
+                command_width(b.commands.len())
             } else {
                 312
             };
@@ -686,7 +696,7 @@ mod tests {
         };
         ui.update(&View::Battle(battle.clone()), 1, None);
         assert_eq!(
-            ui.hit((917. / 1280., 590. / 720.), false),
+            ui.hit((834. / 1280., 590. / 720.), false),
             Some(Intent::Battle(0))
         );
         battle.actor = 0;
@@ -696,9 +706,9 @@ mod tests {
             let v = View::Battle(battle.clone());
             ui.update(&v, 3 - row as u64, None);
             let click = |x: f32| ui.hit((x / 1280., 590. / 720.), false);
-            assert_eq!(click(917.), None);
-            assert_eq!(click(1010.), None);
-            for (i, x) in [1098., 1186.].into_iter().enumerate() {
+            assert_eq!(click(834.), None);
+            assert_eq!(click(1098.), None);
+            for (i, x) in [922., 1010.].into_iter().enumerate() {
                 assert_eq!(click(x), Some(Intent::Battle(i)));
                 let mut state = InputState::default();
                 Controls::default().apply(&v, &mut state, click(x));
@@ -748,7 +758,7 @@ mod tests {
             ui.update(&view, frame, None);
             if ui.damage.is_some() && ui.revision != before {
                 patches += 1;
-                assert_eq!(ui.damage, Some([[872, 538, 1236, 643]]));
+                assert_eq!(ui.damage, Some([[784, 538, 1148, 643]]));
                 assert_eq!(ui.beat, (beat(frame), dip(frame)));
             }
             let row = |h: &&(Box2, Intent)| matches!(h.1, Intent::Battle(_));
