@@ -1,6 +1,9 @@
 //! Camp Skill, Have, and the sort dialog. Keep the live (move, owner)
 //! pairs together. Confirm changes the guest order while Sort stays open.
-use super::{byte, half, ptr, string, unit, FieldSkill, Hero, Memory, Patients, Skills, View};
+use super::{
+    byte, half, ptr, string, unit, Action, FieldSkill, Hero, Memory, Patients, Skills, View,
+};
+use zakuro_core::services::hid::PadState as Pad;
 
 // The grid at C+1dc publishes both a visible row count (+18) and a
 // total (+1c). The latter also bounds the pending cast on the next page.
@@ -77,6 +80,12 @@ fn sort_cursor(count: u32, row: u32) -> Option<usize> {
     (count == Skills::SORT_LABELS.len() as u32 && row < count).then_some(row as usize)
 }
 
+// With nothing to cast the guest opens the page with a notice, and Back is
+// the only key. Until then the strip still has the keys of Camp.
+fn nothing_to_cast(keys: &[Action]) -> bool {
+    matches!(keys, [Action(Pad::B, "Back")])
+}
+
 fn learned_row(owner: u16, species: u16, count: u32, row: u32) -> Option<usize> {
     let expected = if owner == 0 { u16::MAX } else { owner };
     (species == expected && (1..=8).contains(&count) && row < count).then_some(row as usize)
@@ -105,6 +114,27 @@ impl Skills {
         } else {
             None
         };
+        if mode == 14 && m.plain_read32(c + 0x1f8)? == 0 {
+            let View::Actions(keys) = crate::game::read_actions(m, true)? else {
+                return None;
+            };
+            if !nothing_to_cast(&keys) {
+                return None;
+            }
+            return Some(Self {
+                have: false,
+                future: Vec::new(),
+                list: Vec::new(),
+                patients: Patients::default(),
+                row: 0,
+                start: 0,
+                count: 0,
+                sort: None,
+                keys,
+                help: String::new(),
+                macca: m.plain_read32(s + 0x8c)?,
+            });
+        }
         let (start, row, visible, count) = skill_window(|offset| m.plain_read32(c + offset))?;
         let have = mode == 21;
         let demon = crate::battle::DemonCost::read(m, s)?;
@@ -199,6 +229,19 @@ mod tests {
         for n in [0, 9, u32::MAX] {
             assert_eq!(learned_row(0, 0xffff, n, 0), None);
         }
+    }
+    #[test]
+    fn an_empty_page_waits_for_its_own_strip() {
+        let back = Action(Pad::B, "Back");
+        assert!(nothing_to_cast(&[back.clone()]));
+        for key in [
+            Action(Pad::Y, "Zoom out"),
+            Action(Pad::X, "Sort"),
+            Action(Pad::A, "OK"),
+        ] {
+            assert!(!nothing_to_cast(&[key, back.clone()]));
+        }
+        assert!(!nothing_to_cast(&[]));
     }
     #[test]
     fn sort_rejects_other_grids_and_stale_rows() {

@@ -83,6 +83,17 @@ impl Ui {
                 }
             }
         }
+        if v.list.is_empty() && !v.have {
+            self.rect([57, 405, 406, 48], 0, 255);
+            self.rect([59, 407, 402, 44], 0xffffff, 255);
+            self.rect([61, 409, 398, 40], 0, 255);
+            self.iv_text(
+                [69, 416, 382, 26],
+                0xffffff,
+                "No skills are available.",
+                0.5,
+            );
+        }
         if let Some(row) = v.sort {
             self.sheet_sort(&crate::camp::Skills::SORT_LABELS, row);
         }
@@ -94,5 +105,38 @@ impl Ui {
             ],
             &v.keys,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_page_shows_its_notice_and_has_no_rows_to_click() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let page = crate::camp::Skills {
+            have: false,
+            future: Vec::new(),
+            list: Vec::new(),
+            patients: Default::default(),
+            row: 0,
+            start: 0,
+            count: 0,
+            sort: None,
+            keys: vec![Action(Pad::B, "Back")],
+            help: String::new(),
+            macca: 300,
+        };
+        ui.update(&View::Skills(page), 1, None);
+        assert!(!ui.hits.iter().any(|h| matches!(h.1, Intent::Move(_))));
+        // White lettering inside the black box.
+        let zoom = ui.canvas.width() as f32 / 1280.;
+        let at = |v: i32| (v as f32 * zoom) as u32;
+        let lit = (at(416)..at(442))
+            .flat_map(|y| (at(69)..at(451)).map(move |x| (x, y)))
+            .filter(|&(x, y)| ui.canvas.pixel(x, y).is_some_and(|p| p.red() > 200))
+            .count();
+        assert!(lit > 100, "{lit}");
     }
 }

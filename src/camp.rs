@@ -37,6 +37,12 @@ fn command_section(rail: u8, section: u32) -> u32 {
     }
 }
 
+// The parent is a row of the root. Equip is the fourth, but the third until
+// Stock unlocks. Stock has that row later, with two commands.
+fn equip_parent(parent: u32, count: u32) -> bool {
+    parent == 3 || (parent, count) == (2, 5)
+}
+
 fn commands(
     section: u32,
     parent: u32,
@@ -71,13 +77,18 @@ fn commands(
                 "Burroughs",
             ],
         ),
+        // Quest unlocks before Stock.
+        (0, _, 6) => (
+            "Camp",
+            &["Skill", "Item", "Equip", "Status", "Quest", "Burroughs"],
+        ),
         (0, _, 5) => ("Camp", &["Skill", "Item", "Equip", "Status", "Burroughs"]),
-        (3 | 5, 3, 5) => (
+        (3 | 5, 2 | 3, 5) => (
             "Equip",
             &["Sword", "Head", "Upper Body", "Lower Body", "Accessory"],
         ),
         (3 | 5, 3, 7) => ("Equip", &crate::shop::GEAR),
-        (3 | 5, 5, 2) => ("Quest", &["Main", "Challenge"]),
+        (3 | 5, 4 | 5, 2) => ("Quest", &["Main", "Challenge"]),
         (3 | 5, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
         (3 | 20 | 24 | 25, 2, 2) => ("Stock", &["Summon", "Delete"]),
         // The section is the preceding task. App and StreetPass return
@@ -86,8 +97,8 @@ fn commands(
             "Burroughs",
             &["Save", "Load", "App", "StreetPass", "Play Log"],
         ),
-        (3 | 5 | 34, 6 | 7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
-        (3 | 5, 4 | 6 | 7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
+        (3 | 5 | 34, 5..=7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
+        (3 | 5, 4..=7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
         _ => return None,
     })
 }
@@ -133,12 +144,13 @@ impl Camp {
         // Reading the whole word loses the command rail on its second row.
         let parent_id = u32::from(byte(m, c + 0x9c)?);
         let section = m.plain_read32(c + 0x24)?;
+        let equip = equip_parent(parent_id, m.plain_read32(c + 0x6c)?);
         let root = ptr(m, 0x43da2c)?;
         // Returning from Have, the old All/Back strip outlives the sheet.
         if (mode, section) == (4, 21) && m.plain_read32(c + 0x20)? == 14 {
             return Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills);
         }
-        if parent_id == 3 && matches!((mode, section), (4, 6) | (5 | 40, 26)) {
+        if equip && matches!((mode, section), (4, 6) | (5 | 40, 26)) {
             let mut gear = crate::shop::Shop::equipment(m, c, false)?;
             gear.tag = "equipment_transition";
             gear.keys.clear();
@@ -151,7 +163,7 @@ impl Camp {
         {
             return None;
         }
-        if parent_id == 3 && (mode == 26 || mode == 41 && section == 26) {
+        if equip && (mode == 26 || mode == 41 && section == 26) {
             return crate::shop::Shop::equipment(m, c, mode == 41).map(View::Shop);
         }
         if parent_id == 1
@@ -369,6 +381,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn equip_opens_from_the_short_root_before_stock_unlocks() {
+        let root = commands(0, 2, 5).unwrap().1;
+        assert_eq!(root[2], "Equip");
+        for section in [3, 5] {
+            assert_eq!(commands(section, 2, 5).unwrap().0, "Equip");
+            assert_eq!(commands(section, 2, 5), commands(section, 3, 5));
+            assert_eq!(commands(command_section(1, section), 2, 5).unwrap().1, root);
+        }
+        assert!(equip_parent(2, 5));
+        for count in [5, 7] {
+            assert!(equip_parent(3, count));
+        }
+        // The same row is Stock in the longer roots.
+        for count in [2, 7, 8] {
+            assert!(!equip_parent(2, count));
+        }
+        assert_eq!(commands(3, 2, 2).unwrap().0, "Stock");
+    }
+
+    #[test]
+    fn quest_unlocks_before_stock_and_moves_burroughs() {
+        let root = commands(0, 0, 6).unwrap().1;
+        assert_eq!(
+            root,
+            ["Skill", "Item", "Equip", "Status", "Quest", "Burroughs"]
+        );
+        for section in [3, 5] {
+            // Each child opens from the row that its name has in this root.
+            for (row, count) in [(1, 3), (2, 5), (4, 2), (5, 3), (5, 4)] {
+                assert_eq!(commands(section, row, count).unwrap().0, root[row as usize]);
+            }
+            for cursor in 0..6 {
+                assert_eq!(
+                    commands(command_section(1, section), cursor, 6).unwrap().1,
+                    root
+                );
+            }
+        }
+        assert_eq!(commands(42, 5, 6).unwrap().1, root);
     }
 
     #[test]
