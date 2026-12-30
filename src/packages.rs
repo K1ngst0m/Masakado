@@ -5,6 +5,7 @@ const ARCHIVE: bool = false;
 pub(crate) const RUSSIAN: install::Translation = install::Translation {
     id: "smt-iv-ru",
     mirror: None,
+    movie_tree: None,
     version: "1.0",
     locale: "ru",
     archive: "ce919d8169dc85dba88230b89b1f2cdb902df8c1a3b4971c0aa126e2454b08aa",
