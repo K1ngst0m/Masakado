@@ -95,14 +95,19 @@ impl Desktop {
         let video = sdl.video()?;
         ::mido::support::backend("video", video.current_video_driver());
         let window = |vulkan: bool| -> Result<_> {
+            let (mut width, mut height) = crate::settings::OUTPUTS[o.prefs.output];
+            if width == 0 || o.fullscreen {
+                width = 1280;
+                height = (1280. / o.aspect).round() as u32;
+            }
             let mut builder = video.window(
                 if o.practice.is_some() {
                     "Masakado | Fiend practice | Saves discarded on exit"
                 } else {
                     "Masakado"
                 },
-                1280,
-                (1280. / o.aspect).round() as u32,
+                width,
+                height,
             );
             builder.resizable().position_centered().high_pixel_density();
             if vulkan {

@@ -504,12 +504,82 @@
           "set": {
             "resolution": "4"
           }
+        },
+        {
+          "label": "5x",
+          "set": {
+            "resolution": "5"
+          }
+        },
+        {
+          "label": "6x",
+          "set": {
+            "resolution": "6"
+          }
+        },
+        {
+          "label": "7x",
+          "set": {
+            "resolution": "7"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "resolution": "8"
+          }
+        },
+        {
+          "label": "9x",
+          "set": {
+            "resolution": "9"
+          }
         }
       ],
       "defaults": {
         "resolution": "2"
       },
       "group": "Display"
+    },
+    {
+      "id": "output_height",
+      "label": "Window size",
+      "group": "Display",
+      "defaults": {
+        "output_height": "0"
+      },
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "output_height": "0"
+          }
+        },
+        {
+          "label": "1280 × 720",
+          "set": {
+            "output_height": "720"
+          }
+        },
+        {
+          "label": "1920 × 1080",
+          "set": {
+            "output_height": "1080"
+          }
+        },
+        {
+          "label": "2560 × 1440",
+          "set": {
+            "output_height": "1440"
+          }
+        },
+        {
+          "label": "3840 × 2160",
+          "set": {
+            "output_height": "2160"
+          }
+        }
+      ]
     },
     {
       "id": "aspect",

@@ -126,6 +126,17 @@ impl Ui {
                     }
                     .to_owned(),
                 ),
+                Row::Output => {
+                    let (w, h) = crate::settings::OUTPUTS[p.output];
+                    (
+                        "Window size",
+                        if w == 0 {
+                            "Auto".into()
+                        } else {
+                            format!("{w} x {h}")
+                        },
+                    )
+                }
                 Row::Resolution => ("3D resolution", format!("{}x", p.resolution)),
                 Row::Aspect => ("Aspect ratio", ASPECTS[p.aspect].0.to_owned()),
                 Row::Interpolation => (
@@ -324,6 +335,7 @@ impl Ui {
                 Row::Remove => crate::i18n::MOD_REMOVE_HINT,
                 Row::Resume => "Save settings and return to the game.",
                 Row::Window => "Follow launcher opens fullscreen in Big Picture mode.",
+                Row::Output => "Window size on next launch. Fullscreen follows the display. 3D resolution is independent.",
                 Row::Resolution => {
                     "Takes effect on the next launch. Use 2x for smoother battles on Steam Deck."
                 }
