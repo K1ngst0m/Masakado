@@ -353,6 +353,24 @@ impl Desktop {
                 }
                 continue;
             };
+            // Recheck a newly selected effect against the running package list.
+            // A pending installation was already validated against its staged image.
+            if menu.manager.pending.is_none()
+                && !o.safe_mode
+                && !dismiss_error
+                && menu.prefs.visual_fix != 0
+                && menu.prefs.visual_fix != self.prefs.visual_fix
+            {
+                let mut proposed = o.clone();
+                proposed.prefs = menu.prefs;
+                if let Err(e) = menu.manager.mods.verify_effects(&proposed) {
+                    menu.prefs.visual_fix = self.prefs.visual_fix;
+                    menu.notice =
+                        Some("Screen effects conflict. Choose Original or disable the code mod.");
+                    log::warn!("Screen effects unchanged: {e}");
+                    continue;
+                }
+            }
             let mut pending = menu.manager.pending.take();
             if !dismiss_error && !o.safe_mode {
                 let mut next = menu.prefs;
