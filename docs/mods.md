@@ -95,7 +95,7 @@ Load a slot and enter an ordinary encounter. The session substitutes the selecte
 
 ## Cheats and community packages
 
-Open **F6 / L3 → Mods → Cheats**. Choose the alignment limit and either original lighting, reduced ghosting or removed bloom. Restart to apply these settings. Use the original visual setting with a package that edits the same instructions. Safe mode bypasses overrides.
+Open **F6 / L3 → Mods → Cheats**. Choose the alignment limit and either original lighting, reduced ghosting or removed bloom. Restart to apply these settings. UDE v0.2.2 USA 1.0 Base (IPS or BPS) uses its own effect switches. An explicit Masakado effect forces the corresponding switch on. Original defers to UDE. For other code mods select Original. The command line also accepts `--screen-effects original|focus|clear`. Safe mode bypasses overrides.
 
 Use **Enable Fiend spawns** during exploration to set the two live spawn flags once. Return to a valid area and follow the usual encounter conditions. This option affects the current game. Save to a separate slot to retain progress. For a disposable battle use the practice option above.
 

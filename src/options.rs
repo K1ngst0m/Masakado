@@ -10,8 +10,8 @@ masakado --prepare --game FILE [--update CIA] [--dlc CIA] [--data DIR] [--mod ZI
     [--undub FILE] [--buttons ZIP] [--add-example training|payout]
 masakado --game FILE [--update CIA] [--dlc CIA] [--verify] [--data DIR] [--console]
     [--no-dlc] [--no-update] [--safe-mode | --manage-mods] [--profile FILE]
-    [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--show-alignment] [--neutral-limit 8|10|12] [--practice-fiend NAME] [--font-rendering original|smooth] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
-    [--resolution 1..4] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation] [--free-camera]
+    [--ui-locale en|ja|zh-Hans] [--text-locale CODE] [--show-alignment] [--neutral-limit 8|10|12] [--screen-effects original|focus|clear] [--practice-fiend NAME] [--font-rendering original|smooth] [--voice en|ja] [--movies auto|en|ja] [--hd | --no-hd] [--buttons default|normal|flipped]
+    [--resolution 1..9] [--output-height 720|1080|1440|2160] [--aspect 5:3|16:10|16:9|21:9] [--no-interpolation] [--free-camera]
     [--headless --frames N] [--dump 100,200] [--clock MILLISECONDS]
     [--raw-replay INPUT | --replay INPUT] [--trace] [--fullscreen]
     --diagnose   Save a local support ZIP for this run. Use --logs to open the reports folder.
@@ -49,6 +49,7 @@ impl Options {
         let mut movies = None;
         let mut show_alignment = false;
         let mut neutral_limit = None;
+        let mut visual_fix = None;
         let mut practice = None;
         let mut smooth_fonts = None;
         let (mut no_update, mut no_dlc) = (false, false);
@@ -68,6 +69,7 @@ impl Options {
         let mut frames = None;
         let mut clock = None;
         let mut resolution = None;
+        let mut output = None;
         let mut aspect = None;
         let mut interpolate = true;
         let mut free_camera = false;
@@ -103,6 +105,16 @@ impl Options {
                 Some("--safe-mode") => safe_mode = true,
                 Some("--practice-fiend") => {
                     practice = Some(crate::practice::select(&value()?.to_string_lossy())?)
+                }
+                Some("--screen-effects") => {
+                    visual_fix = Some(match value()?.to_str() {
+                        Some("original") => 0,
+                        Some("focus") => 1,
+                        Some("clear") => 2,
+                        _ => {
+                            return Err("Choose original, focus or clear for screen effects".into())
+                        }
+                    });
                 }
                 Some("--neutral-limit") => {
                     neutral_limit = Some(match value()?.to_str() {
@@ -177,6 +189,15 @@ impl Options {
                 }
                 Some("--frames") => frames = Some(value()?.to_string_lossy().parse()?),
                 Some("--clock") => clock = Some(value()?.to_string_lossy().parse()?),
+                Some("--output-height") => {
+                    let height = value()?.to_string_lossy().parse::<u32>()?;
+                    output = Some(
+                        crate::settings::OUTPUTS
+                            .iter()
+                            .position(|&(_, h)| h == height)
+                            .ok_or("Choose 720, 1080, 1440 or 2160 for the output height")?,
+                    );
+                }
                 Some("--resolution") => resolution = Some(value()?.to_string_lossy().parse()?),
                 Some("--aspect") => {
                     let arg = value()?;
@@ -298,6 +319,9 @@ impl Options {
             prefs.smooth_fonts = smooth;
         }
         prefs.show_alignment |= show_alignment;
+        if let Some(effect) = visual_fix {
+            prefs.visual_fix = effect;
+        }
         if let Some(n) = neutral_limit {
             prefs.neutral_limit = n;
         }
@@ -319,8 +343,11 @@ impl Options {
         fullscreen |= interactive && prefs.fullscreen();
         interpolate &= prefs.interpolation;
         let resolution = resolution.unwrap_or(if headless { 1 } else { prefs.resolution });
-        if !(1..=4).contains(&resolution) {
-            return Err("Resolution must be 1..4".into());
+        if let Some(index) = output {
+            prefs.output = index;
+        }
+        if !(1..=crate::settings::MAX_SCALE).contains(&resolution) {
+            return Err("Resolution must be 1..9".into());
         }
         if console {
             aspect = projection::BASE;

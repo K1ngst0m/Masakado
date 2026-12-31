@@ -5,6 +5,7 @@ const ARCHIVE: bool = false;
 pub(crate) const RUSSIAN: install::Translation = install::Translation {
     id: "smt-iv-ru",
     mirror: None,
+    movie_tree: None,
     version: "1.0",
     locale: "ru",
     archive: "ce919d8169dc85dba88230b89b1f2cdb902df8c1a3b4971c0aa126e2454b08aa",
@@ -26,7 +27,7 @@ pub(crate) fn update_address(pc: u32) -> u32 {
         _ => pc,
     }
 }
-use crate::community::{normalize_archive,extended_patch};
+use crate::community::{extended_patch, normalize_archive};
 const EXTRA_EXTENSIONS: &[&str] = &["7z"];
 use crate::mods::{inspect_extra, VerifiedAddon as Extra};
 const FONTS: &[&str] = &[
@@ -131,5 +132,14 @@ fn russian_build_needs_an_exact_match_even_if_the_name_and_layout_match() -> Res
     let error = crate::mods::import(data, &[path]).unwrap_err();
     assert!(error.to_string().contains("Unsupported translation build"));
     assert_eq!(fs::read(catalog)?, original);
+    Ok(())
+}
+
+fn check_code_options(options: &Options, digest: &str) -> Result<()> {
+    if options.prefs.visual_fix != 0
+        && crate::iv::screen_edits(digest, options.prefs.visual_fix).is_empty()
+    {
+        return Err("Set Screen effects to Original before using this code mod.".into());
+    }
     Ok(())
 }
