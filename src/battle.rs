@@ -42,6 +42,10 @@ pub struct Battle {
     pub enemies: Option<crate::targets::Targets>,
     pub order: [Option<u16>; 4],
     pub keys: Vec<Action>,
+    /// The keys on the lower screen, whether it takes them right now or not.
+    pub strip: Vec<Action>,
+    /// What the chosen move would do to the HP and MP of each member.
+    pub changes: [[i32; 2]; 4],
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -579,8 +583,9 @@ fn battle_item(m: &Memory, q: u32, index: u32, (base, n): (u32, u32)) -> Option<
     (u32::from(half(m, record + 96)?) == id).then_some((id, record))
 }
 
-// Keep the selected command independent of the current roster focus.
-pub(crate) fn revival_help(m: &Memory, s: u32, q: u32) -> Option<[String; 2]> {
+// Keep the selected command independent of the current roster focus. What it
+// does and whom it reaches have a line each, as on the lower screen.
+pub(crate) fn revival_help(m: &Memory, q: u32) -> Option<[String; 2]> {
     if m.plain_read32(q + 8)? == 20 {
         let actor = m.plain_read32(q + 0x1c)?;
         let count = m.plain_read32(q + 0x1f4)? as usize;
@@ -588,17 +593,8 @@ pub(crate) fn revival_help(m: &Memory, s: u32, q: u32) -> Option<[String; 2]> {
         let window = skill_window(count, m.plain_read32(q + 0x1fc)? as usize, row)?;
         let (ids, basic) = skill_ids(m, q, actor, count)?;
         let id = *ids.get((window.start + row).checked_sub(basic)?)?;
-        let (name, base) = skill(m, id)?;
-        let delta = m.plain_read32(q + 0x430 + 4 * actor)? as i32;
-        let cost = if (-9999..0).contains(&delta) {
-            delta.unsigned_abs()
-        } else if actor == 0 {
-            ranked_mp(m, id, base, hero_rank(m, s, id))?
-        } else {
-            script_mp(id, DemonCost::read(m, s)?.apply(base))
-        };
         let help = skill_help(m, id).unwrap_or_default();
-        return Some([format!("{name}    {cost} MP"), help.replace('\n', "    ")]);
+        return Some(crate::status::split(&help));
     }
     // Mode 21 keeps the absolute item index even when stock is reordered.
     let index = m.plain_read32(q + 0x2f4)?;
@@ -606,10 +602,8 @@ pub(crate) fn revival_help(m: &Memory, s: u32, q: u32) -> Option<[String; 2]> {
         return None;
     }
     let (id, record) = battle_item(m, q, index, table(m, 8, 1, 128)?)?;
-    let name = string(m, record, 32)?;
-    let count = half(m, s + 0x9962 + 2 * id)?;
     let help = crate::camp::description(m, id, record).unwrap_or_default();
-    Some([format!("{name} x{count}"), help.replace('\n', "    ")])
+    Some(crate::status::split(&help))
 }
 fn items(m: &Memory, q: u32, battle: &mut Battle) -> Option<(Vec<Entry>, usize)> {
     let start = m.plain_read32(q + 0x2c4)?;
@@ -732,6 +726,12 @@ impl Battle {
         .then_some(self.actor)
     }
 
+    // A member's menu slides in over phases 16, 17 and 9, before it takes any
+    // input. The guest already has its skill list on the cards.
+    pub(crate) fn opening_actor(&self) -> Option<usize> {
+        (!self.auto && self.actor < 4 && matches!(self.mode, 9 | 16 | 17)).then_some(self.actor)
+    }
+
     pub fn tag(&self) -> (&'static str, usize) {
         if self.auto {
             return ("auto_battle", 0);
@@ -783,7 +783,10 @@ impl Battle {
             }
             b.members
                 .retain(|(slot, _)| byte(m, q + 0x891 + *slot as u32) != Some(1));
-            b.order = [None; 4];
+            // The turn numbers come back as the new card drops in.
+            if matches!(mode, 27 | 28) {
+                b.order = [None; 4];
+            }
             return Some(View::Battle(b));
         }
         // The dialogue strip persists between negotiations and partner
@@ -851,7 +854,19 @@ impl Battle {
             selected: 0,
             target: None,
             keys: Vec::new(),
+            strip: Vec::new(),
+            changes: Default::default(),
         };
+        if !b.auto && strip_mode(mode) {
+            if let Some(View::Actions(keys)) = crate::game::read_actions(m, true) {
+                b.strip = keys;
+            }
+        }
+        if b.command_actor().is_some() {
+            if let Some(hud) = ptr(m, 0x439ca8) {
+                b.changes = changes(hud, |a| m.plain_read32(a));
+            }
+        }
         if mode == 4 {
             // Analyze has its own two-row task. The command grid behind it
             // still retains the cursor and shortcuts used before Y.
@@ -873,7 +888,9 @@ impl Battle {
             }
             return Some(b);
         }
-        if b.auto || actor >= 4 || !matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34 | 35) {
+        let opening = b.opening_actor().is_some();
+        if b.auto || actor >= 4 || !(opening || matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34 | 35))
+        {
             return Some(b);
         }
         let rail = q + actor * 0x64;
@@ -885,6 +902,16 @@ impl Battle {
         let Some(&command) = commands.get(row) else {
             return Some(b);
         };
+        if opening {
+            // Only to be looked at: there is nothing to choose from yet.
+            if command == "Skill" {
+                if let Some((labels, selected)) = skills(m, q, &mut b, false) {
+                    b.selected = selected;
+                    b.list = labels;
+                }
+            }
+            return Some(b);
+        }
         b.row = row;
         if let Some(View::Actions(keys)) = actions(m) {
             b.keys = keys
@@ -938,6 +965,27 @@ impl Battle {
     }
 }
 
+/// While the game takes orders. Its keys stay on the lower screen through the
+/// moves and the turn of the enemy too, when none of them does anything.
+fn strip_mode(mode: u32) -> bool {
+    matches!(mode, 1 | 2 | 4 | 8 | 10 | 12 | 13 | 18 | 19 | 34 | 35)
+}
+
+/// What a move would heal, and what it takes. The game works both out for the
+/// gauges of its cards.
+fn changes(hud: u32, read: impl Fn(u32) -> Option<u32>) -> [[i32; 2]; 4] {
+    std::array::from_fn(|slot| {
+        [0x58c0, 0x58d0].map(|part| {
+            let change = read(hud + part + 4 * slot as u32).unwrap_or(0) as i32;
+            if change.unsigned_abs() < 10_000 {
+                change
+            } else {
+                0
+            }
+        })
+    })
+}
+
 // The fifth recipient has no floating damage counter. Its strip flashes
 // on the FX timer while the prior HP is still latched. Read the guest
 // timer so a checkpoint in the middle of a hit resumes at the right phase.
@@ -960,8 +1008,34 @@ pub struct Effects {
     pub damage: [crate::damage::Feedback; 8],
     pub labels: [Option<crate::damage::HitLabel>; 9],
 }
+/// How much light the outline of a card adds: the slow pulse under a menu, from
+/// 0 to 0.8, and the quick one while a move plays, from a half to 1. The game
+/// keeps both going through the whole fight, whether they show or not.
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub struct Outline {
+    pub menu: f32,
+    pub acting: f32,
+}
+
+impl Outline {
+    fn read(base: u32, read: impl Fn(u32) -> Option<u32>) -> Self {
+        let [menu, acting] = [0x252c, 0x2a18].map(|offset| {
+            let light = read(base + offset).map_or(0., f32::from_bits);
+            // It is added up step by step, and ends a little above 1.
+            if (0.0..1.05).contains(&light) {
+                light.min(1.)
+            } else {
+                0.
+            }
+        });
+        Self { menu, acting }
+    }
+}
+
 #[derive(Default)]
 pub struct FeedbackQueue {
+    lines: [Outline; 4],
+    line: Outline,
     history: [Effects; 4],
     slots: [Option<u8>; 4],
     next: Effects,
@@ -1000,7 +1074,14 @@ impl FeedbackQueue {
                 labels: crate::damage::HitLabel::read(base, |a| m.plain_read32(a)),
             };
             self.next = std::mem::replace(&mut self.history[tick as usize % 4], now);
+            let line = Outline::read(base, |a| m.plain_read32(a));
+            self.line = std::mem::replace(&mut self.lines[tick as usize % 4], line);
         }
+    }
+
+    /// Changes every other tick, so it is not among what repaints the cards.
+    pub fn outline(&self) -> Outline {
+        self.line
     }
     pub fn latch(&mut self) -> bool {
         std::mem::replace(&mut self.visible, self.next) != self.next
@@ -1010,6 +1091,20 @@ impl FeedbackQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_move_shows_what_it_heals_and_takes() {
+        let hud = 0x100;
+        let read = |a| match a - hud {
+            0x58c4 => Some(24),
+            0x58dc => Some(-5i32 as u32),
+            // Not a number of points.
+            0x58c0 => Some(0x3f80_0000),
+            _ => Some(0),
+        };
+        assert_eq!(changes(hud, read), [[0, 0], [24, 0], [0, 0], [0, -5]]);
+        assert_eq!(changes(hud, |_| None), [[0; 2]; 4]);
+    }
+
     #[test]
     fn tsukiji_uses_trial_maximum_and_ignores_residual_hp_after_leaving() {
         let flags = |id| {
@@ -1040,6 +1135,24 @@ mod tests {
         assert_eq!(read(2001), None);
         assert_eq!(command_labels(0x140, 2).unwrap(), ["Flee", "Next"]);
     }
+    #[test]
+    fn an_outline_stays_lit_at_the_top_of_its_pulse() {
+        let read = |menu: f32, acting: f32| {
+            Outline::read(0, |off| match off {
+                0x252c => Some(menu.to_bits()),
+                0x2a18 => Some(acting.to_bits()),
+                _ => None,
+            })
+        };
+        let lit = |menu, acting| Outline { menu, acting };
+        assert_eq!(read(0.02, 0.5), lit(0.02, 0.5));
+        // Ten steps of 0.05 up from a half, as the game adds them.
+        let top = (0..10).fold(0.5f32, |sum, _| sum + 0.05);
+        assert!(top > 1.);
+        assert_eq!(read(0.8, top), lit(0.8, 1.));
+        assert_eq!(read(f32::NAN, 7.), lit(0., 0.));
+    }
+
     #[test]
     fn supporting_samurai_flash_tracks_only_a_live_hp_loss() {
         let sample = |active, hp, tick| {

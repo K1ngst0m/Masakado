@@ -2,7 +2,7 @@
 //! backdrop, where lines and dots move between the two.
 //! A page paints on nothing. `lay_page` puts the backdrop under it at the end,
 //! and notes how much of that each spot lets through.
-use super::*;
+use super::{shop::Glint, *};
 
 /// How much of the lines and dots shows at each spot of a page: opaque grays.
 #[derive(Default)]
@@ -18,6 +18,28 @@ pub struct Openings {
 pub(super) const PAGE: Box2 = [0, 0, 1280, 720];
 /// The sheet beside a portrait.
 pub(super) const SHEET: Box2 = [0, 216, 520, 504];
+
+/// How large a pixel of the lower screen is in a list with rows this high.
+fn column_unit(h: i32) -> f32 {
+    h as f32 / 16.
+}
+
+/// Where a row of such a list has its icon, and what a skill costs.
+pub(super) fn column_icon([x, y, _, h]: Box2) -> Box2 {
+    let size = (12. * column_unit(h)).round() as i32;
+    [x + 14, y + h / 2 - size / 2, size, size]
+}
+pub(super) fn column_plate([x, y, w, h]: Box2) -> Box2 {
+    close_plate([x + w - 14, y + h / 2], column_unit(h), CLOSE)
+}
+/// How wide the plate of a cost is, and in a narrow list.
+pub(super) const PLATE: f32 = 28.;
+const CLOSE: f32 = 25.;
+
+fn close_plate([right, mid]: [i32; 2], u: f32, wide: f32) -> Box2 {
+    let [wide, tall] = [wide, 9.].map(|v: f32| (v * u).round() as i32);
+    [right - wide, mid - tall / 2, wide, tall]
+}
 
 impl Ui {
     /// The backdrop is to show through this part of the canvas.
@@ -197,23 +219,32 @@ impl Ui {
     }
 
     /// The same with its light, which moves on while the page is still.
-    pub(super) fn lit_bar(&mut self, area @ [x, y, w, h]: Box2) {
-        self.raised_bar(area);
-        self.light([x, y + h - 7, w, 5]);
+    pub(super) fn lit_bar(&mut self, area: Box2) {
+        self.edged_bar(area, Glint::LIST);
     }
 
-    pub(super) fn light(&mut self, area: Box2) {
-        self.edge = Some(area);
-        self.shine(area, area[2] as f32 / 290.);
+    pub(super) fn edged_bar(&mut self, area @ [x, y, w, h]: Box2, glint: Glint) {
+        self.raised_bar(area);
+        self.lit_edge([x, y + h - 7, w, 5], glint);
+    }
+
+    pub(super) fn lit_edge(&mut self, area: Box2, glint: Glint) {
+        self.edge = Some((area, glint));
+        self.shine(area, glint.scale(area[2]), glint);
     }
 
     /// Move the light along while the rest stays as it is.
     pub(super) fn step_light(&mut self) {
-        let Some(area) = self.edge else { return };
-        self.light(area);
-        let [x, y, w, h] = place(area, self.canvas.zoom);
-        self.damage = Some([[x, y, x + w, y + h].map(|v| v.max(0) as u32)]);
-        self.revision += 1;
+        self.step_light_since(self.revision);
+    }
+
+    /// The same, with whatever else changed since that revision.
+    pub(super) fn step_light_since(&mut self, since: u64) {
+        let Some((area, glint)) = self.edge else {
+            return;
+        };
+        self.lit_edge(area, glint);
+        self.patched(area, since);
     }
 
     /// A plate with its corners cut.
@@ -230,12 +261,11 @@ impl Ui {
     pub(super) fn tile(&mut self, icon: u16, [x, mid, size]: [i32; 3], on: bool) {
         let area = [x, mid - size / 2, size, size];
         let around = |by: i32| [x - by, mid - size / 2 - by, size + 2 * by, size + 2 * by];
+        let edge = (size + 11) / 12;
         if on {
-            self.cut(around(4), 0xffffff, 5);
-            self.cut(around(1), 0, 4);
-        } else {
-            self.cut(area, 0, 3);
+            self.cut(around(edge), 0xffffff, edge + 2);
         }
+        self.cut(area, 0, edge);
         self.art.sprite(&mut self.canvas, "icon", 1, icon, area, 1.);
     }
 
@@ -269,6 +299,67 @@ impl Ui {
         }
     }
 
+    /// What a skill costs as on a sheet with one list: figures on a dark plate,
+    /// and the tag with its black rim over the end of that. `right` is where
+    /// the tag ends, `wide` how much of the plate there is, and `u` how large
+    /// a pixel of the lower screen is.
+    pub(super) fn sheet_cost(
+        &mut self,
+        [right, mid, wide]: [i32; 3],
+        u: f32,
+        cost: &str,
+        on: bool,
+    ) {
+        let px = |v: f32| (v * u).round() as i32;
+        let (top, tag) = (mid - px(6.), right - px(12.));
+        let left = right - px(4.) - wide;
+        if !on {
+            let shade = px(1.).max(1);
+            self.rect([left + shade, top + shade, wide, px(12.)], 0x777577, 255);
+            self.rect([left, top, wide, px(12.)], 0x373737, 255);
+        }
+        self.iv_number([left, top, tag - left, px(12.)], 0xffffff, cost, 1.);
+        self.mp_tag([tag, top + px(12.) - px(7.)], u);
+    }
+
+    /// The same as in a battle and where two lists are side by side: narrow
+    /// figures close to the tag, on black.
+    pub(super) fn close_cost(&mut self, at: [i32; 2], [u, wide]: [f32; 2], cost: &str, on: bool) {
+        let px = |v: f32| (v * u).round() as i32;
+        let [left, top, wide, tall] = close_plate(at, u, wide);
+        let right = left + wide;
+        if !on {
+            let shade = px(1.).max(1);
+            self.rect([left + shade, top + shade, wide, tall], 0x6a686a, 255);
+            self.rect([left, top, wide, tall], 0, 255);
+        }
+        let tag = right - px(12.);
+        let bottom = top + tall;
+        let figures = cost.bytes().all(|c| c.is_ascii_digit());
+        let drawn = figures
+            && cost.bytes().rev().enumerate().all(|(i, digit)| {
+                let x = tag - px(4. + 4. * i as f32);
+                let area = [x, bottom - px(9.), px(5.), px(10.)];
+                let index = 36 + u16::from(digit - b'0');
+                self.art
+                    .sprite(&mut self.canvas, "NUMBERFONT", 1, index, area, 1.)
+            });
+        if !drawn {
+            self.iv_number([left, top, tag - left, tall], 0xffffff, cost, 1.);
+        }
+        self.mp_tag([tag, bottom - px(7.)], u);
+    }
+
+    fn mp_tag(&mut self, [x, y]: [i32; 2], u: f32) {
+        let area = [x, y, (12. * u).round() as i32, (7. * u).round() as i32];
+        if !self
+            .art
+            .sprite(&mut self.canvas, "battlelow", 0, 7, area, 1.)
+        {
+            self.iv_name(area, 0x6bba29, "MP", 0.5);
+        }
+    }
+
     /// A skill or a piece of equipment on the sheet beside a portrait.
     pub(super) fn sheet_row(
         &mut self,
@@ -279,20 +370,24 @@ impl Ui {
     ) {
         // The red edge takes some of the bar's foot.
         let mid = y + h / 2 - if on { 3 } else { 0 };
-        // The frame ends where the light begins.
-        let size = if on {
-            28.min(2 * (y + h - 11 - mid))
-        } else {
-            26
-        };
+        // A row of the lower screen has 16 lines, and the icon 12 of them.
+        let u = (if on { h - 8 } else { h } as f32 / 16.).min(2.4);
+        let size = (12. * u).round() as i32;
         if let Some(icon) = entry.icon {
             self.tile(icon, [x + 9, mid, size], on);
         }
-        self.skill_rank(x + 42, mid, entry.rank);
+        self.skill_rank(x + 13 + size, mid, entry.rank);
         let right = x + w - 6;
         let cost = entry.detail.strip_suffix(" MP");
-        let room = if entry.detail.is_empty() { 8 } else { 86 };
-        let left = x + 44;
+        // The tag moves on a little with the raised row.
+        let tag = right - if on { 0 } else { (2. * u).round() as i32 };
+        let plate = ((37. * u) as i32).min(w / 4);
+        let room = match cost {
+            Some(_) => plate + (6. * u) as i32 + 6,
+            None if entry.detail.is_empty() => 8,
+            None => 86,
+        };
+        let left = x + 9 + size + (2.5 * u) as i32;
         let height = if on { 30 } else { 26 };
         self.iv_text(
             [left, mid - height / 2, right - room - left, height],
@@ -302,11 +397,158 @@ impl Ui {
         );
         let ink = if on { 0xffffff } else { 0 };
         if let Some(cost) = cost {
-            self.number_plate([right - 74, mid - 13, 71, 25], on);
-            self.iv_number([right - 72, mid - 11, 42, 22], 0xffffff, cost, 1.);
-            self.iv_name([right - 28, mid - 3, 24, 14], 0x8fe82a, "MP", 0.);
+            self.sheet_cost([tag, mid, plate], u, cost, on);
         } else if !entry.detail.is_empty() {
             self.iv_name([right - 74, mid - 11, 70, 22], ink, &entry.detail, 1.);
+        }
+    }
+
+    /// The paper of a list beside a speaker. The scene is right behind it, so
+    /// it brings the gray of the page along.
+    pub(super) fn column_paper(&mut self, area: Box2) {
+        self.rect(area, 0x818181, 255);
+        self.art
+            .sprite(&mut self.canvas, "commonbg", 0, 0, area, 1.);
+        self.glass(area);
+    }
+
+    /// The black bar over such a list.
+    pub(super) fn column_title(&mut self, [x, y, w, h]: Box2, title: &str, tail: &str) {
+        self.rect([x, y, w, h], 0, 255);
+        self.rect([x, y + h - 2, w, 2], 0xffa400, 255);
+        let mid = y + (h - 2) / 2;
+        let tail_width = if tail.is_empty() { 0 } else { w / 2 - 14 };
+        self.iv_text(
+            [x + 16, mid - 11, w - 28 - tail_width, 26],
+            0xffa000,
+            title,
+            0.,
+        );
+        if tail_width > 0 {
+            self.iv_text(
+                [x + w - 12 - tail_width, mid - 10, tail_width, 24],
+                PAPER,
+                tail,
+                1.,
+            );
+        }
+    }
+
+    /// A slot that is not open yet: plain gray, over a dark line.
+    pub(super) fn locked_row(&mut self, [x, y, w, h]: Box2) {
+        self.rect([x, y, w, h], 0x6f716f, 255);
+        self.rect([x, y + h - 2, w, 2], 0x2c2d2c, 255);
+    }
+
+    /// The rows of such a list, and the shade over those there is no use for.
+    pub(super) fn column_rows(&mut self, [x, y, w]: [i32; 3], step: i32, used: i32, rows: i32) {
+        self.rules([x + 6, y, w - 12], step, rows);
+        if used < rows {
+            self.rect(
+                [x + 6, y + used * step + 2, w - 12, (rows - used) * step - 4],
+                0,
+                132,
+            );
+        }
+    }
+
+    /// One row of a narrow list. The chosen one is higher than the others and
+    /// begins further left, over the edge of the paper. `close` is for lists
+    /// that have another one beside them.
+    pub(super) fn column_row(
+        &mut self,
+        entry: &crate::battle::Entry,
+        area @ [x, y, w, h]: Box2,
+        on: bool,
+        color: u32,
+        close: bool,
+    ) {
+        let u = column_unit(h);
+        let px = |v: f32| (v * u).round() as i32;
+        let end = x + w - 6;
+        let (from, mid) = if on {
+            let bar = [x + 6 - px(7.), y - px(4.), w - 12 + px(7.), px(22.)];
+            self.edged_bar(bar, Glint::COLUMN);
+            (bar[0] + px(2.), bar[1] + px(10.))
+        } else {
+            (column_icon(area)[0], y + h / 2)
+        };
+        let size = px(12.);
+        if let Some(icon) = entry.icon {
+            self.tile(icon, [from, mid, size], on);
+        }
+        self.skill_rank(from + size + 4, mid, entry.rank);
+        let cost = entry.detail.strip_suffix(" MP");
+        let left = from + size + px(2.5);
+        let plate = px(25.);
+        let right = match (cost, close, on) {
+            (_, _, true) => end - px(1.),
+            (Some(_), true, _) => column_plate(area)[0] + column_plate(area)[2],
+            (Some(_), ..) => end - px(2.),
+            _ => end - 6,
+        };
+        let taken = match (cost, close, on) {
+            (None, ..) if entry.detail.is_empty() => 0,
+            (None, ..) => 64,
+            // Nothing is behind these figures.
+            (Some(cost), true, true) => px(14. + 4. * cost.len() as f32),
+            (Some(cost), _, true) => px(13. + 7. * cost.len() as f32),
+            (Some(_), true, _) => column_plate(area)[2] + 3,
+            (Some(_), ..) => plate + px(4.) + 3,
+        };
+        let height = if on { 28.min(h - 8) } else { 24.min(h - 6) };
+        self.iv_text(
+            [left, mid - height / 2 + 2, right - taken - left, height],
+            color,
+            &entry.name,
+            0.,
+        );
+        if let Some(cost) = cost {
+            if close {
+                self.close_cost([right, mid], [u, CLOSE], cost, on);
+            } else {
+                self.sheet_cost([right, mid, plate], u, cost, on);
+            }
+        } else if !entry.detail.is_empty() {
+            let ink = if on { 0xffffff } else { 0 };
+            self.iv_name([right - 58, mid - 10, 56, 20], ink, &entry.detail, 1.);
+        }
+    }
+
+    /// The help below such a list. Its lines are as the game breaks them and
+    /// of one size, also when one of them has to be made smaller.
+    pub(super) fn column_help(&mut self, area @ [x, y, w, h]: Box2, lines: &[&str]) {
+        self.rect(area, 0x818181, 255);
+        self.help_box(area);
+        let room = w - 28;
+        let widest = lines
+            .iter()
+            .filter_map(|line| self.iv_font.text_width(line, 24))
+            .max()
+            .unwrap_or(0);
+        let size = if widest > room {
+            (24 * room / widest).max(12)
+        } else {
+            24
+        };
+        let step = (h - 6) / 2;
+        for (i, line) in lines.iter().take(2).enumerate() {
+            let mid = y + 3 + step * i as i32 + step / 2;
+            self.iv_text([x + 16, mid - size / 2 + 2, room, size], 0x201e20, line, 0.);
+        }
+    }
+
+    /// The affinities of the skills still to come, `across` of them to a row.
+    pub(super) fn to_come(&mut self, [x, y, w, h]: Box2, future: &[Option<u16>], across: i32) {
+        let cell = (w - 16) / across;
+        let size = (cell - 20).min(h - 4).clamp(8, 24);
+        for (i, icon) in future.iter().enumerate() {
+            let x = x + 10 + i as i32 % across * cell;
+            let mid = y + i as i32 / across * h + h / 2;
+            if let Some(icon) = icon {
+                self.tile(*icon, [x, mid, size], false);
+            }
+            self.iv_text([x + size + 7, mid - 9, 24, 22], 0, "?", 0.);
         }
     }
 
@@ -321,6 +563,39 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_row_has_its_name_between_the_icon_and_the_cost() {
+        for step in [30, 38, 41] {
+            for width in [240, 262, 322] {
+                let row = [18, 100, width, step];
+                let ([ix, iy, iw, ih], [px, py, pw, ph]) = (column_icon(row), column_plate(row));
+                assert!(ix > 18 && px + pw < 18 + width);
+                assert!(px - (ix + iw) >= 110, "{step} {width}");
+                // Three quarters of the row, and clear of the lines.
+                assert!((ih * 4 - step * 3).abs() <= 3);
+                for (y, h) in [(iy, ih), (py, ph)] {
+                    assert!(y >= 102 && y + h <= 98 + step, "{step}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cost_is_on_a_plate_unless_its_row_is_raised() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let mut plate = |on: bool, close: bool| {
+            ui.canvas.pixels.fill(tiny_skia::Color::WHITE);
+            if close {
+                ui.close_cost([300, 100], [2.5, PLATE], "5", on);
+            } else {
+                ui.sheet_cost([300, 100, 80], 2.5, "5", on);
+            }
+            ui.canvas.pixel(236, 100).unwrap().red()
+        };
+        assert_eq!([plate(false, true), plate(false, false)], [0, 0x37]);
+        assert_eq!([plate(true, true), plate(true, false)], [255; 2]);
+    }
 
     fn log() -> View {
         View::PlayLog(crate::play_log::PlayLog {

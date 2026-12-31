@@ -639,6 +639,7 @@ impl Controls {
             (View::Allot(_, Some((rows, row))), Intent::Choice(to)) if to < rows.len() => {
                 (*row, to)
             }
+            (View::Choice { opening: true, .. }, Intent::Choice(_)) => return,
             (View::Choice { row, .. }, Intent::Choice(to)) => (*row, to),
             (
                 View::Title {
@@ -920,6 +921,7 @@ mod tests {
         c.apply(&View::ResultNext, &mut i, Some(Intent::Key(Pad::A)));
         assert_eq!(i.buttons, Pad::A);
         let choice = View::Choice {
+            opening: false,
             battle: false,
             elevator: None,
             held: None,
@@ -932,6 +934,25 @@ mod tests {
             i = InputState::default();
             c.apply(&choice, &mut i, None);
             assert!(i.buttons.is_empty());
+        }
+    }
+    #[test]
+    fn an_answer_box_takes_no_click_until_it_is_there() {
+        for opening in [true, false] {
+            let view = View::Choice {
+                opening,
+                battle: false,
+                elevator: None,
+                held: None,
+                help: Default::default(),
+                keys: Vec::new(),
+                rows: vec!["Yes".into(), "No".into()],
+                row: 0,
+            };
+            let mut c = Controls::default();
+            let mut i = InputState::default();
+            c.apply(&view, &mut i, Some(Intent::Choice(1)));
+            assert_eq!(i.buttons.is_empty(), opening);
         }
     }
     #[test]

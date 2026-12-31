@@ -235,14 +235,7 @@ impl Ui {
             self.rect([x, y + h - 3, w, 3], 0xc80000, 255);
         }
         if let Some(key) = e.icon {
-            self.art.sprite(
-                &mut self.canvas,
-                "icon",
-                1,
-                key,
-                [x + 4, mid - 12, 24, 24],
-                1.,
-            );
+            self.tile(key, [x + 4, mid, 24], focus);
         }
         self.skill_rank(x + 30, mid, e.rank);
         let colour = match (staged, focus) {
@@ -252,12 +245,14 @@ impl Ui {
             _ => 0,
         };
         let size = if focus { 26 } else { 23 };
-        self.iv_text([x + 30, mid - size / 2, w - 90, size], colour, &e.name, 0.);
+        self.iv_text([x + 32, mid - size / 2, w - 94, size], colour, &e.name, 0.);
         if let Some(cost) = e.detail.strip_suffix(" MP") {
             let end = x + w - 4;
-            self.rect([end - 52, mid - 11, 52, 22], 0, 255);
-            self.iv_number([end - 51, mid - 10, 31, 20], 0xffffff, cost, 1.);
-            self.iv_name([end - 19, mid - 3, 18, 13], 0xb4ff52, "MP", 0.);
+            if w > 260 {
+                self.sheet_cost([end, mid, 74], 2., cost, focus);
+            } else {
+                self.close_cost([end - 2, mid], [2., glass::PLATE], cost, focus);
+            }
         }
     }
     fn inheritance(&mut self, v: &Page) {
@@ -549,7 +544,7 @@ impl Ui {
             self.mido_help(0, 404, 520, &v.help);
             if bottom + 60 <= 404 && !v.upcoming.is_empty() {
                 self.rect([0, bottom, 520, 24], 0xff9e00, 255);
-                self.iv_name([5, bottom + 1, 510, 22], 0, "Learnable Skills", 0.5);
+                self.iv_title([5, bottom + 1, 510, 22], 0, "Learnable Skills");
                 for (i, &icon) in v.upcoming.iter().enumerate() {
                     let x = 6 + i as i32 * 58;
                     self.art.sprite(
@@ -707,9 +702,14 @@ impl Ui {
         let n = v.rows.len() as i32;
         for (i, label) in v.rows.iter().enumerate() {
             let x = left + width / 2 - 50 * n + 100 * i as i32;
-            let y = commands - (self.motion.lift(i) * 14.).round() as i32;
+            // It comes from beyond the panel, and is not chosen on the way.
+            let way = self.rail.way(i, self.tick);
+            let on = i == v.row && way == 0.;
+            let lift = if way == 0. { self.motion.lift(i) } else { 0. };
+            let y = commands - (lift * 14.).round() as i32;
+            let place = [x, y, 97, 102];
+            let x = x + (way * width as f32 / 320.).round() as i32;
             let b = [x, y, 97, 102];
-            let on = i == v.row;
             self.rect(b, if on { LIME } else { 0x0b0d0e }, 245);
             self.art
                 .command(&mut self.canvas, label, false, [x + 20, y + 7, 57, 57], on);
@@ -723,7 +723,7 @@ impl Ui {
                 },
                 0.5,
             );
-            self.hits.push((b, Intent::Camp(i)));
+            self.hits.push((place, Intent::Camp(i)));
         }
         self.mido_help(left, commands + 106, width, &v.help);
     }
@@ -869,6 +869,16 @@ impl Ui {
         self.mido_help(x, foot, w, &v.help);
     }
     pub(super) fn mido(&mut self, v: &Page) {
+        let kind = popup::Kind::mido(v);
+        let area = match kind {
+            popup::Kind::Other => return self.mido_page(v),
+            popup::Kind::Lobby => [640, 0, 640, 500],
+            _ => [0, 0, 1280, 720],
+        };
+        self.enter_page(kind, area, |ui| ui.mido_page(v));
+    }
+
+    fn mido_page(&mut self, v: &Page) {
         let start = self.hits.len();
         match v.tag {
             "fusion_pledge" => return self.fusion_pledge(v),

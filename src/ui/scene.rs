@@ -19,8 +19,28 @@ pub(crate) fn sheet(view: &View) -> bool {
 
 // The level sheet slides out during the first two skill phases.
 // Keep the same crop until the guest switches to its central portrait.
-pub(super) fn growth_sheet(view: &View) -> bool {
+pub(crate) fn growth_sheet(view: &View) -> bool {
     matches!(view, View::Lesson(v) if v.stage==11 || (matches!(v.stage,13|14) && v.phase<=1))
+}
+
+/// Up to the portrait, on a screen this high.
+pub(crate) fn growth_width(high: i32) -> i32 {
+    1280 - (184 * high + 120) / 240
+}
+
+/// A demon's skills on its level page: below the stats, down to the line where
+/// the game's message begins.
+pub(crate) fn lesson_sheet(high: i32) -> Box2 {
+    let top = (720 - high) / 2;
+    let y = top + (36 * high + 120) / 240 + 132;
+    let end = top + 180 * high / 240;
+    [0, y, growth_width(high), end - y]
+}
+
+/// The question of a purchase is cut out of the game's picture and put over the
+/// list at its own proportions.
+pub(crate) fn scales_speech(view: &View) -> bool {
+    matches!(view, View::Apps(v) if matches!(v.mode, 4 | 7))
 }
 
 impl Ui {
@@ -30,77 +50,14 @@ impl Ui {
         (640 - 18 - (self.viewport[1] * clearance + 239) / 240).clamp(240, 362)
     }
 
-    pub(super) fn lesson_band(&self) -> Box2 {
-        let h = self.viewport[1];
-        let y = (720 - h) / 2 + (34 * h + 120) / 240;
-        let end = (720 - h) / 2 + (115 * h + 120) / 240;
-        [0, y, self.growth_width(), end - y]
-    }
-    pub(super) fn review_band(&self) -> Box2 {
-        let h = self.viewport[1];
-        let y = |line: i32| (720 - h) / 2 + (line * h + 120) / 240;
-        [0, y(115), self.growth_width(), y(177) - y(115)]
-    }
-    pub(super) fn growth_width(&self) -> i32 {
-        1280 - (184 * self.viewport[1] + 120) / 240
-    }
-
     pub(crate) fn regions(&self) -> Vec<Region> {
-        let h = self.viewport[1];
-        let top = (720 - h) / 2;
         let mut out = Vec::new();
         let mut add = |source, dest| out.push(Region { source, dest });
-        match &self.previous {
-            view if growth_sheet(view) => {
-                // An unlabelled system caption can slide over the bottom two
-                // stats in the middle of this phase. Preserve it in one piece.
-                let [_, y, w, dh] = self.lesson_band();
-                add([216, 0, 184, 240], [w, top, 1280 - w, h]);
-                add([0, 0, 216, 34], [0, top, w, y - top]);
-                add([0, 115, 216, 125], [0, y + dh, w, top + h - y - dh]);
-                add([0, 34, 190, 81], [0, y, 254, 108]);
-            }
-            View::Allot(..) => {
-                // The native question overlaps Luck. Retain the full portrait
-                // and caption, with the five final stats above the text.
-                let w = self.growth_width();
-                add([216, 0, 184, 240], [w, top, 1280 - w, h]);
-                add([0, 0, 216, 240], [0, top, w, h]);
-            }
-            View::Level(_) => {
-                // The editable rows already carry the five stats and their
-                // bonuses. Keep both weapon ratings at the same scale, even
-                // when a gun has not been equipped yet.
-                let seam = self.growth_width();
-                let y = top + (34 * h + 120) / 240;
-                add([216, 0, 184, 240], [seam, top, 1280 - seam, h]);
-                add([0, 0, 216, 34], [0, top, seam, y - top]);
-                let height = 216 - y;
-                let side = (190 * height + 40) / 81;
-                add([0, 34, 190, 81], [0, y, side, height]);
-                let mid = (side + seam) / 2;
-                let step = height / 3;
-                for (i, x) in [8, 112].into_iter().enumerate() {
-                    add(
-                        [x, 200, 100, 16],
-                        [mid - 100, y + i as i32 * step + (step - 32) / 2, 200, 32],
-                    );
-                }
-                let w = (seam - side - 20).min(260);
-                let dh = (w * 22 + 86) / 173;
-                add(
-                    [18, 218, 173, 22],
-                    [mid - w / 2, 216 - (step + dh) / 2, w, dh],
-                );
-            }
-            View::Apps(v) if matches!(v.mode, 4 | 7) => {
-                let [x, y, w, h] = self.speech_box();
-                add([0, 163, 400, 77], [x, y, w, h]);
-            }
-            // Profile layers are arranged at draw time before the portrait,
-            // ribbons, attributes and caption become a single texture.
-            _ if sheet(&self.previous) => (),
-            _ => (),
+        // Profile layers are arranged at draw time before the portrait,
+        // ribbons, attributes and caption become a single texture.
+        if scales_speech(&self.previous) {
+            let [x, y, w, h] = self.speech_box();
+            add([0, 163, 400, 77], [x, y, w, h]);
         }
         out
     }

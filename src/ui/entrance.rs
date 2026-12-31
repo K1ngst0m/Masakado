@@ -65,34 +65,46 @@ impl Entrance {
         self.visible != [0; 4]
     }
 
-    pub(super) fn apply(&self, canvas: &mut Pixmap, formation: cards::Formation, escort: bool) {
+    pub(super) fn apply(
+        &self,
+        canvas: &mut impl Surface,
+        formation: cards::Formation,
+        escort: bool,
+    ) {
         if self.visible == [0; 4] {
             return;
         }
         let [left, top, width, height] = formation.bounds(0, 0).map(|x| x as usize);
         let step = formation.bounds(1, 0)[0] as usize - left;
         let edge = left + 3 * step + width + 2;
-        let rows = canvas.data_mut().chunks_exact_mut(1280 * 4);
+        let (canvas, grid) = canvas.parts();
+        let at = |v: usize| (v as f32 * grid.zoom).round() as usize;
+        // How far a part `of` its own way across that many steps is.
+        let moved = |part: u16, steps: usize, of: f32| {
+            ((usize::from(part) * steps) as f32 * grid.zoom / of).round() as usize
+        };
+        let stride = canvas.width() as usize * 4;
+        let rows = canvas.data_mut().chunks_exact_mut(stride);
         let partner = formation.partner_y.map(|y| y as usize);
-        let start = partner.unwrap_or(top - 2);
-        for (y, line) in rows.enumerate().take(top + height + 2).skip(start) {
-            if y >= top - 2 {
+        let start = at(partner.unwrap_or(top - 2));
+        for (y, line) in rows.enumerate().take(at(top + height + 2)).skip(start) {
+            if y >= at(top - 2) {
                 // Incoming cards remain in slot order. Move the rightmost
                 // first so every source stays intact until it has been read.
                 for slot in (0..4).rev() {
                     let x = left - 2 + step * slot;
-                    let dx = (usize::from(self.visible[slot]) * step + 39) / 79;
+                    let dx = moved(self.visible[slot], step, 79.);
                     // Neighbours share a one-pixel border. The last card
                     // owns the entire outermost edge.
-                    let w = if slot == 3 { edge - x } else { step };
-                    shift(line, x, w, dx, edge);
+                    let end = if slot == 3 { edge } else { x + step };
+                    shift(line, at(x), at(end) - at(x), dx, at(edge));
                 }
-            } else if partner.is_some_and(|start| y < start + 30) {
+            } else if partner.is_some_and(|start| y < at(start + 30)) {
                 // Partner nameplate follows the second column, even if
                 // that party slot is vacant.
                 let width = if escort { 314 } else { 270 };
-                let dx = (usize::from(self.visible[1]) * width + 105) / 210;
-                shift(line, 38, width, dx, 38 + width);
+                let dx = moved(self.visible[1], width, 210.);
+                shift(line, at(38), at(38 + width) - at(38), dx, at(38 + width));
             }
         }
     }
@@ -145,6 +157,22 @@ mod tests {
             }
             e.apply(&mut canvas, formation, escort);
             assert!(canvas.data().iter().all(|&v| v == 0));
+        }
+    }
+
+    #[test]
+    fn a_finer_canvas_clears_the_same_cards() {
+        let mut e = Entrance::default();
+        e.advance(0, Some([320; 4]));
+        let formation = cards::Formation::new(708, true);
+        for zoom in [1.5, 2., 2.37, 3.] {
+            let mut canvas = surface::Canvas::new();
+            canvas.restart(zoom);
+            for slot in 0..4 {
+                fill::fill(&mut canvas, formation.bounds(slot, 0), 0xffffff, 255);
+            }
+            e.apply(&mut canvas, formation, false);
+            assert!(canvas.data().iter().all(|&v| v == 0), "{zoom}");
         }
     }
 

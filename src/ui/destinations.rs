@@ -605,21 +605,10 @@ impl Ui {
         }
         if let Some(row) = v.sort {
             self.edge = None;
-            self.rect([815, 29, 447, 596], INK, 163);
-            self.rect([864, 155, 347, 42], 0xffa000, 255);
-            self.text([864, 155, 347, 42], INK, 29., "Sort");
-            for (i, label) in ["Time", "Type", "Difficulty", "Incomplete", "Repeatable"]
-                .iter()
-                .enumerate()
-            {
-                self.destination(
-                    [864, 197 + i as i32 * 49, 347, 49],
-                    label,
-                    i,
-                    i == row,
-                    true,
-                );
-            }
+            let labels = ["Time", "Type", "Difficulty", "Incomplete", "Repeatable"];
+            let list = [815, 29, 447, 596];
+            let at = [1039, 155, step * 260 / 33, step];
+            self.sort_box(list, at, &labels, row, true);
         }
         // The sheet's tabs. The keys that turn it are there if it has both.
         let mut left = 28;
@@ -892,7 +881,17 @@ fn quest_scroll_hits_use_absolute_rows_and_keep_the_sort_modal() {
     q.sort = Some(2);
     ui.update(&View::Challenges(q.clone()), 2, None);
     assert_eq!(ui.hit(xy(590.), false), None);
-    assert_eq!(ui.hit(xy(220.), false), Some(Intent::Move(0)));
+    for i in 0..5 {
+        let y = 220. + 49. * i as f32;
+        assert_eq!(ui.hit(xy(y), false), Some(Intent::Move(i)));
+        // The bar alone reaches past the plates, over the dimmed list.
+        let tone = |x: u32| ui.canvas.pixel(x, y as u32).unwrap().red();
+        if i == 2 {
+            assert_eq!([tone(840), tone(852)], [0; 2]);
+        } else {
+            assert!(tone(840) < 160 && tone(852) > 200, "{i}");
+        }
+    }
     q.sort = None;
     q.switching = true;
     q.keys.clear();

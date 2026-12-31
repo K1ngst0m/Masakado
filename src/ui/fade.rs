@@ -18,6 +18,8 @@ const TURNS: u64 = (GRID[0] + GRID[1] - 2) as u64 * NEXT;
 /// Ticks for what changes on a page to go, and for the new to come.
 const GONE: u64 = 6;
 const THERE: u64 = 14;
+/// Ticks from the button until the lower screen shows anything of it.
+const LAG: u64 = 3;
 
 /// How much of the backdrop lies over what changes.
 fn veil(passed: u64) -> f32 {
@@ -34,15 +36,14 @@ const WHOLE: [f32; 4] = [0., 0., 1., 1.];
 
 /// The rows of the canvas that change from one page to the next.
 fn changing(from: &View, to: &View) -> Option<[i32; 2]> {
-    let equip = |c: &crate::camp::Camp| c.parent == "Equip";
     match (from, to) {
         (View::Camp(a), View::Camp(b)) if !a.targeting() && !b.targeting() => {
-            let top = if equip(a) != equip(b) {
-                super::camp::MIDDLE
+            let top = if a.stock.compact == b.stock.compact {
+                super::camp::middle(b)
             } else {
-                super::camp::COMMAND_TOP
+                super::camp::HEADING
             };
-            Some([top, super::camp::COMMAND_END])
+            Some([top, super::camp::COMMAND_TOP])
         }
         // They share the heading.
         (View::Camp(c), View::Inventory(_)) | (View::Inventory(_), View::Camp(c))
@@ -52,6 +53,12 @@ fn changing(from: &View, to: &View) -> Option<[i32; 2]> {
         }
         _ => None,
     }
+}
+
+/// Pages that go and come by way of the backdrop: those of the menu, and the
+/// slots it saves to.
+fn paged(view: &View) -> bool {
+    solid(view) || over_scene(view) || matches!(view, View::Files { .. })
 }
 
 /// A page as it was when another replaced it.
@@ -80,6 +87,8 @@ pub(super) struct Fade {
     /// What changes goes by way of the backdrop instead: these rows of the
     /// canvas. There are no squares.
     dips: Option<[i32; 2]>,
+    /// The page goes, and the backdrop stays until the next is there.
+    waits: bool,
     /// It was turned back, and the turns are taken back with it.
     back: bool,
 }
@@ -171,13 +180,22 @@ fn over_scene(view: &View) -> bool {
     }
 }
 
-/// The rows of the Camp menu, such as Item and Equip, count as pages.
+/// The Camp menu shows the stock, or what is equipped. Its buttons have a way
+/// in of their own.
 fn same(a: &View, b: &View) -> bool {
     match (a, b) {
-        (View::Camp(x), View::Camp(y)) if solid(a) && solid(b) => x.parent == y.parent,
+        (View::Camp(x), View::Camp(y)) if solid(a) && solid(b) => {
+            (x.parent == "Equip") == (y.parent == "Equip")
+        }
         _ if solid(a) && solid(b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         _ => !solid(a) && !solid(b),
     }
+}
+
+/// Back from whom a skill is used on. Both are over the scene, and the list
+/// comes in as it does from anywhere else.
+fn back_to_skills(from: &View, to: &View) -> bool {
+    matches!((from, to), (View::Camp(c), View::Skills(_)) if c.targeting())
 }
 
 impl Fade {
@@ -190,9 +208,30 @@ impl Fade {
     }
 
     fn passed(&self) -> u64 {
-        let steps = self.steps();
+        let steps = if self.waits { GONE } else { self.steps() };
         self.since
             .map_or(steps, |since| self.tick.saturating_sub(since).min(steps))
+    }
+
+    /// How much of the backdrop lies over what changes.
+    fn veil(&self) -> f32 {
+        match self.since {
+            Some(since) if self.tick >= since => veil(self.passed()),
+            _ => 0.,
+        }
+    }
+
+    /// Have what changes go, from as much of it as there is.
+    fn dip(&mut self, rows: [i32; 2], lag: u64) {
+        let under_way = self.since.is_some() && self.dips.is_some();
+        let shown = if under_way { self.veil() } else { 0. };
+        let done = (shown * (GONE + 1) as f32).round() as u64;
+        self.since = Some(match done.checked_sub(1) {
+            Some(done) => self.tick.saturating_sub(done),
+            None => self.tick + lag,
+        });
+        self.dips = Some(rows);
+        (self.grows, self.late, self.back) = (false, false, false);
     }
 
     /// What is on show of the page that comes in or leaves.
@@ -220,12 +259,59 @@ impl Ui {
             *since += tick.saturating_sub(self.fade.tick).saturating_sub(2);
         }
         self.fade.tick = tick;
+        if self.fade.waits {
+            // Once it is gone, time stands still until the next is there.
+            let gone = tick.saturating_sub(GONE);
+            self.fade.since = self.fade.since.map(|since| since.max(gone));
+        }
+        let waited = std::mem::take(&mut self.fade.waits);
         let (was, now) = (solid(&self.previous), solid(view));
-        if (was || now) && !same(&self.previous, view) {
-            let between = [&self.previous, view]
-                .into_iter()
-                .all(|v| solid(v) || over_scene(v));
-            let rows = changing(&self.previous, view).unwrap_or([i32::MIN, i32::MAX]);
+        let kind = std::mem::discriminant::<View>;
+        let back = back_to_skills(&self.previous, view);
+        let other = if waited {
+            kind(&self.previous) != kind(view)
+        } else {
+            was || now || back
+        };
+        let whole = [i32::MIN, i32::MAX];
+        // The play log is found out late, when it has begun to go.
+        let told = self.arriving || self.parting.is_some();
+        let lag = if told && !matches!(self.previous, View::PlayLog(_)) {
+            LAG
+        } else {
+            0
+        };
+        if other && (back || !same(&self.previous, view)) || waited && other {
+            let between = paged(&self.previous) && paged(view);
+            let rows = changing(&self.previous, view).unwrap_or(whole);
+            if waited {
+                self.fade.waits = between && self.parting.is_some();
+                let gone = self.fade.passed() >= GONE;
+                if between {
+                    if !gone {
+                        self.fade.held = Some(self.hold(false));
+                        self.fade.count += 1;
+                    }
+                    self.fade.from = self.previous.clone();
+                    return;
+                }
+                // Only the backdrop is left to go.
+                self.fade = Fade {
+                    held: Some(Held {
+                        pixels: self.panel.plain.clone(),
+                        zoom: 1.,
+                        foot: None,
+                        above: true,
+                    }),
+                    from: self.previous.clone(),
+                    count: self.fade.count + 1,
+                    since: Some(tick),
+                    tick,
+                    late: true,
+                    ..Fade::default()
+                };
+                return;
+            }
             if between && self.leaving() {
                 // The page before is still going. The newest comes after it.
                 self.fade.dips = Some(
@@ -247,14 +333,15 @@ impl Ui {
                 self.popups.leaving(&self.previous) && !self.popups.going(&self.previous, tick);
             let empty =
                 gone || self.previous == View::Hidden && !self.popups.leaving(&self.previous);
-            self.fade.held = (!empty).then(|| Held {
-                pixels: self.layer().clone(),
-                zoom: self.canvas.zoom,
-                foot: self.foot,
-                above: !now && !between,
-            });
+            self.fade.held = (!empty).then(|| self.hold(!now && !between));
             self.fade.count += 1;
-            self.fade.dips = between.then_some(rows);
+            if between {
+                self.fade.dip(rows, lag);
+                self.fade.waits = self.parting.is_some();
+                self.fade.from = self.previous.clone();
+                return;
+            }
+            self.fade.dips = None;
             if turned {
                 self.fade.back = !self.fade.back;
             } else {
@@ -271,9 +358,28 @@ impl Ui {
             }
             self.fade.from = self.previous.clone();
             self.fade.since = Some(tick - if turned { rest.min(tick) } else { 0 });
+        } else if let Some(parting) = self.parting.filter(|_| paged(view)) {
+            self.fade.waits = true;
+            if !waited && !self.leaving() {
+                let rows = match parting {
+                    crate::camp::Parting::Whole => whole,
+                    crate::camp::Parting::BelowHeading => [super::camp::HEADING, i32::MAX],
+                };
+                self.fade.held = None;
+                self.fade.dip(rows, lag);
+            }
         } else if self.fade.passed() >= self.fade.steps() {
             self.fade.since = None;
             self.fade.held = None;
+        }
+    }
+
+    fn hold(&self, above: bool) -> Held {
+        Held {
+            pixels: self.layer().clone(),
+            zoom: self.canvas.zoom,
+            foot: self.foot,
+            above,
         }
     }
 
@@ -297,7 +403,7 @@ impl Ui {
             pixels: plain,
             squares: None,
             area: [0., top, 1., end],
-            opacity: veil(self.fade.passed()),
+            opacity: self.fade.veil(),
             zoom: 1.,
             inset: 0,
             revision: 1,
@@ -361,8 +467,22 @@ impl Ui {
             _ => self.foot,
         };
         let foot = below.and_then(|wide| self.foot(wide));
+        // Only so much of the page goes. What is below is the next one already.
+        let height = self.panel.plain.height() as f32;
+        let end = cover.as_ref().map_or(1., |cover| cover.area[3]);
+        let next = (going && end * height < height - 1.).then(|| Sheet {
+            pixels: self.layer(),
+            squares: None,
+            zoom: self.canvas.zoom,
+            inset: 0,
+            area: [0., end, 1., 1.],
+            opacity: 1.,
+            revision: self.revision,
+            damage: self.damage.map(|[area]| area),
+            kind: Kind::Page,
+        });
         let sheets = order.into_iter().flatten().filter(shown);
-        sheets.chain(foot).chain(cover)
+        sheets.chain(next).chain(foot).chain(cover)
     }
 
     /// The backdrop of a sheet beside a portrait goes on to the end of the
@@ -582,8 +702,12 @@ mod tests {
         menu.row += 1;
         run(&mut ui, &View::Camp(menu.clone()), 41);
         assert!(alone(&ui));
-        // Another of its rows is a page of its own.
+        // The buttons of another row come in by themselves.
         menu.parent = "Item";
+        run(&mut ui, &View::Camp(menu.clone()), 41);
+        assert!(alone(&ui));
+        // What is equipped takes the place of the stock.
+        menu.parent = "Equip";
         run(&mut ui, &View::Camp(menu.clone()), 42);
         assert!(ui.leaving());
         run(&mut ui, &View::Camp(menu), 42 + GONE + THERE);
@@ -603,15 +727,15 @@ mod tests {
             View::Camp(menu)
         };
         let skills = View::Shop(crate::shop::Shop::default());
-        let (commands, end) = (
-            super::super::camp::COMMAND_TOP,
-            super::super::camp::COMMAND_END,
-        );
-        let middle = super::super::camp::MIDDLE;
+        let commands = super::super::camp::COMMAND_TOP;
+        let View::Camp(c) = &camp() else {
+            unreachable!()
+        };
+        let middle = super::super::camp::middle(c);
         let at = |y: i32| (y + 24) as f32 / 768.;
         for (from, to, rows) in [
-            (camp(), rail("Quest"), [at(commands), at(end)]),
-            (rail("Equip"), camp(), [at(middle), at(end)]),
+            (camp(), rail("Equip"), [at(middle), at(commands)]),
+            (rail("Equip"), camp(), [at(middle), at(commands)]),
             (camp(), skills.clone(), [0., 1.]),
             (skills, camp(), [0., 1.]),
         ] {
@@ -624,9 +748,16 @@ mod tests {
             for tick in 61..61 + GONE + THERE {
                 run(&mut ui, &to, tick);
                 let sheets: Vec<_> = ui.sheets().collect();
-                let [page, cover] = &sheets[..] else { panic!() };
+                let (page, cover) = (&sheets[0], sheets.last().unwrap());
                 // One page at a time, and none while either is plain to see.
                 let leaving = tick < 61 + GONE;
+                // The buttons below are the next ones from the start.
+                let next: Vec<_> = sheets[1..sheets.len() - 1]
+                    .iter()
+                    .map(|s| (s.kind, s.area))
+                    .collect();
+                let below = (Kind::Page, [0., rows[1], 1., 1.]);
+                assert_eq!(next, vec![below; usize::from(leaving && rows[1] < 1.)]);
                 assert_eq!(page.kind == Kind::Held, leaving);
                 assert!(!leaving || page.pixels.data() == before.data());
                 assert_eq!(
@@ -644,11 +775,11 @@ mod tests {
         ui.fade = Fade::default();
         run(&mut ui, &camp(), 1);
         run(&mut ui, &camp(), 60);
-        run(&mut ui, &rail("Quest"), 62);
-        run(&mut ui, &rail("Equip"), 63);
+        run(&mut ui, &rail("Equip"), 62);
+        run(&mut ui, &rail("Quest"), 63);
         let cover = ui.sheets().last().unwrap();
         assert_eq!((cover.opacity, cover.area[1]), (veil(2), at(middle)));
-        run(&mut ui, &rail("Equip"), 61 + GONE + THERE);
+        run(&mut ui, &rail("Quest"), 61 + GONE + THERE);
         assert!(alone(&ui));
     }
 
@@ -656,6 +787,7 @@ mod tests {
     fn a_closed_page_is_seen_leaving_when_nothing_follows_it() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let list = View::Choice {
+            opening: false,
             held: None,
             battle: false,
             elevator: None,
@@ -674,8 +806,56 @@ mod tests {
             ui.update(&View::Hidden, tick, None);
             seen += u32::from(!ui.blank());
         }
-        assert!((6..=10).contains(&seen), "{seen}");
+        assert!((10..=12).contains(&seen), "{seen}");
         assert!(ui.blank());
+    }
+
+    #[test]
+    fn a_page_the_game_leaves_goes_before_the_next_is_there() {
+        use crate::camp::Parting;
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let camp = View::Camp(super::super::camp::tests::menu_fixture());
+        let next = View::Shop(crate::shop::Shop::default());
+        let blank = |ui: &Ui| ui.sheets().last().unwrap().opacity == 1.;
+        run(&mut ui, &camp, 60);
+        assert!(alone(&ui));
+        ui.parting = Some(Parting::Whole);
+        run(&mut ui, &camp, 61 + LAG);
+        assert!(!blank(&ui));
+        // The backdrop stays for as long as the next page takes.
+        run(&mut ui, &camp, 61 + LAG + GONE);
+        for tick in 62 + LAG + GONE..90 {
+            run(&mut ui, &camp, tick);
+            assert!(blank(&ui), "{tick}");
+        }
+        ui.parting = None;
+        run(&mut ui, &next, 90 + THERE);
+        assert!(alone(&ui));
+        // One that stays after all comes back.
+        ui.parting = Some(Parting::Whole);
+        run(&mut ui, &next, 130);
+        assert!(blank(&ui));
+        ui.parting = None;
+        run(&mut ui, &next, 132 + THERE);
+        assert!(alone(&ui));
+    }
+
+    #[test]
+    fn the_skills_come_in_from_the_page_of_whom_they_are_used_on() {
+        let mut target = crate::ui::camp::tests::menu_fixture();
+        target.parent = "Use skill";
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        for tick in 1..40 {
+            ui.update(&View::Camp(target.clone()), tick, None);
+        }
+        assert!(!ui.leaving());
+        let skills = View::Skills(Default::default());
+        ui.update(&skills, 40, None);
+        assert!(ui.leaving());
+        for tick in 41..80 {
+            ui.update(&skills, tick, None);
+        }
+        assert!(!ui.leaving() && ui.cover().is_none());
     }
 
     #[test]

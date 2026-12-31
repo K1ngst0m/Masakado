@@ -104,12 +104,13 @@ pub(crate) fn sheet_image(
 ) -> Option<SheetImage> {
     cached_sheet(t, bank, name, pack, None, samples(bank))
 }
-// Most canvases are 720p. Keep two samples per original texel for cards and
-// small text, four for wide faces and panels.
+// The window shows most art at up to four pixels a texel. The busts of other
+// pages than battle are smaller, and there are many of them.
 fn samples(bank: &str) -> u32 {
-    match bank {
-        "stbustup" | "NUMBERFONT" | "battlelow" => 2,
-        _ => 4,
+    if bank == "stbustup" {
+        2
+    } else {
+        4
     }
 }
 pub(crate) fn cached_sheet(
@@ -281,16 +282,85 @@ fn scaled(
 
 // The top of a picture `full` rows tall, clipped to the area. The scale stays
 // put while the area grows, so the picture doesn't shimmer.
-pub(crate) fn blit_top(dst: &mut Pixmap, src: &Pixmap, [x, y, w, h]: Box2, full: i32) {
+pub(crate) fn blit_top(dst: &mut impl Surface, src: &Pixmap, area: Box2, full: i32) {
+    let (dst, grid) = dst.parts();
+    let [x, y, w, h] = grid.place(area);
     let transform = Transform::from_row(
         w as f32 / src.width() as f32,
         0.,
         0.,
-        full as f32 / src.height() as f32,
+        full as f32 * grid.zoom / src.height() as f32,
         x as f32,
         y as f32,
     );
-    scaled(dst, src, transform, 1., [x, y, w, h]);
+    if !scaled(dst, src, transform, 1., [x, y, w, h]) {
+        // It is that size already.
+        lay(dst, src, [x, y], h);
+    }
+}
+
+/// Lays the first rows of a picture down at its own size, over what is there.
+fn lay(dst: &mut Pixmap, src: &Pixmap, [x, y]: [i32; 2], rows: i32) {
+    let (width, height) = (dst.width() as i32, dst.height() as i32);
+    let rows = rows.min(src.height() as i32);
+    let (left, right) = (x.max(0), (x + src.width() as i32).min(width));
+    if left >= right {
+        return;
+    }
+    let (stride, pitch) = (4 * width as usize, 4 * src.width() as usize);
+    let wide = 4 * (right - left) as usize;
+    for row in y.max(0)..(y + rows).min(height) {
+        let to = row as usize * stride + 4 * left as usize;
+        let from = (row - y) as usize * pitch + 4 * (left - x) as usize;
+        let to = dst.data_mut()[to..to + wide].as_chunks_mut::<4>().0;
+        for (px, s) in to
+            .iter_mut()
+            .zip(src.data()[from..from + wide].as_chunks::<4>().0)
+        {
+            match s[3] {
+                255 => *px = *s,
+                0 => (),
+                a => {
+                    let rest = 255 - u16::from(a);
+                    for (c, s) in px.iter_mut().zip(s) {
+                        *c = s.saturating_add(((u16::from(*c) * rest + 127) / 255) as u8);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A picture of even size at half of it, for a canvas too coarse to skip
+/// through all of it.
+pub(crate) fn halved(src: &Pixmap) -> Option<Pixmap> {
+    let mut out = Pixmap::new(src.width() / 2, src.height() / 2)?;
+    let stride = src.width() as usize * 4;
+    let rows = src.data().chunks_exact(2 * stride);
+    for (to, from) in out.data_mut().chunks_exact_mut(stride / 2).zip(rows) {
+        let (upper, lower) = from.split_at(stride);
+        let pairs = upper.chunks_exact(8).zip(lower.chunks_exact(8));
+        for (px, (a, b)) in to.chunks_exact_mut(4).zip(pairs) {
+            for c in 0..4 {
+                let sum = [a[c], a[c + 4], b[c], b[c + 4]].map(u16::from);
+                px[c] = ((sum.iter().sum::<u16>() + 2) / 4) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Labels and digits of a battle, which are small on a coarse canvas. Taps two
+/// texels apart would miss some of their lines.
+fn blit_small(dst: &mut impl Surface, src: &Pixmap, area: Box2, opacity: f32) -> bool {
+    let [_, _, w, h] = dst.parts().1.place(area);
+    let [wide, high] = [src.width(), src.height()].map(|v| v as i32);
+    if w > 0 && h > 0 && wide >= 2 * w && high >= 2 * h && wide % 2 == 0 && high % 2 == 0 {
+        if let Some(half) = halved(src) {
+            return blit(dst, &half, area, opacity);
+        }
+    }
+    blit(dst, src, area, opacity)
 }
 
 pub(crate) fn blit(dst: &mut impl Surface, src: &Pixmap, area: Box2, opacity: f32) -> bool {
@@ -373,6 +443,9 @@ pub struct Atlas {
     bust: Vec<u8>,
     models: HashMap<u16, u16>,
     portraits: HashMap<u16, Option<Pixmap>>,
+    /// Finer ones for the battle cards, which the window shows larger than
+    /// the canvas does.
+    card_faces: HashMap<u16, Option<Pixmap>>,
     afflicted: HashMap<(u16, [u8; 3]), Pixmap>,
 }
 impl Atlas {
@@ -400,6 +473,17 @@ impl Atlas {
                 .and_then(Option::as_ref)
                 .is_some_and(|img| img.width() > 91)
             || self.hd_eyes()
+    }
+
+    /// Pixels of a battle card to each of the 77 the game gives it.
+    pub(crate) fn card_scale(&self) -> u32 {
+        if self.card_faces.get(&0).is_some_and(Option::is_some) {
+            4
+        } else if self.hd_cards() {
+            2
+        } else {
+            1
+        }
     }
 
     pub(crate) fn guest_key(&self, id: u16) -> u16 {
@@ -454,7 +538,7 @@ impl Atlas {
             ("messagewindow", &[0, 2]),
             ("buttonhelp", &[0]),
             ("icon", &[0, 1, 3, 7]),
-            ("levelupresult", &[0]),
+            ("levelupresult", &[0, 1]),
             ("NUMBERFONT", &[1, 2]),
             ("saveload", &[0]),
             ("quest", &[0]),
@@ -481,7 +565,7 @@ impl Atlas {
                     {
                         continue;
                     }
-                    if outlined && !(48..58).contains(&index) {
+                    if outlined && !(36..58).contains(&index) {
                         continue;
                     }
                     if bank == "mapnavi"
@@ -579,7 +663,7 @@ impl Atlas {
                         if bank == "status" && matches!(index, 32 | 80 | 154 | 184) {
                             pic = tint(pic, [255, 174, 0]);
                         }
-                        if bank == "levelupresult" {
+                        if bank == "levelupresult" && g == 0 {
                             // The guest reuses the same chevron mask for unfocused rows.
                             if matches!(index, 278 | 279) {
                                 sprites.insert(
@@ -847,6 +931,7 @@ impl Atlas {
             }
         }
         a.prepare(t, 0);
+        a.prepare_card(t, 0);
         a
     }
     fn icon(&mut self, label: &'static str, battle: bool, bank: &str, id: u16) {
@@ -894,8 +979,11 @@ impl Atlas {
         }
     }
     fn bust_crop(&self, t: &Title, group: u16) -> Option<Pixmap> {
+        self.bust_at(t, group, samples("stbustup"))
+    }
+    fn bust_at(&self, t: &Title, group: u16, limit: u32) -> Option<Pixmap> {
         let s = sheet(&self.bust, group)?;
-        let image = sheet_image(t, "stbustup", s.name, self.pack.as_deref())?;
+        let image = cached_sheet(t, "stbustup", s.name, self.pack.as_deref(), None, limit)?;
         tile(&image, s.entries.get(20..)?)
     }
     pub fn prepare(&mut self, t: &Title, species: u16) {
@@ -907,6 +995,20 @@ impl Atlas {
             .get(&species)
             .and_then(|&group| self.bust_crop(t, group));
         self.portraits.insert(species, pic);
+    }
+    /// Also have a battle card's own portrait ready, if the pack has a finer one.
+    pub fn prepare_card(&mut self, t: &Title, species: u16) {
+        if self.pack.is_none() || self.card_faces.contains_key(&species) {
+            return;
+        }
+        let usual = self.portraits.get(&species).and_then(Option::as_ref);
+        let usual = usual.map_or(0, Pixmap::width);
+        let pic = self
+            .models
+            .get(&species)
+            .and_then(|&group| self.bust_at(t, group, 4))
+            .filter(|pic| pic.width() > usual);
+        self.card_faces.insert(species, pic);
     }
     pub fn has(&self, species: u16) -> bool {
         self.portraits.contains_key(&species)
@@ -927,7 +1029,7 @@ impl Atlas {
     /// Fill the narrow fusion card, keeping the original bust proportions.
     pub fn fusion_portrait(
         &mut self,
-        dst: &mut Pixmap,
+        dst: &mut impl Surface,
         id: u16,
         b: Box2,
         opacity: f32,
@@ -945,7 +1047,8 @@ impl Atlas {
         } else {
             pic
         };
-        let [x, y, w, h] = b;
+        let (dst, grid) = dst.parts();
+        let b @ [x, y, w, h] = grid.place(b);
         let scale = (w as f32 / pic.width() as f32).max(h as f32 / pic.height() as f32);
         let left = x as f32 + (w as f32 - scale * pic.width() as f32) * 0.5;
         let transform = Transform::from_row(scale, 0., 0., scale, left, y as f32);
@@ -960,7 +1063,9 @@ impl Atlas {
         rect: Box2,
         tone: Option<[u8; 3]>,
     ) {
-        let Some(Some(face)) = self.portraits.get(&species) else {
+        let fine = self.card_faces.get(&species).and_then(Option::as_ref);
+        let usual = self.portraits.get(&species).and_then(Option::as_ref);
+        let Some(face) = fine.or(usual) else {
             return;
         };
         // Only the bust is tinted. Preserve alpha and the original art for
@@ -972,7 +1077,12 @@ impl Atlas {
         } else {
             face
         };
-        blit(dst, pic, rect, 1.);
+        let [x, y, w, h] = rect;
+        if (pic.width() as i32, pic.height() as i32) == (w, h) {
+            lay(dst, pic, [x, y], h);
+        } else {
+            blit(dst, pic, rect, 1.);
+        }
     }
     pub fn command(
         &self,
@@ -982,9 +1092,10 @@ impl Atlas {
         rect: Box2,
         active: bool,
     ) -> bool {
-        self.commands
-            .get(&(label, battle))
-            .is_some_and(|pics| blit(dst, &pics[active as usize], rect, 1.))
+        self.commands.get(&(label, battle)).is_some_and(|pics| {
+            let paint = if battle { blit_small } else { blit };
+            paint(dst, &pics[active as usize], rect, 1.)
+        })
     }
     pub(crate) fn map_glyph(&self, id: u16) -> Option<&Pixmap> {
         let bank = match id / 1000 {
@@ -1013,6 +1124,9 @@ impl Atlas {
                 *c = (u32::from(*c) * (256 + u32::from(light)) / 256).min(alpha) as u8;
             }
         }
+        if bank == "battlelow" {
+            return blit_small(dst, &image, rect, 1.);
+        }
         blit(dst, &image, rect, 1.)
     }
     pub fn sprite(
@@ -1024,10 +1138,14 @@ impl Atlas {
         rect: Box2,
         opacity: f32,
     ) -> bool {
+        let paint = match bank {
+            "battlelow" | "NUMBERFONT" => blit_small,
+            _ => blit,
+        };
         self.sprites
             .get(bank)
             .and_then(|b| b.get(&(group, index)))
-            .is_some_and(|p| blit(dst, p, rect, opacity))
+            .is_some_and(|p| paint(dst, p, rect, opacity))
     }
 }
 #[cfg(test)]
@@ -1076,6 +1194,58 @@ mod scaled_tests {
             [29, 28, 27, 26, 21, 20, 19, 18]
         );
         assert!(tile(&sheet, &[3, 0, 1, 0, 2, 128, 1, 128]).is_none());
+    }
+
+    #[test]
+    fn a_card_takes_the_finer_portrait_and_other_pages_the_usual_one() {
+        let filled = |w, h, [r, g, b]: [u8; 3]| {
+            let mut p = Pixmap::new(w, h).unwrap();
+            p.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+            p
+        };
+        let mut atlas = Atlas::default();
+        atlas.portraits.insert(0, Some(filled(2, 2, [255, 0, 0])));
+        assert_eq!(atlas.card_scale(), 1);
+        let mut out = Pixmap::new(4, 4).unwrap();
+        atlas.battle_portrait(&mut out, 0, [0, 0, 4, 4], None);
+        assert_eq!(&out.data()[..4], &[255, 0, 0, 255]);
+        atlas.card_faces.insert(0, Some(filled(4, 4, [0, 255, 0])));
+        assert_eq!(atlas.card_scale(), 4);
+        atlas.battle_portrait(&mut out, 0, [0, 0, 4, 4], None);
+        assert_eq!(&out.data()[..4], &[0, 255, 0, 255]);
+        atlas.fusion_portrait(&mut out, 0, [0, 0, 4, 4], 1., false);
+        assert_eq!(&out.data()[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_portrait_at_its_own_size_is_cut_at_the_cards_edges() {
+        let mut face = Pixmap::new(3, 3).unwrap();
+        for (i, px) in face.data_mut().chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[[0; 4], [60, 30, 0, 128], [i as u8, 9, 9, 255]][i % 3]);
+        }
+        for (x, y) in [(0, 0), (-1, -2), (2, 1), (-3, 0), (0, 4), (9, 9)] {
+            let mut now = Pixmap::new(4, 4).unwrap();
+            now.fill(tiny_skia::Color::from_rgba8(100, 100, 100, 255));
+            let mut before = now.clone();
+            lay(&mut now, &face, [x, y], face.height() as i32);
+            blit(&mut before, &face, [x, y, 3, 3], 1.);
+            let pairs = now.data().iter().zip(before.data());
+            assert!(
+                pairs.map(|(a, b)| a.abs_diff(*b)).max() <= Some(1),
+                "{x} {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn half_size_averages_each_square_of_four() {
+        let mut src = Pixmap::new(4, 2).unwrap();
+        for (i, px) in src.data_mut().chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[10 * i as u8, 0, 0, 255]);
+        }
+        let half = halved(&src).unwrap();
+        assert_eq!((half.width(), half.height()), (2, 1));
+        assert_eq!(half.data(), &[25, 0, 0, 255, 45, 0, 0, 255]);
     }
 
     #[test]

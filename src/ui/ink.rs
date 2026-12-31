@@ -3,6 +3,7 @@
 use super::surface::Surface;
 use super::{Box2, Ui};
 use crate::iv_art::{cached_sheet, read, replacement};
+use ab_glyph::{Font, FontRef};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 use zakuro_core::memory::TextCodec;
@@ -92,6 +93,26 @@ impl Fonts {
         let width = face.span(text, self.smooth)?;
         (face.h > 0).then(|| width * height as f32 / face.h as f32)
     }
+    /// How far down a name this tall goes for its letters to be in the middle
+    /// of its line. The cells of the font keep room below for the tail of a
+    /// "p", so its capitals sit high. Those of one row all go the same way.
+    pub(super) fn lowered(&self, s: &str, height: i32) -> i32 {
+        let latin = s.is_ascii().then_some("H");
+        let ink = self.text.ink(latin.unwrap_or(s));
+        let down = ink.map_or(0., |[top, bottom]| 0.5 - (top + bottom) / 2.);
+        (down * height as f32).round() as i32
+    }
+    /// How far right a key's own letters go for the same reason. An "E" has
+    /// more room behind it than before it.
+    pub(super) fn evened(&self, s: &str, height: i32) -> i32 {
+        let face = &self.small;
+        let edge = |c: Option<char>| face.glyphs.get(&c?)?.edges;
+        let (first, last) = (edge(s.chars().next()), edge(s.chars().next_back()));
+        let Some(([left, _], [_, right])) = first.zip(last) else {
+            return 0;
+        };
+        ((right - left) / 2. * height as f32 / face.h.max(1) as f32).round() as i32
+    }
     /// How wide `label` sets a key's text when it has all the room it wants.
     pub(super) fn key_label(&self, text: &str) -> Option<i32> {
         let face = &self.small;
@@ -177,9 +198,17 @@ fn tracking(a: char, b: char, height: f32, gap: f32, space: Option<f32>) -> f32 
         ('a' | 'o' | 'e', 'v' | 'w' | 'y')
         | ('v' | 'w' | 'y' | 'r' | 't' | 'f', 'a' | 'c' | 'o' | 'e') => 0.071,
         ('m' | 'n' | 'l' | 'i' | 'h' | 'u', 'i' | 'l' | 'm' | 'n' | 'h' | 'u') => 0.103,
+        // Two stems side by side look closer than they are, and letters
+        // that leave room on their right look further apart.
+        ('H' | 'I' | 'J' | 'M' | 'N' | 'U', b) if "BDEFHIKLMNPRU".contains(b) => 0.15,
+        ('A' | 'E' | 'F' | 'K' | 'L' | 'R' | 'T' | 'V'..='Z', 'A'..='Z') => 0.075,
+        ('A'..='Z', 'A'..='Z') => 0.115,
         _ => 0.088,
     };
-    (fraction * height - gap).clamp(-0.85, 0.52)
+    // A pack's K can be much narrower than its slot.
+    let capitals = a.is_ascii_uppercase() && b.is_ascii_uppercase();
+    let least = if capitals { -1.6 } else { -0.85 };
+    (fraction * height - gap).clamp(least, 0.52)
 }
 
 impl Glyph {
@@ -244,7 +273,250 @@ fn a_letter_keeps_its_own_overhang_only() {
     overhang(&mut mask, 5, 1);
     assert_eq!(mask, [0, 0, 255, 0, 0]);
 }
+
+/// The first row with ink, and the one after the last.
+fn inked(mask: &[u8], pitch: usize) -> Option<[usize; 2]> {
+    let ink = |row: &[u8]| row.iter().any(|&a| a > 127);
+    let mut rows = mask.chunks_exact(pitch.max(1));
+    let first = rows.clone().position(ink)?;
+    Some([first, rows.rposition(ink)? + 1])
+}
+
+/// The same with the faint rows of a round letter's edge, as parts of one.
+fn reach(mask: &[u8], pitch: usize) -> Option<[f32; 2]> {
+    let [first, end] = inked(mask, pitch)?;
+    let faint = |y: Option<usize>| {
+        let row = y.and_then(|y| mask.chunks_exact(pitch).nth(y));
+        let peak = row.and_then(|row| row.iter().max()).copied();
+        f32::from(peak.unwrap_or(0)) / 255.
+    };
+    // The outermost full row may not be a whole one either.
+    let [top, foot] = [first, end - 1].map(|y| 1. - faint(Some(y)));
+    Some([
+        first as f32 + top - faint(first.checked_sub(1)),
+        end as f32 - foot + faint(Some(end)),
+    ])
+}
+
+/// Fit the ink between these rows to those.
+fn level(mask: &mut [u8], pitch: usize, from: [f32; 2], to: [f32; 2]) {
+    if from == to || to[0] >= to[1] {
+        return;
+    }
+    let old = mask.to_vec();
+    let rows = old.len() / pitch;
+    let part = (from[1] - from[0]) / (to[1] - to[0]);
+    for (y, row) in mask.chunks_exact_mut(pitch).enumerate() {
+        let at = from[0] + (y as f32 + 0.5 - to[0]) * part - 0.5;
+        let at = at.clamp(0., (rows - 1) as f32);
+        let (above, share) = (at as usize, at.fract());
+        let below = (above + 1).min(rows - 1);
+        for (x, a) in row.iter_mut().enumerate() {
+            let [up, down] = [above, below].map(|y| f32::from(old[y * pitch + x]));
+            *a = (up + (down - up) * share).round() as u8;
+        }
+    }
+}
+
+/// Outlines for signs that a texture pack leaves as they were.
+fn signs() -> Vec<FontRef<'static>> {
+    [super::MENU_FONT, super::LATIN_FONT]
+        .into_iter()
+        .filter_map(|font| FontRef::try_from_slice(font).ok())
+        .collect()
+}
+
+/// Whether a sharper picture only repeats the pixels of the guest's sign.
+fn coarse(mask: &[u8], pitch: usize, scale: usize) -> bool {
+    let plain = |rows: &[u8]| {
+        (0..pitch).step_by(scale).all(|x| {
+            let first = rows[x];
+            let block = rows.chunks_exact(pitch).flat_map(|r| &r[x..x + scale]);
+            block.into_iter().all(|a| *a == first)
+        })
+    };
+    scale > 1 && pitch > 0 && mask.chunks_exact(pitch * scale).all(plain)
+}
+
+/// How deep a point lies inside a plain shape that fills a `w` by `h` box, in
+/// the box's own pixels, and whether only the rim of the shape is drawn.
+fn shape(c: char, [x, y]: [f32; 2], [w, h]: [f32; 2]) -> Option<(f32, bool)> {
+    let (across, down) = (x * 2. / w - 1., y * 2. / h - 1.);
+    let triangle = |y: f32| {
+        let side = (y / h * w / 2. - (x - w / 2.).abs()) * h / h.hypot(w / 2.);
+        side.min(h - y)
+    };
+    let depth = match c {
+        '○' | '◯' | '●' => (1. - across.hypot(down)) * w.min(h) / 2.,
+        '□' | '■' => x.min(w - x).min(y).min(h - y),
+        '△' | '▲' => triangle(y),
+        '▽' | '▼' => triangle(h - y),
+        '◇' | '◆' => (1. - across.abs() - down.abs()) * w * h / 2. / w.hypot(h),
+        '☆' | '★' => {
+            // A tenth of a star, from the tip of an arm to the next notch.
+            use std::f32::consts::PI;
+            let (tip, notch) = (PI / 5., 0.381_966);
+            let wide = 2. * (2. * tip).sin();
+            let (x, y) = (across * wide / 2., 1. - y / h * (1. + tip.cos()));
+            let turn = x.atan2(y).rem_euclid(2. * tip);
+            let turn = turn.min(2. * tip - turn);
+            let (x, y) = (x.hypot(y) * turn.sin(), x.hypot(y) * turn.cos());
+            let (dx, dy) = (notch * tip.sin(), notch * tip.cos() - 1.);
+            (dx * (1. - y) + dy * x) / dx.hypot(dy) * w / wide
+        }
+        _ => return None,
+    };
+    Some((depth, matches!(c, '○' | '◯' | '□' | '△' | '▽' | '◇' | '☆')))
+}
+
+/// Draw a sign anew from its outline, as large and in the same place as the
+/// ink in `mask`. Texture packs often leave out all but letters and figures.
+fn redraw(mask: &mut [u8], pitch: usize, scale: usize, fonts: &[FontRef], c: char) {
+    let inked = |i: &usize| mask[*i] >= 96;
+    let (mut l, mut t, mut r, mut b) = (usize::MAX, usize::MAX, 0, 0);
+    for i in (0..mask.len()).filter(inked) {
+        (l, r) = (l.min(i % pitch), r.max(i % pitch + 1));
+        (t, b) = (t.min(i / pitch), b.max(i / pitch + 1));
+    }
+    if l >= r {
+        return;
+    }
+    let size = [(r - l) as f32, (b - t) as f32];
+    if shape(c, [0.; 2], size).is_some() {
+        mask.fill(0);
+        for (i, a) in mask.iter_mut().enumerate() {
+            let (x, y) = (i % pitch, i / pitch);
+            if !(l..r).contains(&x) || !(t..b).contains(&y) {
+                continue;
+            }
+            // Sixteen points a pixel, with a rim one guest pixel wide.
+            let within = (0..16).filter(|n| {
+                let at = [(x - l, n % 4), (y - t, n / 4)];
+                let at = at.map(|(v, n)| v as f32 + (n as f32 + 0.5) / 4.);
+                shape(c, at, size)
+                    .is_some_and(|(deep, rim)| deep > 0. && !(rim && deep > scale as f32))
+            });
+            *a = (within.count() * 255 / 16) as u8;
+        }
+        return;
+    }
+    let known = |f: &&FontRef| f.glyph_id(c).0 != 0;
+    let Some(font) = fonts.iter().find(known) else {
+        return;
+    };
+    let id = font.glyph_id(c);
+    let Some(outline) = font.outline(id) else {
+        return;
+    };
+    let size = outline.bounds;
+    let units = font.height_unscaled();
+    let (w, h) = (size.width().abs(), size.height().abs());
+    if w == 0. || h == 0. {
+        return;
+    }
+    let scale = ab_glyph::PxScale {
+        x: (r - l) as f32 / w * units,
+        y: (b - t) as f32 / h * units,
+    };
+    // Put its corner on a whole pixel, so that it stays as large as it was.
+    let [x, y] = [
+        size.min.x.min(size.max.x) * scale.x / units,
+        size.min.y.max(size.max.y) * scale.y / units,
+    ];
+    let sign = id.with_scale_and_position(scale, ab_glyph::point(-x, y));
+    let Some(sign) = font.outline_glyph(sign) else {
+        return;
+    };
+    mask.fill(0);
+    sign.draw(|x, y, part| {
+        let (x, y) = (l + x as usize, t + y as usize);
+        if x < pitch {
+            if let Some(a) = mask.get_mut(y * pitch + x) {
+                *a = (part * 255.).round() as u8;
+            }
+        }
+    });
+}
+
+#[test]
+fn a_sign_of_blown_up_pixels_is_drawn_anew_in_its_place() {
+    // A cross of three guest pixels a side, four times as large.
+    let blocks = [[255, 0, 255], [0, 255, 0], [255, 0, 255]];
+    let mut mask = vec![0u8; 20 * 20];
+    for (i, a) in mask.iter_mut().enumerate() {
+        let (x, y) = (i % 20 / 4, i / 20 / 4);
+        if (1..4).contains(&x) && (1..4).contains(&y) {
+            *a = blocks[y - 1][x - 1];
+        }
+    }
+    assert!(coarse(&mask, 20, 4));
+    assert!(!coarse(&mask, 20, 1));
+    let fonts = signs();
+    assert_eq!(fonts.len(), 2);
+    let before = mask.clone();
+    // It has no picture for this one.
+    redraw(&mut mask, 20, 4, &fonts, '\u{e000}');
+    assert!(mask == before);
+    redraw(&mut mask, 20, 4, &fonts, '×');
+    assert!(!coarse(&mask, 20, 4));
+    assert!(mask[10 * 20 + 9] > 200);
+    let ink = |x: usize, y: usize| mask[y * 20 + x] > 0;
+    assert!((0..20).all(|i| !ink(i, 2) && !ink(2, i) && !ink(i, 17) && !ink(17, i)));
+    assert!((4..16).any(|y| ink(4, y)) && (4..16).any(|y| ink(15, y)));
+}
+#[test]
+fn plain_shapes_fill_the_box_of_the_blocky_ones() {
+    let size = 48;
+    for (c, middle) in [
+        ('○', false),
+        ('●', true),
+        ('□', false),
+        ('■', true),
+        ('△', false),
+        ('▲', true),
+        ('▽', false),
+        ('▼', true),
+        ('◇', false),
+        ('◆', true),
+        ('☆', false),
+        ('★', true),
+    ] {
+        let mut mask = vec![0u8; size * size];
+        for (i, a) in mask.iter_mut().enumerate() {
+            let inside = |v: usize| (4..44).contains(&v);
+            *a = 255 * u8::from(inside(i % size) && inside(i / size));
+        }
+        redraw(&mut mask, size, 4, &[], c);
+        let ink = |x: usize, y: usize| mask[y * size + x] > 0;
+        assert_eq!(ink(24, 24), middle, "{c}");
+        // It reaches every side of the box, and never leaves it.
+        for v in [4, 43] {
+            assert!((0..size).any(|n| ink(n, v)), "{c} {v}");
+            assert!((0..size).any(|n| ink(v, n)), "{c} {v}");
+        }
+        for v in [3, 44] {
+            assert!((0..size).all(|n| !ink(n, v) && !ink(v, n)), "{c} {v}");
+        }
+    }
+}
 impl Face {
+    /// Set the sign for "times" with the letter, as the game's own figures do.
+    /// It keeps the room the sign takes in a line.
+    fn cross(&mut self) {
+        let (Some(x), Some(sign)) = (self.glyphs.get(&'x'), self.glyphs.get(&'×')) else {
+            return;
+        };
+        let glyph = Glyph {
+            left: sign.left + (sign.width - x.width) / 2,
+            advance: sign.advance,
+            width: x.width,
+            mask: x.mask.clone(),
+            scale: x.scale,
+            edges: None,
+        };
+        self.glyphs.insert('×', glyph);
+    }
+
     fn rodin(d: &[u8], pack: Option<&Pack>, codec: Option<&TextCodec>, limit: u32) -> Option<Self> {
         if d.get(..4)? != b"CFNT" || d.get(20..24)? != b"FINF" || *d.get(35)? != 2 {
             return None;
@@ -286,6 +558,10 @@ impl Face {
         // One BCFNT may span many pages, with only a subset replaced.
         // Keep the original advances and bearings for mixed-resolution text.
         let mut sheets = HashMap::new();
+        let signs = signs();
+        let mut crossed = false;
+        // The rows the guest's own capitals take.
+        let mut capitals = Vec::new();
         let mut load = |code: u16, id: u16| -> Option<()> {
             if id == 0xffff || !(first..=last).contains(&id) {
                 return Some(());
@@ -330,6 +606,15 @@ impl Face {
                 }
                 (mask, 1)
             };
+            if c.is_ascii_uppercase() && scale > 1 && g > 0 {
+                let own = |v: usize| {
+                    (x..x + g).map(move |u| {
+                        sample_texel(src, TextureFormat::A8, w as u32, u as u32, v as u32)[3]
+                    })
+                };
+                let own: Vec<_> = (y..y + h).flat_map(own).collect();
+                capitals.push((c, inked(&own, g)));
+            }
             let edges = (c.is_ascii_graphic() && g > 0)
                 .then(|| bearings(&mask, g as i32 * scale, scale, left, advance));
             // Sharper letters may reach a little past the guest's slot, as Q does.
@@ -339,6 +624,13 @@ impl Face {
                 mask = alpha(&img.pixels, x - 1, y, g + 2, h, s);
                 overhang(&mut mask, (g + 2) * s, s);
                 (left, g) = (left - 1, g + 2);
+            }
+            let pitch = g * scale as usize;
+            let blown_up = coarse(&mask, pitch, scale as usize);
+            // The small strike marks a controller's button with it.
+            crossed |= blown_up && c == '×' && h > 11;
+            if blown_up {
+                redraw(&mut mask, pitch, scale as usize, &signs, c);
             }
             face.glyphs.entry(c).or_insert(Glyph {
                 edges,
@@ -380,7 +672,33 @@ impl Face {
                 _ => return None,
             }
         }
+        if crossed {
+            face.cross();
+        }
+        face.align(&capitals);
         face.glyphs.contains_key(&'A').then_some(face)
+    }
+
+    /// Sharper capitals each begin and end a little higher or lower. Those
+    /// that are level in the guest's font are here as well, like its H.
+    fn align(&mut self, capitals: &[(char, Option<[usize; 2]>)]) {
+        let rows = |g: &Glyph| reach(&g.mask, (g.width * g.scale) as usize);
+        let own = capitals.iter().find(|k| k.0 == 'H').and_then(|k| k.1);
+        let Some((like, scale)) = self
+            .glyphs
+            .get(&'H')
+            .and_then(|g| Some((rows(g)?, g.scale)))
+        else {
+            return;
+        };
+        for (c, _) in capitals.iter().filter(|k| own.is_some() && k.1 == own) {
+            let Some(g) = self.glyphs.get_mut(c).filter(|g| g.scale == scale) else {
+                continue;
+            };
+            if let Some(from) = rows(g) {
+                level(&mut g.mask, (g.width * g.scale) as usize, from, like);
+            }
+        }
     }
 
     fn digits(t: &Title, pack: Option<&Pack>, limit: u32) -> Option<Self> {
@@ -396,6 +714,7 @@ impl Face {
             ..Self::default()
         };
         let first = word(&meta, 28)?;
+        let signs = signs();
         for (index, c) in "0123456789+-,×?/%:".chars().enumerate() {
             let p = meta.get(first + 20 * index..)?;
             let (x, y, w, h) = (
@@ -411,7 +730,11 @@ impl Face {
             {
                 return None;
             }
-            let mask = alpha(src, x, y, w, h, sheet.scale as usize);
+            let scale = sheet.scale as usize;
+            let mut mask = alpha(src, x, y, w, h, scale);
+            if coarse(&mask, w * scale, scale) {
+                redraw(&mut mask, w * scale, scale, &signs, c);
+            }
             face.glyphs.insert(
                 c,
                 Glyph {
@@ -454,6 +777,25 @@ impl Face {
             space = None;
             Some((g, shift))
         })
+    }
+    /// Where the letters begin and end in their cells, from 0 to 1.
+    fn ink(&self, s: &str) -> Option<[f32; 2]> {
+        let mut ends: Option<[f32; 2]> = None;
+        for c in s.chars() {
+            let g = self.glyphs.get(&c)?;
+            let pitch = (g.width * g.scale).max(1) as usize;
+            let rows = (self.h * g.scale) as f32;
+            let inked = |row: &[u8]| row.iter().any(|&a| a > 127);
+            let mut lines = g.mask.chunks_exact(pitch);
+            let Some(first) = lines.clone().position(inked) else {
+                continue;
+            };
+            let last = lines.rposition(inked).unwrap_or(first);
+            let [top, bottom] = [first, last + 1].map(|n| n as f32 / rows);
+            let [from, to] = ends.unwrap_or([top, bottom]);
+            ends = Some([from.min(top), to.max(bottom)]);
+        }
+        ends
     }
     fn span(&self, s: &str, smooth: bool) -> Option<f32> {
         self.run(s, smooth).try_fold(0., |x, k| {
@@ -525,7 +867,8 @@ impl Face {
             }
             // The fine sheet needs no averaging near its own size.
             let averaged = self.antialias && (gl.scale < 4 || scale < 0.7 * gl.scale as f32);
-            let filtered = (smooth && gl.edges.is_some()) || (self.antialias && !averaged);
+            let filtered =
+                (smooth && (gl.edges.is_some() || gl.scale > 1)) || (self.antialias && !averaged);
             let bleed = i32::from(filtered || self.antialias);
             let x0 = (l.round() as i32 - bleed).max(0).max(x);
             let x1 = ((l + gl.width as f32 * scale).round() as i32 + bleed)
@@ -591,6 +934,13 @@ impl Ui {
             self.fallback(b, c, b[3] as f32, s, align)
         }
     }
+    /// The title of a list in the middle of its band. Like the lower screen
+    /// it is set twice, a little apart, which makes it bold.
+    pub(super) fn iv_title(&mut self, [x, y, w, h]: Box2, c: u32, s: &str) {
+        for aside in [0, 1] {
+            self.iv_name([x + aside, y, w - 1, h], c, s, 0.5);
+        }
+    }
     pub(super) fn iv_number(&mut self, b: Box2, c: u32, s: &str, align: f32) {
         if !self
             .iv_font
@@ -623,6 +973,36 @@ impl Ui {
         };
         if !face.set(&mut self.canvas, b, c, s, align, [smooth, false], spread) {
             self.fallback(b, c, b[3] as f32, s, align)
+        }
+    }
+    /// The name of a button, as tall as the box and with its letters in the
+    /// middle. One that is too long gets narrower letters, not smaller ones.
+    pub(super) fn iv_narrow(&mut self, mut b: Box2, c: u32, s: &str) {
+        let translated = self
+            .strings
+            .as_ref()
+            .filter(|_| self.translate || s.contains('\x1f'))
+            .map(|t| t.get(crate::i18n::binding(s)).into_owned());
+        let shown = translated.as_deref().unwrap_or(s);
+        b[1] += self.iv_font.lowered(shown, b[3]);
+        let zoom = self.canvas.zoom;
+        let tall = (b[3] as f32 * zoom).round() as i32;
+        let wide = self.iv_font.text_width(shown, tall);
+        let long = wide.filter(|w| *w as f32 > b[2] as f32 * zoom);
+        let sheet = long.and_then(|w| tiny_skia::Pixmap::new(w as u32, tall.max(1) as u32));
+        let Some(mut sheet) = sheet else {
+            return self.iv_text(b, c, s, 0.5);
+        };
+        let area = [0, 0, sheet.width() as i32, tall];
+        let (face, smooth) = (&self.iv_font.text, self.iv_font.smooth);
+        let face = match &face.fine {
+            Some(fine) if tall as f32 >= face.h as f32 * 2.4 => fine,
+            _ => face,
+        };
+        if face.paint(&mut sheet, area, c, shown, 0., smooth) {
+            crate::iv_art::blit(&mut self.canvas, &sheet, b, 1.);
+        } else {
+            self.iv_text(b, c, s, 0.5);
         }
     }
     pub(super) fn iv_text(&mut self, b: Box2, c: u32, s: &str, align: f32) {
@@ -677,6 +1057,69 @@ mod tests {
         assert!((left - 0.5).abs() < 0.01 && (right - 1.25).abs() < 0.01);
     }
     #[test]
+    fn capitals_that_are_level_on_the_lower_screen_are_level_in_a_pack() {
+        // Twelve rows, one wide, with ink in these.
+        let tall = |rows: std::ops::Range<usize>, scale| Glyph {
+            mask: (0..12).map(|y| u8::from(rows.contains(&y)) * 255).collect(),
+            width: 1,
+            scale,
+            ..letter(2, None)
+        };
+        let mut f = Face {
+            h: 12,
+            ..Default::default()
+        };
+        for (c, rows) in [('H', 3..10), ('S', 1..9), ('K', 3..10), ('Q', 1..11)] {
+            f.glyphs.insert(c, tall(rows, 1));
+        }
+        f.glyphs.insert('O', tall(1..9, 2));
+        let level = Some([2, 9]);
+        f.align(&[
+            ('S', level),
+            ('Q', Some([2, 10])),
+            ('O', level),
+            ('H', level),
+            ('K', level),
+        ]);
+        let rows = |c| inked(&f.glyphs[&c].mask, 1).unwrap();
+        assert_eq!(['H', 'S', 'K'].map(rows), [[3, 10]; 3]);
+        // A faint row above counts for the part of it that shows.
+        assert_eq!(reach(&[0, 51, 255, 255, 204, 0], 1), Some([1.8, 4.8]));
+        // One with a tail stays, and so does a picture of another size.
+        assert_eq!(rows('Q'), [1, 11]);
+        assert_eq!(inked(&f.glyphs[&'O'].mask, 2), Some([0, 5]));
+    }
+
+    #[test]
+    fn the_capitals_of_a_button_are_in_the_middle_of_it() {
+        // Ten rows a cell, of which these have ink, in cells two wide.
+        let inked = |rows: std::ops::Range<usize>, edges| Glyph {
+            mask: (0..20)
+                .map(|i| u8::from(rows.contains(&(i / 2))) * 255)
+                .collect(),
+            width: 2,
+            scale: 1,
+            ..letter(3, Some(edges))
+        };
+        let mut fonts = Fonts::default();
+        (fonts.text.h, fonts.small.h) = (10, 10);
+        for (c, rows) in [('H', 1..7), ('M', 1..7), ('p', 3..9), ('字', 0..10)] {
+            fonts.text.glyphs.insert(c, inked(rows, [0.; 2]));
+        }
+        // A tenth of the cell too high, whichever letters the word has.
+        assert_eq!(fonts.lowered("H", 30), 3);
+        assert_eq!(fonts.lowered("Mp", 30), 3);
+        // One that fills its cell stays, and so does one without a glyph.
+        assert_eq!(fonts.lowered("字", 30), 0);
+        assert_eq!(fonts.lowered("字語", 30), 0);
+        fonts.small.glyphs.insert('E', inked(1..7, [1., 2.]));
+        fonts.small.glyphs.insert('O', inked(1..7, [1., 1.]));
+        assert_eq!(fonts.evened("E", 20), 1);
+        assert_eq!(fonts.evened("O", 20), 0);
+        assert_eq!(fonts.evened("△", 20), 0);
+    }
+
+    #[test]
     fn tracking_follows_the_pair_and_preserves_deliberate_padding() {
         let mut f = Face {
             h: 15,
@@ -693,6 +1136,32 @@ mod tests {
         assert_eq!(f.span("a  W", true), Some(26.));
         assert_eq!(f.span("11字a", true), Some(39.));
         assert_eq!(f.span("W?", true), None);
+        // Stems need more between them than letters that are open there.
+        let gap = |a, b| 2. + tracking(a, b, 11., 2., None);
+        assert!(gap('I', 'L') > gap('S', 'K') && gap('S', 'K') > gap('L', 'L'));
+        assert_eq!(gap('K', 'I'), gap('L', 'S'));
+    }
+    #[test]
+    fn the_sign_for_times_is_the_letter_in_its_place() {
+        let mut f = Face {
+            h: 2,
+            ..Default::default()
+        };
+        f.cross();
+        f.glyphs.insert('x', letter(3, Some([0., 1.])));
+        f.glyphs.insert(
+            '×',
+            Glyph {
+                width: 4,
+                left: 1,
+                mask: vec![9; 8],
+                ..letter(7, None)
+            },
+        );
+        f.cross();
+        let sign = &f.glyphs[&'×'];
+        assert_eq!((sign.left, sign.width, sign.advance), (2, 2, 7));
+        assert!(sign.mask == f.glyphs[&'x'].mask && sign.edges.is_none());
     }
     #[test]
     fn alpha_filter_respects_transparent_neighbours_at_the_cell_edges() {

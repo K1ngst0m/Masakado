@@ -12,6 +12,7 @@ mod damage;
 mod desktop;
 #[path = "../engine/adapters/display.rs"]
 mod display;
+mod exits;
 mod game;
 #[path = "../engine/adapters/hid.rs"]
 mod hid;
@@ -309,6 +310,7 @@ fn play_session(
     let mut restart = None;
     let mut town_return = town::Return::default();
     let mut closing = camp::Closing::default();
+    let mut leveled = ui::Farewell::default();
     let mut camp_seen = None;
     let mut completed = scene.start;
     let mut faults = Vec::new();
@@ -377,6 +379,7 @@ fn play_session(
                             overlay = Default::default();
                             town_return = Default::default();
                             closing = Default::default();
+                            leveled = Default::default();
                             camp_seen = None;
                             ui.kept = false;
                             view = game::View::read(&s.memory);
@@ -493,7 +496,8 @@ fn play_session(
         }
         if !o.console {
             ui.watch_bars(&view);
-            s.gpu.immediate_transform = match &view {
+            s.gpu.fog_backdrop = chart::fog_backdrop(&view, s.gpu.fog_backdrop);
+            let page: Option<(f32, zakuro_gpu::ImmediateTransform)> = match &view {
                 game::View::Battle(_) => Some((ui.action_label_y(), ui::observe_battle)),
                 // The first battle caption arrives while the outgoing placement
                 // grid is still on screen. Move it before the party returns.
@@ -503,6 +507,9 @@ fn play_session(
                         ui::observe_battle(y, regs, vs, vertices);
                     }))
                 }
+                game::View::RosterExit { sheet, .. } if sheet.plain() => {
+                    Some((o.aspect, projection::profile::<false>))
+                }
                 game::View::RosterExit { .. } => Some((o.aspect, projection::sheet_footer)),
                 game::View::Field(..) => Some((o.aspect, ui::observe_field)),
                 game::View::Hidden | game::View::Actions(_) | game::View::Choice { .. } => {
@@ -510,7 +517,8 @@ fn play_session(
                 }
                 game::View::Shop(v) if v.equipment => Some((o.aspect, projection::outfit::<true>)),
                 game::View::Shop(v) if v.fitting => Some((o.aspect, projection::outfit::<false>)),
-                game::View::Shop(_) => Some((o.aspect, ui::fit_dialogue)),
+                game::View::Level(_) | game::View::Allot(..) => Some((o.aspect, projection::level)),
+                view if ui::growth_sheet(view) => Some((o.aspect, projection::lesson)),
                 game::View::Book(_) => Some((o.aspect, projection::profile::<true>)),
                 _ if ui::sheet(&view)
                     || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open") =>
@@ -519,11 +527,20 @@ fn play_session(
                 }
                 _ => None,
             };
+            // The speech box can be on any of them.
             let aspect = if matches!(view, game::View::Title { .. }) {
                 projection::BASE
             } else {
                 o.aspect
             };
+            ui::set_page(page);
+            // A page that scales the box itself needs it as the game has it.
+            let speech = if ui::scales_speech(&view) {
+                projection::BASE
+            } else {
+                aspect
+            };
+            s.gpu.immediate_transform = Some((speech, ui::upper_screen));
             s.recompiled.as_mut().unwrap().plugin_state().unwrap().0[0] =
                 u64::from(aspect.to_bits());
         }
@@ -548,6 +565,9 @@ fn play_session(
             }
             town_return.settle(&mut view, &s.memory, frame);
             ui.kept = closing.settle(&mut view, &s.memory, frame);
+            ui.parting = camp::parting(&view, &s.memory);
+            ui.arriving = camp::arriving(&view, &s.memory);
+            leveled.settle(&mut view, frame);
             if camp::open(&s.memory) {
                 camp_seen = Some(frame);
             }
@@ -695,7 +715,6 @@ fn play_session(
                         creator.as_ref().unwrap(),
                         &mut layer,
                         &mut overlay,
-                        &mut pictures.sharp,
                         [&mut pictures.held, &mut pictures.cover],
                         &mut pictures.glass,
                         native,

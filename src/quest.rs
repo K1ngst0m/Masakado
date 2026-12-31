@@ -184,6 +184,11 @@ impl Challenges {
         let root = ptr(m, 0x43da2c)?;
         let phase = m.plain_read32(q + 4)?;
         let switching = matches!(phase, 4 | 5);
+        // Over the menu the list is there as soon as it begins to come in.
+        let opening = phase == 1
+            && ptr(m, 0x43da90)
+                .and_then(|c| m.plain_read32(c + 0x18))
+                .is_some_and(|mode| matches!(mode, 35 | 36));
         // The story popup retains a populated list cursor while Info and
         // Note slide. The return phase distinguishes it from the camp list.
         if switching && m.plain_read32(q + 0xc)? == 29 {
@@ -191,6 +196,7 @@ impl Challenges {
         }
         let sort = match phase {
             2 | 4 | 5 => None,
+            1 if opening => None,
             30 => {
                 let z = ptr(m, 0x43dd24)?;
                 let i = m.plain_read32(z + 0x7a8)?;
@@ -265,8 +271,8 @@ impl Challenges {
         }
         let (at, flags, delivery) = selected?;
         let keys = match read_actions(m, true) {
-            Some(View::Actions(keys)) if !switching => keys,
-            _ if switching => Vec::new(),
+            _ if switching || opening => Vec::new(),
+            Some(View::Actions(keys)) => keys,
             _ => return None,
         };
         let brief = m.plain_read32(q + 0x5c8)? == 1;
@@ -326,7 +332,11 @@ impl Challenges {
             total: n as usize,
             sort,
             keys,
-            help: [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?],
+            help: if opening {
+                Default::default() // It still has that of the menu.
+            } else {
+                [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?]
+            },
         })
     }
 }

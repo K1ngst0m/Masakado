@@ -1,6 +1,7 @@
 //! IV USA lower-screen feedback. Read-only and independent of the guest action clock.
 use crate::iv_art::{blit, Atlas};
-use tiny_skia::{Color, Pixmap};
+use crate::ui::Surface;
+use tiny_skia::Color;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Feedback {
@@ -80,7 +81,7 @@ impl HitLabel {
         labels
     }
 
-    pub fn draw(self, art: &Atlas, dst: &mut Pixmap, x: i32, center_y: i32, width: i32) {
+    pub fn draw(self, art: &Atlas, dst: &mut impl Surface, x: i32, center_y: i32, width: i32) {
         let (w, h) = match self.index {
             6 => (91., 18.),
             7 => (66., 18.),
@@ -157,14 +158,16 @@ impl Feedback {
     pub fn draw(
         self,
         art: &Atlas,
-        canvas: &mut Pixmap,
-        buf: &mut Pixmap,
+        canvas: &mut impl Surface,
+        buf: &mut impl Surface,
         [x, y, width, height]: [i32; 4],
     ) -> bool {
-        if (buf.width(), buf.height()) != (96, 44) {
+        let (pixels, grid) = buf.parts();
+        let [_, _, w, h] = grid.place([0, 0, 96, 44]).map(|v| v as u32);
+        if (pixels.width(), pixels.height()) != (w, h) {
             return false;
         }
-        buf.fill(Color::TRANSPARENT);
+        pixels.fill(Color::TRANSPARENT);
         if self.amount == 0 || self.alpha == 0 {
             return false;
         }
@@ -212,7 +215,8 @@ impl Feedback {
         ) {
             return false;
         }
-        blit(canvas, buf, [x, y, width, height], self.alpha as f32 / 255.)
+        let area = [x, y, width, height];
+        blit(canvas, buf.parts().0, area, self.alpha as f32 / 255.)
     }
 }
 

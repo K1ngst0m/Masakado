@@ -204,12 +204,14 @@ fn cover_scene(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], depth: f32) {
 // the next picture of the sheet starts right behind it. Away from their own
 // size some of that would show as a line.
 fn trim_plate(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]]) {
+    trim(vertices, [62., 0., 138., 17.]);
+    trim(vertices, [102., 70., 256., 102.]);
+}
+
+fn trim(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], picture: [f32; 4]) {
     let [u, v, ..] = vertices[0][2].map(|v| v * 256.);
     let [edge, end, ..] = vertices[3][2].map(|v| v * 256.);
-    if !matches!(
-        [u, v, edge, end],
-        [62., 0., 138., 17.] | [102., 70., 256., 102.]
-    ) {
+    if [u, v, edge, end] != picture {
         return;
     }
     let right = vertices[3][0][0];
@@ -292,10 +294,6 @@ pub fn outfit<const GEAR: bool>(
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
     use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
-    // The shopkeeper's speech box is still there as the page comes in.
-    if !GEAR && crate::ui::fit_caption(aspect, regs, vs, vertices) {
-        return;
-    }
     if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
@@ -323,7 +321,7 @@ pub fn outfit<const GEAR: bool>(
     if x >= 221. || !attribute_quad(x, y, right, bottom, z, dim) {
         return;
     }
-    position_bars(aspect, vertices, true);
+    position_bars(aspect, vertices, Beside::Fitting);
     hand_over(aspect, regs, vertices);
 }
 
@@ -331,9 +329,29 @@ fn attribute_quad(x: f32, y: f32, right: f32, bottom: f32, z: f32, dim: u32) -> 
     x < right
         && y >= 36.
         && bottom <= 218.
-        && (z == 35. / 256. || z == 40. / 256.)
+        // What a skill would take from a gauge blinks just above it, at 34.
+        && matches!(z * 256., 34. | 35. | 40.)
         && matches!(dim, 0x00400020 | 0x00400040 | 0x01000100)
 }
+
+// The art can span several textures and tiles, about a single origin. A tile
+// that ends inside the atlas has another one right behind it, and a sample
+// that falls on its end would read that one: a line along the join. Make
+// those ends exclusive.
+fn portrait(aspect: f32, vertices: &mut [[zakuro_gpu::shader::Vec4; 16]]) {
+    let ends = vertices[3][2];
+    for v in vertices {
+        for side in 0..2 {
+            if ends[side] > 0. && ends[side] < 1. && v[2][side] == ends[side] {
+                v[2][side] = ends[side] - TILE_END;
+            }
+        }
+        v[0][0] = 400. + (v[0][0] - 400.) * BASE / aspect;
+    }
+}
+
+/// A 32nd of a texel: more than the rounding, and less than can be seen.
+const TILE_END: f32 = 1. / 8192.;
 
 // Transform the individual profile primitives before blending. Angel's
 // left wing starts at x124, under the name and the HP/MP and affinity
@@ -368,29 +386,76 @@ pub fn profile<const BOOK: bool>(
         if right - x == 7. && bottom - y == 10. && v * 256. == 90. && matches!(u * 256., 1. | 8.) {
             return;
         }
-        // A short tile packed below the first column can end inside
-        // the atlas. At 2x a sample center can coincide with that end,
-        // reading a texel outside the wing. Make only its U end exclusive.
-        let [edge, end, ..] = vertices[3][2];
-        if u == 0. && v > 0. && end == 1. && edge > 0. && edge < 1. {
-            for a in vertices.iter_mut() {
-                if a[2][0] == edge {
-                    a[2][0] = edge.next_down();
-                }
-            }
-        }
-        // Use a single origin even when the art spans several textures.
-        for v in vertices {
-            v[0][0] = 400. + (v[0][0] - 400.) * BASE / aspect;
-        }
+        portrait(aspect, vertices);
         return;
     }
     if !attribute_quad(x, y, right, bottom, z, dim) {
         return;
     }
-    position_bars(aspect, vertices, false);
+    position_bars(aspect, vertices, Beside::Sheet);
     if !BOOK {
         hand_over(aspect, regs, vertices);
+    }
+}
+
+/// A demon's page after its level went up. The message covers the last of its
+/// five stats, so they stand beside the gauges, with the skills below them.
+pub fn lesson(
+    aspect: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+    if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
+        return;
+    }
+    crate::ui::bars::drawn();
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
+    let dim = regs[REG_TEXTURE0_DIMENSIONS];
+    if z == 125. / 256. {
+        portrait(aspect, vertices);
+    } else if attribute_quad(x, y, right, bottom, z, dim) {
+        position_bars(aspect, vertices, Beside::Lesson);
+        hand_over(aspect, regs, vertices);
+    }
+}
+
+thread_local! {
+    /// How far the plates of a new level are gathered in the middle.
+    static GATHERED: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
+}
+
+pub fn gather(part: f32) {
+    GATHERED.set(part);
+}
+
+/// Flynn's page while points are given out. The cursor and the clicks are on
+/// the canvas, which is the middle of a wide screen, so his plates go there
+/// and get their own width back. No other screen changes any of it.
+pub fn level(
+    aspect: f32,
+    _: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    let part = GATHERED.get();
+    let wide = crate::ui::extent(aspect).0 as f32;
+    if part <= 0. || wide <= 1280. || vertices.len() != 4 {
+        return;
+    }
+    let depth = vertices[0][0][2] * 256.;
+    if vs.float_uniforms[1] != [-0.005, 0., 0., 1.] || !matches!(depth, 40. | 34. | 35.) {
+        return;
+    }
+    trim_plate(vertices);
+    // So does the end of the plate with the experience he needs.
+    trim(vertices, [132., 17., 138., 34.]);
+    for v in vertices {
+        let x = &mut v[0][0];
+        let middle = (*x * 3.2 + (wide - 1280.) / 2.) * 400. / wide;
+        *x += (middle - *x) * part;
     }
 }
 
@@ -399,7 +464,13 @@ fn hand_over(aspect: f32, regs: &[u32], vertices: &mut [[zakuro_gpu::shader::Vec
     use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
     let dim = regs[REG_TEXTURE0_DIMENSIONS];
     let textured = regs[REG_TEXTURE_CONFIG] & 1 != 0;
-    if crate::ui::bars::take(|| bar_piece(aspect, dim, textured, vertices)) {
+    // One is what the color behind it counts then.
+    let blend = regs.get(zakuro_gpu::registers::REG_BLEND_FUNC);
+    let adds = blend.is_some_and(|b| b >> 20 & 15 == 1);
+    if crate::ui::bars::take(|| {
+        let piece = bar_piece(aspect, dim, textured, vertices)?;
+        Some(crate::ui::bars::Piece { adds, ..piece })
+    }) {
         let corner = vertices[0][0];
         vertices.iter_mut().for_each(|v| v[0] = corner);
     }
@@ -438,17 +509,33 @@ fn bar_piece(
         area: [l, t, r, b],
         from,
         colors: std::array::from_fn(|i| vertices[i][1]),
+        adds: false,
     })
 }
 
 // Logical coordinates share the same 1280 x 720 safe area as the ledger.
 // Leave the native name band or Macca total above both groups even when
 // the top of the viewport lies outside that safe area on a taller display.
-fn position_bars(aspect: f32, vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], comparison: bool) {
+/// What the stats and gauges stand above.
+#[derive(Clone, Copy, PartialEq)]
+enum Beside {
+    Sheet,
+    Fitting,
+    Lesson,
+}
+
+fn position_bars(aspect: f32, vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], place: Beside) {
+    let comparison = place == Beside::Fitting;
     let (w, h) = crate::ui::extent(aspect);
+    let lesson = crate::ui::lesson_sheet(h as i32);
     let (w, h) = (w as f32, h as f32);
     let top = (720. - h) * 0.5;
-    let (line, weapon_y, end, vitals_w, stats_w, stats_x, stats_src) = if comparison {
+    let (line, weapon_y, end, vitals_w, stats_w, stats_x, stats_src) = if place == Beside::Lesson {
+        // Up to the portrait, with the change of each stat behind it.
+        let end = lesson[1] as f32 - 4.;
+        let wide = lesson[2] as f32;
+        (36., end + 2., end, 336., wide - 350., 342., 238.)
+    } else if comparison {
         // The fitting list and the native preview end at x690. Leave the
         // adjacent Current equipment overlay and the model in guest space.
         (
@@ -623,6 +710,16 @@ mod profile_tests {
     }
 
     #[test]
+    fn what_a_skill_takes_blinks_on_its_gauge() {
+        for aspect in [TALL, WIDE, ULTRA] {
+            let bar = [171., 75., 184., 79.];
+            let [gauge, blink] = [35., 34.].map(|z| draw(aspect, bar, z, [230., 39.], true));
+            assert_eq!(gauge, blink);
+            assert_ne!(blink, bar);
+        }
+    }
+
+    #[test]
     fn result_arrows_stay_with_caption_and_wing_tiles_stay_together() {
         for aspect in [TALL, WIDE, ULTRA] {
             for (x, u) in [(17., 1.), (80., 8.)] {
@@ -648,6 +745,8 @@ mod profile_tests {
         for (x, y, w, h, u, v) in [
             (124., -12., 32., 50., 0., 206.),
             (156., -12., 56., 206., 0., 0.),
+            // Lham Dearg's hand, and the empty column of his body behind it.
+            (131., 60., 27., 79., 24., 0.),
             (144., -16., 256., 256., 0., 0.),
         ] {
             let mut quad = [[[0.; 4]; 16]; 4];
@@ -661,9 +760,11 @@ mod profile_tests {
             profile::<false>(WIDE, &regs, &vs, &mut quad);
             for (mut before, after) in original.into_iter().zip(quad) {
                 before[0][0] = 400. + (before[0][0] - 400.) * BASE / WIDE;
-                if v == 206. && before[2][0] == 32. / 256. {
-                    assert_eq!((after[2][0] * 256.).floor(), 31.);
-                    before[2][0] = before[2][0].next_down();
+                for (side, end) in [(u + w) / 256., (v + h) / 256.].into_iter().enumerate() {
+                    if end < 1. && before[2][side] == end {
+                        assert_eq!((after[2][side] * 256.).floor(), end * 256. - 1.);
+                        before[2][side] -= TILE_END;
+                    }
                 }
                 assert_eq!(before, after);
             }
@@ -768,7 +869,7 @@ mod profile_tests {
                     ];
                     v[2][0] = if left { 8. / 256. } else { 210. / 256. };
                 }
-                position_bars(aspect, &mut quad, true);
+                position_bars(aspect, &mut quad, Beside::Fitting);
                 if right <= -22. {
                     assert_eq!(quad[0][0][0], quad[3][0][0]);
                     continue;
@@ -781,6 +882,72 @@ mod profile_tests {
             }
         }
     }
+    #[test]
+    fn a_demons_new_stats_all_stand_between_its_name_and_its_skills() {
+        let mut regs = [0; 0x100];
+        regs[REG_TEXTURE_CONFIG] = 1;
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        for aspect in [1.6, TALL, WIDE, ULTRA] {
+            let (w, h) = crate::ui::extent(aspect);
+            let (w, h) = (w as f32, h as f32);
+            let [_, sheet, wide, tall] = crate::ui::lesson_sheet(h as i32);
+            let name = (720. - h) / 2. + h * 35. / 240.;
+            // The box with the message begins at this line.
+            assert!((sheet + tall) as f32 <= (720. - h) / 2. + h * 0.75 + 0.5);
+            let place = |[x, y, r, b]: [f32; 4]| {
+                let mut quad = [[[0.; 4]; 16]; 4];
+                for (i, v) in quad.iter_mut().enumerate() {
+                    let [x, y] = [[x, r][i % 2], [y, b][i / 2]];
+                    v[0] = [x, y, 40. / 256., 1.];
+                }
+                lesson(aspect, &regs, &vs, &mut quad);
+                let at = |i: usize| {
+                    [
+                        quad[i][0][0] * w / 400. - (w - 1280.) / 2.,
+                        quad[i][0][1] * h / 240. - (h - 720.) / 2.,
+                    ]
+                };
+                [at(0), at(3)]
+            };
+            let affinities = place([8., 83., 162., 115.]);
+            let mut above = name;
+            for y in [115., 131., 147., 163., 179.] {
+                let [[l, t], [_, b]] = place([-22., y, 180., y + 17.]);
+                assert!(l >= affinities[1][0] && t >= above, "{aspect} {y}");
+                above = b - 2.;
+                let [_, [change, _]] = place([181., y, 216., y + 14.]);
+                assert!(change <= wide as f32, "{aspect} {change}");
+            }
+            assert!(above + 2. <= sheet as f32 && affinities[1][1] <= sheet as f32);
+        }
+    }
+    #[test]
+    fn a_new_level_is_where_its_cursor_is_on_every_screen() {
+        let mut vs = ShaderUnit::new();
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        for aspect in [1.6, TALL, WIDE, ULTRA] {
+            let place = |part: f32, z: f32| {
+                gather(part);
+                let mut quad = [[[0.; 4]; 16]; 4];
+                for (i, v) in quad.iter_mut().enumerate() {
+                    v[0] = [[48., 180.][i % 2], [115., 132.][i / 2], z / 256., 1.];
+                }
+                level(aspect, &[], &vs, &mut quad);
+                [quad[0][0][0], quad[3][0][0]]
+            };
+            assert_eq!(place(0., 40.), [48., 180.]);
+            assert_eq!(place(1., 125.), [48., 180.]);
+            let w = crate::ui::extent(aspect).0 as f32;
+            for (x, own) in place(1., 40.).into_iter().zip([48., 180.]) {
+                let on_canvas = x * w / 400. - (w - 1280.) / 2.;
+                assert!((on_canvas - own * 3.2).abs() < 0.01, "{aspect} {on_canvas}");
+            }
+        }
+        gather(0.);
+    }
+
     #[test]
     fn stat_plate_clears_mp_and_contains_untextured_fill() {
         for aspect in [TALL, WIDE, ULTRA] {

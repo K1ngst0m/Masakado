@@ -121,7 +121,7 @@ impl Art {
         let mut word = atlas.layer("battlelow", 3, 2)?.clone();
         let ring = crate::iv_art::tint(atlas.layer("battlelow", 3, 6)?.clone(), [114, 224, 39]);
         crate::iv_art::tint_vertical(&mut word, [114, 224, 39], [180, 255, 130]);
-        let scale = if atlas.hd_cards() { 2 } else { 1 };
+        let scale = atlas.card_scale();
         let mut mask = Pixmap::new(77 * scale, 169 * scale)?;
         crate::iv_art::blit(
             &mut mask,
@@ -222,17 +222,23 @@ impl Art {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    #[test]
-    fn brightening_is_clipped_below_the_vitals() {
+
+    /// Lights the whole portrait.
+    pub(crate) fn plain_art() -> Art {
         let mut white = Pixmap::new(77, 169).unwrap();
         white.fill(tiny_skia::Color::WHITE);
-        let art = Art {
+        Art {
             word: picture(&white),
             ring: picture(&white),
             mask: white,
-        };
+        }
+    }
+
+    #[test]
+    fn brightening_is_clipped_below_the_vitals() {
+        let art = plain_art();
         let mut card = Pixmap::new(77, 128).unwrap();
         card.fill(tiny_skia::Color::BLACK);
         let header = card.data()[..39 * 77 * 4].to_vec();

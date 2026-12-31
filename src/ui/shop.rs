@@ -24,12 +24,16 @@ const COUNTER: Lower = Lower {
     wide: 1.7,
     tall: 1.7,
 };
-// Wider than tall, to line up with the stats above it.
+/// Where the black border along the foot of the picture begins. It is as
+/// tall as a row of keys.
+const BORDER: i32 = 657;
+// Wider than tall, to line up with the stats above it. Its help ends where
+// the border begins, and its keys are on that.
 const WARES: Lower = Lower {
     x: 20,
     y: crate::shop::FITTING_TOP,
     wide: 2.09,
-    tall: 1.85,
+    tall: (BORDER - crate::shop::FITTING_TOP) as f32 / 221.,
 };
 
 impl Lower {
@@ -93,6 +97,8 @@ pub(super) struct Reveal {
     tick: u64,
     // Opened from nothing, not from the row that stays during dialogue.
     whole: bool,
+    // Ticks left until it begins to come in.
+    wait: u32,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -117,6 +123,16 @@ impl Page {
 
 impl Reveal {
     const FULL: u32 = 8;
+    /// A whole page takes as long as any other box.
+    const WHOLE: u32 = popup::Popups::BOX;
+
+    fn full(self) -> u32 {
+        if self.whole {
+            Self::WHOLE
+        } else {
+            Self::FULL
+        }
+    }
 
     /// Pass every guest display tick. True while there is a step to repaint.
     pub(super) fn sample(&mut self, view: &View, tick: u64) -> bool {
@@ -124,10 +140,18 @@ impl Reveal {
             View::Shop(v) => Page::of(v),
             _ => Page::Absent,
         };
-        let passed = tick.saturating_sub(self.tick).min(Self::FULL.into()) as u32;
+        let most = self.full() + self.wait;
+        let passed = tick.saturating_sub(self.tick).min(most.into()) as u32;
         self.tick = tick;
         if page != self.page {
             self.whole = self.page == Page::Absent;
+            self.level = self.level.min(Self::FULL);
+            // The menu before a list is still leaving.
+            self.wait = match view {
+                _ if !self.whole => 0,
+                View::Shop(v) if v.tag == "shop_appraise" => 4,
+                _ => 9,
+            };
             if self.whole || page == Page::Absent {
                 self.level = 0;
             }
@@ -136,7 +160,11 @@ impl Reveal {
         }
         let old = self.level;
         self.level = match page {
-            Page::List => (old + passed).min(Self::FULL),
+            Page::List => {
+                let waited = self.wait.min(passed);
+                self.wait -= waited;
+                (old + passed - waited).min(self.full())
+            }
             _ => old.saturating_sub(passed),
         };
         old != self.level
@@ -145,7 +173,7 @@ impl Reveal {
     fn level(self, page: Page) -> u32 {
         match page {
             _ if page == self.page => self.level,
-            Page::List => Self::FULL,
+            Page::List => self.full(),
             _ => 0,
         }
     }
@@ -154,6 +182,79 @@ impl Reveal {
 fn x_end(o: Lower) -> i32 {
     let [x, _, w, _] = o.at(0., 0., 320., 1.);
     x + w
+}
+
+/// The light on the red edge of a raised row, which runs from right to left,
+/// in pixels and ticks of the lower screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Glint {
+    long: f32,
+    start: f32,
+    step: f32,
+    cycle: u64,
+}
+
+impl Glint {
+    const fn new(long: f32, start: f32, step: f32, cycle: u64) -> Self {
+        Self {
+            long,
+            start,
+            step,
+            cycle,
+        }
+    }
+    pub const LIST: Self = Self::new(290., 330., 4.5, 82);
+    /// Two lists side by side.
+    pub const COLUMN: Self = Self::new(156., 330., 4.5, 82);
+    pub const SORT: Self = Self::new(132., 161., 2.32, 82);
+    /// The lists over the cards in a battle.
+    pub const BATTLE: Self = Self::new(156., 190., 2.9, 82);
+    /// The shops take longer.
+    pub const SHOP: Self = Self::new(290., 330., 2.9, 128);
+
+    /// How much of the screen one of those pixels takes on an edge this long.
+    pub fn scale(self, w: i32) -> f32 {
+        w as f32 / self.long
+    }
+
+    /// Where the middle of the light is.
+    fn at(self, tick: u64) -> f32 {
+        self.start - self.step * (tick % self.cycle) as f32
+    }
+}
+
+/// How strong it is this many of those pixels off its middle.
+fn glow(far: f32) -> f32 {
+    let far = (far.abs() / 29.).min(1.);
+    (1. - far + ((far * std::f32::consts::PI).cos() + 1.) / 2.) / 2.
+}
+
+#[test]
+fn the_light_is_that_of_the_lower_screen() {
+    for g in [
+        Glint::LIST,
+        Glint::COLUMN,
+        Glint::SORT,
+        Glint::BATTLE,
+        Glint::SHOP,
+    ] {
+        // It has left the row when it starts over.
+        assert!(g.at(0) - 29. >= g.long);
+        assert!(g.at(g.cycle - 1) <= -26.);
+        assert_eq!(g.at(g.cycle), g.at(0));
+    }
+    // As recorded there.
+    for (far, seen) in [
+        (0., 255.),
+        (3., 239.),
+        (7., 207.),
+        (14., 134.),
+        (21., 56.),
+        (26., 16.),
+    ] {
+        assert!((glow(far) * 255. - seen).abs() < 3., "{far}");
+    }
+    assert_eq!((glow(29.), glow(-40.)), (0., 0.));
 }
 
 impl Ui {
@@ -431,14 +532,13 @@ impl Ui {
 
     // The red edge of a raised row, with the light that runs along it from
     // right to left. `wide` is how much a pixel of the lower screen takes.
-    pub(super) fn shine(&mut self, [x, y, w, h]: Box2, wide: f32) {
+    pub(super) fn shine(&mut self, [x, y, w, h]: Box2, wide: f32, glint: Glint) {
+        let center = glint.at(self.tick);
         self.rect([x, y, w, h], 0xcd0000, 255);
-        let center = 330. - 2.9 * (self.tick % 128) as f32;
         for dx in 0..w {
-            let far = (dx as f32 / wide - center).abs() / 30.;
-            if far < 1. {
-                let light = (far * std::f32::consts::FRAC_PI_2).cos();
-                self.rect([x + dx, y, 1, h], 0xffffff, (light * 250.) as u8);
+            let light = (glow(dx as f32 / wide - center) * 255.).round() as u8;
+            if light > 0 {
+                self.rect([x + dx, y, 1, h], 0xffffff, light);
             }
         }
     }
@@ -446,7 +546,7 @@ impl Ui {
     pub(super) fn shop_shine(&mut self, v: &crate::shop::Shop, alone: bool) {
         let Some((o, top)) = raised(v) else { return };
         let [x, y, w, h] = o.at(4., top + 19., 294., top + 21.);
-        self.shine([x, y, w, h], o.wide);
+        self.shine([x, y, w, h], o.wide, Glint::SHOP);
         if alone {
             let [x, y, w, h] = place([x, y, w, h], self.canvas.zoom);
             self.damage = Some([[x, y, x + w, y + h].map(|v| v as u32)]);
@@ -473,9 +573,9 @@ impl Ui {
         }
         let o = sheet(v).0;
         let area = self.frame_wares(o);
-        let whole = self.reveal.whole && level < Reveal::FULL;
+        let whole = self.reveal.whole;
         let part = if whole {
-            level as f32 / Reveal::FULL as f32
+            level as f32 / Reveal::WHOLE as f32
         } else {
             1.
         };
@@ -621,10 +721,14 @@ impl Ui {
                 at: [x + (w - 422) / 2, y + h + 6, 42],
                 shade: [x, y, w, h],
             };
-            let full = popup::Popups::PAGE;
+            let full = popup::Popups::BOX;
             let part = self.popups.menu.level(true, full) as f32 / full as f32;
             self.rect(hung.shade, INK, (104. * part) as u8);
+            let first = self.hits.len();
             self.slide_in(hung.area(), part, |ui| ui.hung_menu(&hung));
+            if v.keys.is_empty() {
+                self.hits.truncate(first);
+            }
             // Beside the question, which reaches down to the speaker.
             let [x, y, step] = hung.at;
             let foot = y + 36 + step * menu.rows.len() as i32;
@@ -648,7 +752,9 @@ impl Ui {
         let start = if v.fitting { 41. } else { 21. };
         self.lower_paper(o, start, first, &columns[..1 + usize::from(v.fitting)]);
         let list = v.tag == "shop_list";
-        for (i, item) in v.items.iter().enumerate().filter(|&(i, _)| i != v.row) {
+        // No row is raised behind the box that sorts them.
+        let up = (v.tag != "shop_sort").then_some(v.row);
+        for (i, item) in v.items.iter().enumerate().filter(|&(i, _)| Some(i) != up) {
             let top = first + 16. * i as f32;
             self.ware(o, top, item, v, Ware::Shelf);
             if list {
@@ -656,7 +762,7 @@ impl Ui {
                     .push((o.at(4., top, 294., top + 16.), Intent::Move(v.start + i)));
             }
         }
-        if let Some(item) = v.items.get(v.row) {
+        if let Some(item) = up.and_then(|row| v.items.get(row)) {
             let top = first + 16. * v.row as f32;
             let b = self.lower_raise(o, top - 4.);
             self.shop_shine(v, false);
@@ -674,25 +780,22 @@ impl Ui {
                 action.1 = if v.sale { "Sell" } else { "Buy" };
             }
         }
-        self.page_keys([x, y + h, w], &keys);
+        if v.fitting {
+            self.border_keys([x, y + h, w], &keys);
+        } else {
+            self.page_keys([x, y + h, w], &keys);
+        }
         if let Some(q) = v.quote {
             let hung = o.down(first - 44. + 16. * v.row as f32);
             self.popups.counted = Some((hung, q));
         }
-        self.ware_count(o, y + h + 6, v);
+        self.ware_count(o, y + h + if v.fitting { 4 } else { 6 }, v);
         if let Some(menu) = &v.menu {
             let [x, y, w, h] = o.at(0., 0., 320., 188.);
-            // The rows drop in one after another.
-            let level = self.popups.menu.level(true, popup::Popups::SORT) as f32;
-            let hung = popup::Hung {
-                menu: menu.clone(),
-                at: [x + (w - 422) / 2, y + 60, 41],
-                shade: [x, y, w, h],
-            };
-            let head = (y + 60 + 36) as f32;
-            let shown = |y: f32| popup::dropped(level, head, 41., menu.rows.len(), y);
-            self.rect(hung.shade, INK, (150. * (level / 4.).min(1.)) as u8);
-            self.popup(hung.area(), 0., shown, |ui| ui.hung_menu(&hung));
+            let [_, head, wide, step] = o.at(97., 26., 223., 42.);
+            let rows: Vec<&str> = menu.rows.iter().map(String::as_str).collect();
+            let at = [x + w / 2, head, wide, step];
+            self.sort_box([x, y, w, h], at, &rows, menu.row, true);
             self.popups.hung = None;
         }
     }
@@ -986,10 +1089,15 @@ impl Ui {
             // Its help hangs from the last row, as wide as the frame.
             let help = y + 48 + m.rows.len() as i32 * step;
             let area = [x + 20, y, 470, help - y + 80];
+            let first = self.hits.len();
             self.enter_page(popup::Kind::Home, area, |ui| {
                 ui.shop_menu(m, x + 44, y + 8, step, Look::Striped);
                 ui.striped_help([x + 40, help, 430], &v.help);
             });
+            // Nothing takes a click before its keys are there.
+            if v.keys.is_empty() {
+                self.hits.truncate(first);
+            }
         }
         self.shop_keys(&v.keys, 1250, 451);
     }
@@ -998,6 +1106,100 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn goods(tag: &'static str, row: usize, sort: Option<usize>) -> crate::shop::Shop {
+        let item = |name: &str| {
+            let mut item = crate::shop::Item::default();
+            item.name = name.into();
+            item.price = 800;
+            item.power = Some(67);
+            item
+        };
+        let rows = [
+            "New Product",
+            "Price",
+            "Alphabetic",
+            "Item Type",
+            "On Hand",
+            "Effect",
+        ];
+        crate::shop::Shop {
+            tag,
+            title: "Sword",
+            fitting: true,
+            row,
+            items: ["Sharp Sword", "Dies Irae", "Cursed Lance"]
+                .map(item)
+                .to_vec(),
+            count: 3,
+            equipped: Some(item("Samurai Sword")),
+            keys: vec![
+                Action(Pad::X, "Sort"),
+                Action(Pad::B, "Back"),
+                Action(Pad::A, "OK"),
+            ],
+            menu: sort.map(|row| crate::shop::Menu {
+                caption: "Sort",
+                row,
+                rows: rows.map(String::from).to_vec(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_fitting_list_ends_at_the_border_and_only_keys_are_on_it() {
+        for zoom in [1., 1.5, 2.] {
+            let mut ui = Ui::new(None, 16. / 9.).unwrap();
+            ui.density(zoom);
+            for (tag, sort) in [("shop_list", None), ("shop_sort", Some(2))] {
+                ui.hints_changed = true;
+                ui.update(&View::Shop(goods(tag, 1, sort)), 1, None);
+                let at = |x: f32, y: f32| {
+                    let p = ui.canvas.pixel((x * zoom) as u32, (y * zoom) as u32);
+                    p.unwrap().alpha()
+                };
+                assert_eq!(at(24., 656.), 255);
+                // Between the last row of the help and the keys, and below.
+                for x in [24., 200., 500., 680.] {
+                    assert_eq!(at(x, 657.4), 0, "{zoom} {x}");
+                    assert_eq!(at(x, 700.), 0);
+                    assert_eq!(at(x, 719.5), 0);
+                }
+                let keys = ui.hits.iter().filter(|h| matches!(h.1, Intent::Key(_)));
+                let keys: Vec<_> = keys.map(|h| h.0).filter(|b| b[3] == 40).collect();
+                assert_eq!(keys.len(), 3);
+                assert!(keys.iter().all(|b| b[1] == 658));
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_chosen_row_of_the_shops_sort_is_raised() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        for (row, sort) in [(0, 0), (1, 0), (2, 0), (1, 3), (1, 5)] {
+            ui.update(
+                &View::Shop(goods("shop_sort", row, Some(sort))),
+                1 + sort as u64,
+                None,
+            );
+            for i in 0..6 {
+                let y = 350 + 29 * i as i32;
+                let tone = |x: u32| ui.canvas.pixel(x, y as u32).unwrap().red();
+                let (beside, inside) = (tone(218), tone(228));
+                if i == sort {
+                    assert_eq!([beside, inside], [0; 2]);
+                } else {
+                    assert!(
+                        beside < 160 && inside > 200,
+                        "{row} {sort} {i} {beside} {inside}"
+                    );
+                }
+                let hit = ui.hit((300. / 1280., y as f32 / 720.), false);
+                assert_eq!(hit, Some(Intent::Move(i)));
+            }
+        }
+    }
 
     #[test]
     fn the_list_fades_once_and_holds_between_steps() {
@@ -1013,15 +1215,19 @@ mod tests {
         assert_eq!(r.level(Page::List), Reveal::FULL);
         assert!(r.sample(&view("shop_open"), 100));
         assert_eq!((r.level(Page::List), r.whole), (0, true));
-        for n in 1..=8 {
-            assert!(r.sample(&view("shop_open"), 100 + n));
+        // The menu before it is gone first.
+        for n in 1..=9 {
+            assert!(!r.sample(&view("shop_open"), 100 + n));
+        }
+        for n in 1..=16 {
+            assert!(r.sample(&view("shop_open"), 109 + n));
             assert_eq!(r.level(Page::List), n as u32);
         }
         for tag in ["shop_list", "shop_open", "shop_quantity", "shop_open"] {
-            assert!(!r.sample(&view(tag), 110));
-            assert_eq!(r.level(Page::List), Reveal::FULL);
+            assert!(!r.sample(&view(tag), 130));
+            assert_eq!(r.level(Page::List), Reveal::WHOLE);
         }
-        assert!(r.sample(&view("shop_message"), 111));
+        assert!(r.sample(&view("shop_message"), 131));
         assert_eq!(r.level(Page::Row), Reveal::FULL);
         assert!(r.sample(&view("shop_buy"), 200));
         assert_eq!(r.level(Page::Row), 0);

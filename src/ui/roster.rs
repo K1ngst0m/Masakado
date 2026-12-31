@@ -8,30 +8,12 @@ use crate::{
 
 /// What is left of a card's parts while it cannot be chosen.
 const FADED: f32 = 0.5;
-
-// The guest pages large cards after twelve slots. The single-screen
-// sheets show all unlocked slots. Reserve clickable space for trailing
-// empty rows without making the occupied rows needlessly small.
-pub(super) fn stock_bands(order: &[Option<u8>], height: i32, limit: i32) -> [(i32, i32); 6] {
-    let rows = order.len().div_ceil(4).max(1) as i32;
-    let occupied = order
-        .iter()
-        .rposition(Option::is_some)
-        .map_or(0, |i| (i / 4 + 1) as i32);
-    let mut filled = (height / rows).min(limit);
-    let mut empty = filled;
-    if rows > 3 && occupied > 0 && occupied < rows && limit * rows > height {
-        filled = ((height - 20 * (rows - occupied)) / occupied).min(limit);
-        empty = (height - filled * occupied) / (rows - occupied);
-    }
-    let mut y = 0;
-    std::array::from_fn(|i| {
-        let step = if (i as i32) < occupied { filled } else { empty };
-        let top = y;
-        y += step;
-        (top, step)
-    })
-}
+/// The light left, of 255, on the portrait of one that has fallen, and the
+/// red of its name: in full, and on a card that cannot be chosen. There the
+/// lower screen has (165, 60, 57), which would be lost on our darker cards.
+const FALLEN: u8 = 85;
+const FALLEN_NAME: u32 = 0xde0c10;
+const FALLEN_FADED: u32 = 0xe2504c;
 
 impl Hero {
     // Pulinpa persists through both damage rolls. IV replaces it with
@@ -220,24 +202,39 @@ impl Ui {
             self.iv_number([348, y + 3, 90, h - 6], 0xffa000, &format!("{n}/{cap}"), 0.);
         }
     }
+    /// The arrows at both ends of the stock's band while it has another page.
+    pub(super) fn page_arrows(&mut self, g: &Stock, [x, y, w, h]: Box2, part: f32, live: bool) {
+        if !g.paged() {
+            return;
+        }
+        let wide = h * 18 / 10;
+        let other = if g.page == 0 { 12 } else { 0 };
+        for (left, index, column) in [(x, 36, 0), (x + w - wide, 37, 3)] {
+            let area = [left, y, wide, h];
+            self.art
+                .sprite(&mut self.canvas, "partypanel", 0, index, area, part);
+            let cell = Cell::Stock((other + column).min(g.capacity - 1));
+            if live && crate::controls::focusable(g, cell) {
+                self.hits.push((area, Intent::Roster(cell)));
+            }
+        }
+    }
     pub(super) fn unit_eye(&mut self, h: &Hero, b: Box2) {
         self.unit_eye_at(h, b, 1.)
     }
     fn unit_eye_at(&mut self, h: &Hero, b: Box2, opacity: f32) {
-        let tone = h.tint(self.conditions.visible);
-        if tone.is_some() || h.hp == 0 {
+        let tone = if h.hp == 0 {
+            Some([FALLEN; 3])
+        } else {
+            h.tint(self.conditions.visible)
+        };
+        if let Some(tone) = tone {
             self.eye.fill(tiny_skia::Color::TRANSPARENT);
             let area = [0, 0, self.eye.width() as i32, self.eye.height() as i32];
             self.art.eye(&mut self.eye, h.species, area, 1.);
             for p in self.eye.data_mut().chunks_exact_mut(4) {
-                if h.hp == 0 {
-                    let gray =
-                        ((u16::from(p[0]) + 2 * u16::from(p[1]) + u16::from(p[2])) / 6) as u8;
-                    p[..3].fill(gray);
-                } else if let Some(tone) = tone {
-                    for (c, weight) in p[..3].iter_mut().zip(tone) {
-                        *c = ((u16::from(*c) * u16::from(weight) + 127) / 255) as u8;
-                    }
+                for (c, weight) in p[..3].iter_mut().zip(tone) {
+                    *c = ((u16::from(*c) * u16::from(weight) + 127) / 255) as u8;
                 }
             }
             crate::iv_art::blit(&mut self.canvas, &self.eye, b, opacity);
@@ -258,9 +255,16 @@ impl Ui {
         let deployed = g.deployed(cell);
         let dim = !source && g.dimmed & (1 << cell.index()) != 0;
         let compact = g.compact || h < 58;
-        let glow = if source {
+        // Nothing but the light is on it while the item or the skill works.
+        let care = g.care.as_ref().filter(|_| !matches!(g.phase, 19 | 20));
+        // One that was taken up to be moved is as green, but has no frame.
+        // Whoever has the turn has one, and is not green for changing places.
+        let taken = care.is_some_and(|care| source && care.caster != Some(cell));
+        let picked = care.is_some() && (selected || taken || g.group_target(cell));
+        let change = care.map_or([0; 2], |care| care.change(cell));
+        let glow = if source && g.care.is_none() {
             Some((0xffff49, 151))
-        } else if selected {
+        } else if selected && g.care.is_none() {
             // Pale, inside the green rim.
             Some((0xffffb4, 235))
         } else {
@@ -273,20 +277,28 @@ impl Ui {
             // Its parts are half gone while it cannot be chosen, and all of
             // them are while the menu's buttons have the focus.
             let faded = resting || dim && !in_range;
-            if compact {
+            if compact && w > 160 {
+                self.pocket_card(area, u, deployed, glow, faded, change);
+            } else if compact {
                 self.art
                     .sprite(&mut self.canvas, "partypanel", 2, 1, area, 1.);
-                self.small_roster_card(area, u, deployed, glow);
+                if picked && !dim {
+                    self.green_card(area, false);
+                }
+                self.small_roster_card(area, u, deployed, glow, change);
             } else {
-                self.large_roster_card(area, u, deployed, glow, faded);
+                let green = picked && !faded;
+                self.large_roster_card(area, u, deployed, (glow, green), faded, change);
             }
             if dim {
                 if in_range {
                     self.rect(area, 0x767676, 85);
-                } else if compact {
+                } else if compact && w <= 160 {
                     self.rect(area, 0x767676, 145);
                 }
-                if selected {
+                if picked && !in_range {
+                    self.green_card(area, true);
+                } else if selected && g.care.is_none() {
                     self.rect(area, 0xa6ff23, 85);
                 }
             }
@@ -296,7 +308,9 @@ impl Ui {
             }
         } else {
             self.rect(area, 0xffffff, 128);
-            if source || selected {
+            if picked {
+                self.green_card(area, true);
+            } else if (source || selected) && g.care.is_none() {
                 let color = if source { 0xffff49 } else { 0xa3ff20 };
                 self.rect(area, color, 165);
             }
@@ -309,11 +323,11 @@ impl Ui {
                     0,
                     if compact { 77 } else { 14 },
                     [x + (w - width) / 2, y + (h - height) / 2, width, height],
-                    1.,
+                    if compact && resting { 0.8 } else { 1. },
                 );
             }
         }
-        if source {
+        if source && g.care.is_none() {
             // The source is committed, even if it was an empty party slot.
             self.roster_edge(area, 0xffff87);
         }
@@ -364,8 +378,9 @@ impl Ui {
         [x, y, w, h]: Box2,
         u: &Hero,
         deployed: bool,
-        glow: Option<(u32, u8)>,
+        (glow, green): (Option<(u32, u8)>, bool),
         faded: bool,
+        change: [i32; 2],
     ) {
         let part = if faded { FADED } else { 1. };
         let k = (w as f32 / 77.).min(h as f32 / 39.);
@@ -381,7 +396,7 @@ impl Ui {
         // The lower screen's reach over the light panel. Here they fit
         // beside it, with the same room on either side.
         let left = 2 * eye[0] + eye[2] - x;
-        let edge = px(1.).max(1);
+        let edge = care::card_edge([x, y, w, h]);
         let well = [left, y + head, x + w - edge - left, h - head - edge];
         for j in 0..well[3] {
             let light = (200 + 40 * j / well[3].max(1)) as u32;
@@ -399,13 +414,21 @@ impl Ui {
         ] {
             self.rect(b, 0x101410, (255. * part) as u8);
         }
+        if green {
+            self.green_card([x, y, w, h], false);
+        }
         let ink = if faded { 0xadaaad } else { 0xffffff };
+        let called = match (u.knocked_out(), faded) {
+            (true, true) => FALLEN_FADED,
+            (true, false) => FALLEN_NAME,
+            _ => ink,
+        };
         let name = px(9.5).clamp(18, 28);
         let title = [x + 2, y + (head - name) / 2, w - 4, name];
         if w > 160 {
-            self.iv_strike(title, ink, &u.name, 0.5, ink::Strike::Text, 1.);
+            self.iv_strike(title, called, &u.name, 0.5, ink::Strike::Text, 1.);
         } else {
-            self.iv_name(title, ink, &u.name, 0.5);
+            self.iv_name(title, called, &u.name, 0.5);
         }
         self.unit_eye_at(
             u,
@@ -416,19 +439,21 @@ impl Ui {
                 _ => 1.,
             },
         );
-        self.art
-            .sprite(&mut self.canvas, "partypanel", 0, 64, eye, part);
+        self.eye_frame(u, eye, part);
         // The level, between the name and the eyes.
         let size = px(9.).min(eye[1] - well[1]);
         let top = well[1] + (eye[1] - well[1] - size) / 2;
         if let Some(icon) = u.badge(self.conditions.visible) {
+            // It is taller than the level, and may reach over the name's bar.
+            let side = px(12.).min(eye[1] - y - name);
+            let high = well[1] + (eye[1] - well[1] - side) / 2;
             self.art.sprite(
                 &mut self.canvas,
                 "icon",
                 0,
                 icon,
-                [eye[0], top, size, size],
-                1.,
+                [eye[0], high, side, side],
+                if faded { 0.7 } else { 1. },
             );
         } else {
             let d = px(6.);
@@ -493,12 +518,104 @@ impl Ui {
                     if faded { 0.7 } else { 1. },
                 );
             }
+            let gauge = [from + px(9.), y + px(5.), room, px(7.) - px(5.)];
+            let part = if faded { 0.7 } else { 1. };
+            self.gauge_change(gauge, [value, max], change[i], part);
             self.outlined_number(
                 [to - px(0.5), y - px(3.), px(10.)],
                 value,
                 low,
                 if faded { 0.86 } else { 1. },
             );
+        }
+    }
+
+    /// The frame of a portrait, as dark as the picture in it.
+    fn eye_frame(&mut self, u: &Hero, eye: Box2, part: f32) {
+        if u.hp != 0 {
+            self.art
+                .sprite(&mut self.canvas, "partypanel", 0, 64, eye, part);
+        } else if let Some(frame) = self.art.layer("partypanel", 0, 64) {
+            let mut frame = frame.clone();
+            for p in frame.data_mut().chunks_exact_mut(4) {
+                for c in &mut p[..3] {
+                    *c = ((u16::from(*c) * u16::from(FALLEN) + 127) / 255) as u8;
+                }
+            }
+            crate::iv_art::blit(&mut self.canvas, &frame, eye, part);
+        }
+    }
+
+    /// The lower screen's small card of 70 by 18, with a portrait, the level
+    /// and two gauges. The room a wider one has over goes to the gauges.
+    fn pocket_card(
+        &mut self,
+        [x, y, w, h]: Box2,
+        u: &Hero,
+        deployed: bool,
+        glow: Option<(u32, u8)>,
+        faded: bool,
+        change: [i32; 2],
+    ) {
+        let px = |v: f32| (v * h as f32 / 18.).round() as i32;
+        let part = if faded { FADED } else { 1. };
+        self.rect([x, y, w, h], 0xffffff, if faded { 92 } else { 235 });
+        if let Some((color, alpha)) = glow {
+            self.rect([x, y, w, h], color, alpha);
+        }
+        let eye = [x + px(7.), y, px(32.), px(16.)];
+        self.unit_eye_at(
+            u,
+            eye,
+            match (faded, deployed) {
+                (true, true) => 0.42,
+                (true, false) => 0.66,
+                _ => 1.,
+            },
+        );
+        self.eye_frame(u, eye, part);
+        let spare = w - px(70.);
+        if deployed {
+            let word = [x + px(29.) + spare / 2, y, px(42.), px(20.)];
+            self.art
+                .sprite(&mut self.canvas, "partypanel", 0, 75, word, 0.85);
+            return;
+        }
+        if let Some(icon) = u.badge(self.conditions.visible) {
+            let side = px(12.);
+            let part = if faded { 0.7 } else { 1. };
+            self.art
+                .sprite(&mut self.canvas, "icon", 0, icon, [x, y, side, side], part);
+        }
+        let right = x + w - px(1.);
+        let plate = [right - px(26.), y + px(1.), px(26.), px(9.)];
+        self.art
+            .sprite(&mut self.canvas, "partypanel", 0, 63, plate, part);
+        let ink = if faded { 0x5a595a } else { 0 };
+        let level = [plate[0], plate[1] + px(0.5), plate[2] - px(2.), px(8.)];
+        self.iv_number(level, ink, &u.level.to_string(), 1.);
+        // Both gauges share one black strip, which reaches over the portrait.
+        let left = x + px(35.);
+        let strip = [left, y + px(12.), right - left, px(17.) - px(12.)];
+        self.rect(strip, 0, (255. * part) as u8);
+        let room = right - left - 2 * px(1.);
+        for (i, (value, max)) in [(u.hp, u.max_hp), (u.mp, u.max_mp)].into_iter().enumerate() {
+            let low = i == 0 && crate::pages::low_hp(value, max);
+            let top = y + px(13. + 2. * i as f32);
+            let gauge = [left + px(1.), top, room, y + px(14. + 2. * i as f32) - top];
+            let full = room * i32::from(value.min(max)) / i32::from(max.max(1));
+            if full > 0 {
+                let index = match (i, low) {
+                    (_, true) => 7,
+                    (0, _) => 5,
+                    _ => 9,
+                };
+                let fill = [gauge[0], top, full, gauge[3]];
+                let part = if faded { 0.7 } else { 1. };
+                self.art
+                    .sprite(&mut self.canvas, "partypanel", 0, index, fill, part);
+            }
+            self.gauge_change(gauge, [value, max], change[i], part);
         }
     }
 
@@ -526,30 +643,16 @@ impl Ui {
         u: &Hero,
         deployed: bool,
         glow: Option<(u32, u8)>,
+        change: [i32; 2],
     ) {
         if let Some((color, alpha)) = glow {
             self.rect([x, y, w, h], color, alpha);
         }
-        if w > 160 && h >= 60 {
-            self.camp_compact([x, y, w, h], u, deployed);
-            return;
-        }
-        let eye = (h - 4).min(if w > 160 { 38 } else { 30 });
+        let eye = (h - 4).min(30);
         self.unit_eye(u, [x + 2, y + (h - eye) / 2, eye * 2, eye]);
         let left = x + eye * 2 + 3;
         let right = x + w - 4;
-        let l = if w > 160 {
-            let end = right - 86;
-            self.iv_name(
-                [left + 3, y + (h - 24) / 2, end - left - 6, 24],
-                0,
-                &u.name,
-                0.,
-            );
-            end
-        } else {
-            left
-        };
+        let l = left;
         if deployed {
             self.roster_party_label([l, y, right - l, h]);
             return;
@@ -557,18 +660,20 @@ impl Ui {
         let d = (h - 12).clamp(14, 21);
         let y0 = y + (h - d - 14).max(4) / 2;
         if let Some(icon) = u.badge(self.conditions.visible) {
+            // On the corner of the portrait. The level keeps its label.
+            let side = (h - 4).clamp(12, 20);
+            let corner = [x, y + 2, side, side];
             self.art
-                .sprite(&mut self.canvas, "icon", 0, icon, [l + 2, y0, d, d], 1.);
-        } else {
-            self.art.sprite(
-                &mut self.canvas,
-                "partypanel",
-                0,
-                63,
-                [l, y0, right - l, d],
-                1.,
-            );
+                .sprite(&mut self.canvas, "icon", 0, icon, corner, 1.);
         }
+        self.art.sprite(
+            &mut self.canvas,
+            "partypanel",
+            0,
+            63,
+            [l, y0, right - l, d],
+            1.,
+        );
         self.iv_number(
             [l + d, y0, right - l - d - 3, d],
             0,
@@ -596,67 +701,8 @@ impl Ui {
                     1.,
                 );
             }
-        }
-    }
-    fn camp_compact(&mut self, [x, y, w, h]: Box2, u: &Hero, deployed: bool) {
-        let eye = (h - 8).min(55);
-        self.unit_eye(u, [x + 4, y + (h - eye) / 2, eye * 2, eye]);
-        let left = x + 2 * eye + 9;
-        let right = x + w - 6;
-        let height = h.min(80);
-        let top = y + (h - height) / 2;
-        let head = (height / 3).min(28);
-        self.iv_text([left, top + 1, right - left, head], 0, &u.name, 0.5);
-        let bottom = top + head + 2;
-        if deployed {
-            self.roster_party_label([left, bottom, right - left, height - head - 4]);
-            return;
-        }
-        let line = (height - head - 4) / 2;
-        let d = line.min(22);
-        let mid = bottom + line - d / 2;
-        if let Some(icon) = u.badge(self.conditions.visible) {
-            self.art
-                .sprite(&mut self.canvas, "icon", 0, icon, [left, mid, d, d], 1.);
-        } else {
-            self.art.sprite(
-                &mut self.canvas,
-                "partypanel",
-                0,
-                63,
-                [left, mid, 59, d],
-                1.,
-            );
-        }
-        self.iv_number([left + d, mid, 59 - d, d], 0, &u.level.to_string(), 1.);
-        for (i, (current, max)) in [(u.hp, u.max_hp), (u.mp, u.max_mp)].into_iter().enumerate() {
-            let low = i == 0 && crate::pages::low_hp(current, max);
-            let y = bottom + i as i32 * line;
-            let gauge = [left + 65, y + line / 2 - 4, right - left - 105, 8];
-            self.rect(gauge, 0, 255);
-            let fill = (gauge[2] - 2) * i32::from(current.min(max)) / i32::from(max.max(1));
-            if fill > 0 {
-                self.art.sprite(
-                    &mut self.canvas,
-                    "partypanel",
-                    0,
-                    if low {
-                        7
-                    } else if i == 0 {
-                        5
-                    } else {
-                        9
-                    },
-                    [gauge[0] + 1, gauge[1] + 1, fill, 6],
-                    1.,
-                );
-            }
-            self.iv_number(
-                [right - 39, y, 39, d],
-                if low { 0xb00000 } else { 0 },
-                &current.to_string(),
-                1.,
-            );
+            let gauge = [l + 1, top + 1, right - l - 2, height - 2];
+            self.gauge_change(gauge, [value, max], change[i], 1.);
         }
     }
 }
@@ -664,31 +710,6 @@ impl Ui {
 #[cfg(test)]
 mod condition_tests {
     use super::*;
-
-    #[test]
-    fn full_width_stock_keeps_empty_destinations_inside_the_sheet() {
-        for capacity in 1..=24 {
-            for count in 0..=capacity {
-                let mut order = vec![None; capacity];
-                if count > 0 {
-                    order[count - 1] = Some(3);
-                }
-                for (height, limit) in [(254, 82), (290, 44), (202, 101), (202, 67)] {
-                    let bands = stock_bands(&order, height, limit);
-                    let mut bottom = 0;
-                    for &(y, step) in bands.iter().take(capacity.div_ceil(4)) {
-                        assert_eq!(y, bottom);
-                        assert!((20..=limit).contains(&step));
-                        bottom = y + step;
-                    }
-                    assert!(bottom <= height);
-                    if capacity == 24 && count == 5 && limit == 82 {
-                        assert!(bands[1].1 >= 77);
-                    }
-                }
-            }
-        }
-    }
 
     #[test]
     fn simultaneous_ailments_follow_the_stock_record_through_the_display_delay() {
@@ -730,5 +751,48 @@ mod condition_tests {
         h.ailments = 0x220;
         assert_eq!(h.badges().collect::<Vec<_>>(), [5]);
         assert_eq!(h.tint(1 << 3), None);
+    }
+}
+
+#[test]
+fn only_the_fallen_have_a_red_name() {
+    let red = |hp: u16, area: Box2| {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let hero = Hero {
+            species: 1,
+            smirk: false,
+            ailments: 0,
+            unit: 1,
+            name: "Fuxi".into(),
+            hp,
+            max_hp: 60,
+            mp: 54,
+            max_mp: 54,
+            level: 2,
+        };
+        let stock = Stock {
+            materials: 0,
+            page: 0,
+            compact: false,
+            capacity: 8,
+            party: [None; 3],
+            order: vec![Some(1)],
+            selected: None,
+            recipients: None,
+            dimmed: 0,
+            source: None,
+            sort: None,
+            phase: 1,
+            care: None,
+        };
+        ui.roster_card(&stock, Cell::Stock(0), area, Some(&hero), false);
+        let [_, r, g, b] = FALLEN_NAME.to_be_bytes();
+        let ink = [r, g, b, 255];
+        ui.layer().data().chunks_exact(4).any(|p| p == ink)
+    };
+    // Beside a portrait, and on the wide page.
+    for area in [[6, 300, 124, 81], [42, 300, 290, 100]] {
+        assert!(red(0, area));
+        assert!(!red(30, area));
     }
 }

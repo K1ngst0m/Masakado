@@ -2,7 +2,6 @@
 //! diagonal gauge cutouts, face crop and level inset on the same grid.
 use super::*;
 use crate::{battle::Battle, pages::Hero};
-use sharp::{Patch, Source};
 
 const W: i32 = 110;
 const H: i32 = 183;
@@ -11,17 +10,30 @@ const LEFT: i32 = 24;
 // The guest's own card, all 169 rows of it, at the same width.
 const FULL_H: i32 = 242;
 const LIST_ROW: i32 = 23;
-// Display ticks before a list shows, while the game's highlight moves to whose
-// it is. Its rows then fade in from the top, each a little after the last.
-const LIST_HOLD: i64 = 8;
+// A change in the battle takes the guest this many display ticks to draw, on
+// either screen. The cards wait as long, to move with its bottom screen and
+// with the banners on its top one.
+pub(super) const LAG: u64 = 4;
+// A list's rows fade in from the top, each a little after the last.
 const ROW_LAG: i64 = 2;
 const ROW_FADE: i64 = 6;
 // By this tick even a full list, and its chosen row, are in.
-pub(super) const LIST_SETTLED: u64 = (LIST_HOLD + 6 * ROW_LAG + ROW_FADE) as u64;
+pub(super) const LIST_SETTLED: u64 = (6 * ROW_LAG + ROW_FADE) as u64;
 // A command menu can be reported closed for a moment while it changes rows.
 const MENU_HOLD: u8 = 6;
 // Display ticks a card takes to change length.
-pub(super) const GROW: u8 = 12;
+pub(super) const GROW: u8 = 10;
+// How long they stay short once their menu has gone.
+const GROW_WAIT: u8 = 5;
+
+/// The part of the battle that says who is lit, numbered or cut short.
+#[derive(Clone, PartialEq)]
+pub(super) struct Phase {
+    mode: u32,
+    actor: usize,
+    order: [Option<u16>; 4],
+    auto: bool,
+}
 
 // Anchor the frame, vitals, hit regions and slide to one formation.
 // The partner gauge sits above the row without displacing the cards.
@@ -73,16 +85,6 @@ impl Formation {
             portrait_w,
             portrait_h,
         ]
-    }
-
-    // Leave a gap for the border and keep the footer inside the full row.
-    fn list_hint(self) -> Option<Box2> {
-        if self.cut != FULL_H - H {
-            return None;
-        }
-        let [left, top, _, h] = self.bounds(0, 0);
-        let [right, _, w, _] = self.bounds(3, 0);
-        Some([left - 2, top + h + 4, right + w - left + 4, self.cut - 4])
     }
 
     pub(super) fn bounds(self, slot: usize, lift: i32) -> Box2 {
@@ -172,6 +174,8 @@ pub(super) struct Impacts {
     in_menu: bool,
     // The skill list as last shown, for the ticks its menu reads as closed.
     list: Vec<crate::battle::Entry>,
+    // Its chosen row, and those that can't be picked.
+    chosen: (usize, u16),
     // Whose card the guest shows bright, where its screen isn't otherwise
     // copied under a menu, and the next guest tick to refresh it.
     peek: Option<usize>,
@@ -194,38 +198,93 @@ fn same_sprites(a: &[zakuro_gpu::Sprite], b: &[zakuro_gpu::Sprite]) -> bool {
         })
 }
 
-fn read_rect(canvas: &[u8], [x, y, w, h]: Box2) -> Vec<u8> {
-    let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
-    canvas
-        .chunks_exact(1280 * 4)
-        .skip(y)
-        .take(h)
-        .flat_map(|row| &row[4 * x..4 * (x + w)])
-        .copied()
-        .collect()
-}
-
-fn write_rect(canvas: &mut [u8], [x, y, w, _]: Box2, pixels: &[u8]) {
-    let (x, y, w) = (x as usize, y as usize, w as usize);
-    for (row, from) in canvas
-        .chunks_exact_mut(1280 * 4)
-        .skip(y)
-        .zip(pixels.chunks_exact(4 * w))
-    {
-        row[4 * x..4 * (x + w)].copy_from_slice(from);
-    }
-}
-
 impl Ui {
+    // Keeps the last few phases. True when the cards move on to the next.
+    pub(super) fn follow_phase(&mut self, view: &View, tick: u64) -> bool {
+        let View::Battle(b) = view else {
+            self.phases.clear();
+            return false;
+        };
+        let now = Phase {
+            mode: b.mode,
+            actor: b.actor,
+            order: b.order,
+            auto: b.auto,
+        };
+        // A loaded save can take the clock back.
+        if self.phases.back().is_some_and(|(at, _)| *at > tick) {
+            self.phases.clear();
+        }
+        if self.phases.back().is_none_or(|(_, last)| *last != now) {
+            self.phases.push_back((tick, now));
+        }
+        let before = self.phases.len();
+        while self.phases.get(1).is_some_and(|(at, _)| at + LAG <= tick) {
+            self.phases.pop_front();
+        }
+        before != self.phases.len()
+    }
+
+    // The battle as the guest has it on screen by now. What can be chosen, and
+    // everyone's figures, are as they are.
+    pub(super) fn seen(&self, b: &Battle) -> Battle {
+        let mut b = b.clone();
+        if let Some((_, phase)) = self.phases.front() {
+            (b.mode, b.actor, b.auto) = (phase.mode, phase.actor, phase.auto);
+            b.order = phase.order;
+        }
+        // Set as our turn is called, but shown only with the first menu.
+        if matches!(b.mode, 14 | 15) {
+            b.order = [None; 4];
+        }
+        b
+    }
+
+    // The guest's outline and chosen command brighten and fade together, on a
+    // clock that starts at no fixed time.
+    pub(super) fn follow_clock(&mut self, light: Option<f32>, tick: u64) {
+        let Some(light) = light else {
+            (self.clock, self.clock_light) = (0, 0.);
+            return;
+        };
+        let step = light - std::mem::replace(&mut self.clock_light, light);
+        // Up to 0.8 by 0.04 every other tick, a pause, then down by 0.02.
+        let since = if (step - 0.04).abs() < 0.001 {
+            light * 50.
+        } else if (step + 0.02).abs() < 0.001 {
+            122. - light * 100.
+        } else {
+            return;
+        };
+        let at = (since.round() as u64 + BEAT_START).wrapping_sub(LAG);
+        let clock = (at + 124 - tick % 124) % 124;
+        // Read on odd and even ticks alike: don't wobble between the two.
+        let off = clock.abs_diff(self.clock % 124);
+        if off.min(124 - off) > 2 {
+            self.clock = clock;
+        }
+    }
+
     // Steps short cards toward their length. True when they moved.
     pub(super) fn resize_cards(&mut self, view: &View, tick: u64) -> bool {
         let steps = tick.saturating_sub(self.card_tick).min(u64::from(GROW)) as u8;
         self.card_tick = tick;
         let View::Battle(b) = view else {
             self.card_grow = GROW;
+            self.card_hold = 0;
             return false;
         };
-        let short = b.command_actor().is_some() || self.impacts.hold > 0;
+        let b = self.seen(b);
+        let mut steps = steps;
+        let mut short = b.command_actor().or(b.opening_actor()).is_some();
+        if short {
+            self.card_hold = GROW_WAIT;
+        } else {
+            let held = steps.min(self.card_hold);
+            self.card_hold -= held;
+            steps -= held;
+            short = steps == 0;
+        }
         let old = self.card_grow;
         self.card_grow = if short {
             old.saturating_sub(steps)
@@ -235,8 +294,7 @@ impl Ui {
         old != self.card_grow
     }
 
-    // Each sprite goes on the card it was drawn over on the guest, and on the
-    // sharp copy of that art, so a flash doesn't turn the face soft.
+    // Each sprite goes on the card it was drawn over on the guest.
     fn effect_sprites(&mut self, cards: [Box2; 4]) {
         let sprites = self.sprites.clone();
         // Canvas pixels to each of the guest's.
@@ -303,35 +361,24 @@ impl Ui {
         self.paint_placed(&all);
     }
 
-    // On the canvas, and on the sharp faces under it alike. Each buffer gets a
-    // thread: a big glow over faces at full size is too much for one.
     fn paint_placed(&mut self, placed: &[super::sprites::Placed]) {
-        use super::sprites::paint_all;
-        if placed.is_empty() {
-            return;
-        }
-        let canvas = self.canvas.data_mut();
-        std::thread::scope(|threads| {
-            for patch in &mut self.sharp {
-                let [px, py, pw, ph] = patch.dest;
-                let area = [px, py, pw, ph].map(|v| v as f32);
-                if !placed.iter().any(|p| p.touches(area)) {
-                    continue;
-                }
-                let painted = &mut patch.painted;
-                threads.spawn(move || {
-                    let origin = [px as f32, py as f32];
-                    paint_all(painted, pw as usize, origin, [1., 1.], placed);
-                });
-                let source = &mut patch.source;
-                threads.spawn(move || {
-                    let pixels = std::sync::Arc::make_mut(&mut source.pixels);
-                    let width = source.width as usize;
-                    paint_all(pixels, width, source.origin, source.unit, placed);
-                });
-            }
-            paint_all(canvas, 1280, [0., 0.], [1., 1.], placed);
-        });
+        let unit = [1. / self.canvas.zoom; 2];
+        let width = self.canvas.width() as usize;
+        super::sprites::paint_all(self.canvas.data_mut(), width, [0.; 2], unit, placed);
+    }
+
+    // Lays a card back on the empty place it leaves, `down` guest rows lower.
+    fn sink_card(&mut self, area: Box2, card: &[u8], down: i32) {
+        self.canvas.put(area, &vec![0; card.len()]);
+        self.art
+            .sprite(&mut self.canvas, "partypanel", 2, 0, area, 0.55);
+        self.card_frame(area);
+        let mut place = self.canvas.copy(area);
+        let width = self.canvas.place(area)[2] as usize;
+        let shift = (down * W) as f32 / 77. * self.canvas.zoom;
+        let opacity = 1. - down as f32 / super::swap::DEPTH as f32;
+        super::swap::sink(&mut place, card, width, shift as usize, opacity);
+        self.canvas.put(area, &place);
     }
 
     // Takes each finished card being swapped, and sets it that far down its
@@ -342,20 +389,10 @@ impl Ui {
             if down <= 0 {
                 continue;
             }
-            let area @ [x, y, w, h] = formation.bounds(*i, 0);
+            let area = formation.bounds(*i, 0);
             self.finish_card(*i, area);
-            let card = read_rect(self.canvas.data(), area);
-            // Moving, it does without its sharp face.
-            self.sharp.retain(|p| p.dest != area);
-            write_rect(self.canvas.data_mut(), area, &vec![0; card.len()]);
-            self.art
-                .sprite(&mut self.canvas, "partypanel", 2, 0, [x, y, w, h], 0.55);
-            self.card_frame(area);
-            let mut place = read_rect(self.canvas.data(), area);
-            let shift = down as usize * W as usize / 77;
-            let opacity = 1. - down as f32 / super::swap::DEPTH as f32;
-            super::swap::sink(&mut place, &card, w as usize, shift, opacity);
-            write_rect(self.canvas.data_mut(), area, &place);
+            let card = self.canvas.copy(area);
+            self.sink_card(area, &card, down);
         }
     }
 
@@ -379,28 +416,12 @@ impl Ui {
             self.leaving[slot] = None;
             return false;
         }
-        let area @ [x, y, w, height] = formation.bounds(slot, 0);
-        let place = read_rect(self.canvas.data(), area);
+        let area = formation.bounds(slot, 0);
         self.card_panel(slot, area, &h, order, false, false, formation.height);
         self.finish_card(slot, area);
         if down > 0 {
-            let card = read_rect(self.canvas.data(), area);
-            self.sharp.retain(|p| p.dest != area);
-            write_rect(self.canvas.data_mut(), area, &place);
-            self.art.sprite(
-                &mut self.canvas,
-                "partypanel",
-                2,
-                0,
-                [x, y, w, height],
-                0.55,
-            );
-            self.card_frame(area);
-            let mut under = read_rect(self.canvas.data(), area);
-            let shift = down as usize * W as usize / 77;
-            let opacity = 1. - down as f32 / super::swap::DEPTH as f32;
-            super::swap::sink(&mut under, &card, w as usize, shift, opacity);
-            write_rect(self.canvas.data_mut(), area, &under);
+            let card = self.canvas.copy(area);
+            self.sink_card(area, &card, down);
         }
         true
     }
@@ -439,23 +460,8 @@ impl Ui {
         (FULL_H - H) * i32::from(GROW - self.card_grow) / i32::from(GROW)
     }
 
-    pub(super) fn list_help(&mut self, formation: Formation, help: &str) {
-        let Some([x, y, w, h]) = formation.cut_short(self.card_cut()).list_hint() else {
-            return;
-        };
-        if help.trim().is_empty() {
-            return;
-        }
-        self.art
-            .sprite(&mut self.canvas, "common", 0, 0, [x, y, w, h], 1.);
-        let lines = help.lines().take(2).count() as i32;
-        let start = y + (h - 24 * lines) / 2;
-        for (i, line) in help.lines().take(2).enumerate() {
-            self.iv_text([x + 12, start + 24 * i as i32, w - 24, 24], 0, line, 0.);
-        }
-    }
-
     pub fn impact_frame(&mut self, view: &View, system: &mut zakuro_core::System) {
+        self.follow_lower(view, system);
         use zakuro_common::Screen::Bottom;
         static AGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         // The guest's own effects, to go on our cards.
@@ -655,16 +661,17 @@ impl Ui {
     // Lights our own name and gauges the way the guest lights its header,
     // without copying its lettering.
     fn impact_header(&mut self, slot: usize, [x, y, w, _]: Box2) -> bool {
+        let across = self.canvas.width() as usize;
+        let area = self.canvas.place([x, y, w, 56]);
         let Some((pixels, width, rect)) = self.guest_header(slot) else {
             return false;
         };
         let guest = mean(pixels, width, rect);
-        let area = [x, y, w, 56].map(|v| v.max(0) as usize);
-        let ours = mean(self.canvas.data(), 1280, area);
+        let ours = mean(self.canvas.data(), across, area.map(|v| v.max(0) as usize));
         let Some(shift) = flash_tint(guest, ours) else {
             return false;
         };
-        tint(self.canvas.data_mut(), area.map(|v| v as i32), shift);
+        tint(self.canvas.data_mut(), across, area, shift);
         true
     }
 }
@@ -675,7 +682,7 @@ fn tag_area([x, y, _, h]: Box2) -> Box2 {
 }
 
 // Half the width and height, each pixel the average of four.
-fn halve((pixels, width, height): &zakuro_core::Screen) -> zakuro_core::Screen {
+pub(super) fn halve((pixels, width, height): &zakuro_core::Screen) -> zakuro_core::Screen {
     let (w, h) = (width / 2, height / 2);
     let stride = *width as usize * 4;
     let mut out = Vec::with_capacity((w * h * 4) as usize);
@@ -703,9 +710,9 @@ fn halving_averages_each_block() {
 }
 
 // Adds `shift` to the colour of every canvas pixel in `area`.
-fn tint(canvas: &mut [u8], area: Box2, shift: [i32; 3]) {
+fn tint(canvas: &mut [u8], width: usize, area: Box2, shift: [i32; 3]) {
     let [x, y, w, h] = area.map(|v| v.max(0) as usize);
-    for row in canvas.chunks_exact_mut(1280 * 4).skip(y).take(h) {
+    for row in canvas.chunks_exact_mut(width * 4).skip(y).take(h) {
         for px in row[4 * x..4 * (x + w)].chunks_exact_mut(4) {
             for (c, d) in px[..3].iter_mut().zip(shift) {
                 *c = (i32::from(*c) + d).clamp(0, 255) as u8;
@@ -729,31 +736,26 @@ fn targeting(b: &Battle) -> bool {
     matches!(b.mode, 18 | 19 | 34 | 35)
 }
 
+/// The chosen row of a list: all of it, the part its icon and name are in, and
+/// the red line below that, with black under it. As on the lower screen it is
+/// taller than the others, and stands out to the left.
+fn raised_row([x, y, w]: [i32; 3]) -> [Box2; 3] {
+    let [x, y, w] = [x - 8, y - 5, w * 156 / 158];
+    [[x, y, w, 32], [x, y, w, 27], [x, y + 27, w, 3]]
+}
+
 // The command row, the skill and item lists, and passing to the next member.
 fn list_menu(b: &Battle) -> bool {
     matches!(b.mode, 1 | 8 | 10 | 23)
 }
 
-pub(super) const PULSE_PEAK: u8 = 16;
-
-// How brightly the guest's outline shows, timed from its bottom screen: off,
-// up, held, then a slower fade, about every two seconds.
-pub(super) fn pulse(frame: u64) -> u8 {
-    let t = (frame % 124) as u32;
-    let peak = u32::from(PULSE_PEAK);
-    (match t {
-        0..8 => 0,
-        8..44 => (t - 8) * peak / 36,
-        44..60 => peak,
-        _ => (124 - t) * peak / 64,
-    }) as u8
-}
+const BEAT_START: u64 = 10;
 
 /// How far the chosen command is brightened, in 256ths: a steady rise to 1.8
 /// times its own green and a slower fall, brightest along with the outline.
 /// The guest moves it every other tick.
 pub(super) fn beat(frame: u64) -> u16 {
-    let t = ((frame & !1) + 124 - 10) % 124;
+    let t = ((frame & !1) + 124 - BEAT_START) % 124;
     (if t < 42 {
         t * 205 / 42
     } else {
@@ -845,6 +847,54 @@ fn shaken(portraits: &[[f32; 2]]) -> [[i32; 2]; 4] {
     shake
 }
 
+/// The panel behind the character, `see` solid, and the header above it.
+fn card_base(art: &crate::iv_art::Atlas, (width, height): (u32, u32), see: u16) -> Pixmap {
+    let scale = width as i32 / 77;
+    let bounds = |b: Box2| b.map(|v| v * scale);
+    let header = (39 * scale * width as i32 * 4) as usize;
+    let mut card = Pixmap::new(width, height).unwrap();
+    let p = &mut card;
+    p.fill(tiny_skia::Color::BLACK);
+    let below = bounds([0, 39, 77, height as i32 / scale - 39]);
+    art.sprite(p, "partypanel", 2, 0, below, 1.);
+    for px in p.data_mut()[header..].chunks_exact_mut(4) {
+        for c in &mut px[..3] {
+            *c += ((255 - *c) as u16 * 4 / 5) as u8;
+            // Premultiplied, as the whole HUD is.
+            *c = ((u16::from(*c) / 4 + 165) * see / 255) as u8;
+        }
+        px[3] = see as u8;
+    }
+    // No portrait pixels show through the gauges.
+    for px in p.data_mut()[..header].chunks_exact_mut(4) {
+        px.copy_from_slice(&[0, 0, 0, 255]);
+    }
+    art.sprite(p, "partypanel", 2, 0, bounds([0, 0, 77, 39]), 1.);
+    art.sprite(p, "battlelow", 0, 1, bounds([0, 0, 77, 39]), 0.91);
+    art.sprite(p, "battlelow", 0, 6, bounds([2, 14, 12, 7]), 1.);
+    art.sprite(p, "battlelow", 0, 7, bounds([2, 27, 12, 7]), 1.);
+    card
+}
+
+/// A card as last drawn, and what it was drawn from.
+pub(super) struct Drawn {
+    key: String,
+    pixels: Pixmap,
+}
+
+impl Drawn {
+    /// `wide` is how much of the canvas it is for. A card twice as fine would
+    /// lose every other line there.
+    fn new(key: String, card: &Pixmap, wide: i32) -> Self {
+        let fine = card.width() as i32 >= 2 * wide;
+        let half = fine.then(|| crate::iv_art::halved(card)).flatten();
+        Self {
+            key,
+            pixels: half.unwrap_or_else(|| card.clone()),
+        }
+    }
+}
+
 // How far up the summon circle goes, in canvas rows, and for how long after a
 // place was last empty.
 const SUMMON_RAISE: i32 = 50;
@@ -852,10 +902,31 @@ const SUMMON_TICKS: u64 = 120;
 
 // Ticks a returned card waits for the guest to drop it, ticks it then takes to
 // drop by itself, and ticks a new arrival is held back.
-const DROP_WAIT: u64 = 8;
+const DROP_WAIT: u64 = 2;
 const DROP_TICKS: i32 = 14;
 const ARRIVAL_WAIT: u64 = 10;
 
+/// Plain color on the picture of a card.
+fn fill(p: &mut Pixmap, area: Box2, color: u32) {
+    let [_, r, g, b] = color.to_be_bytes();
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(r, g, b, 255);
+    paint.anti_alias = false;
+    let [x, y, w, h] = area.map(|v| v as f32);
+    if let Some(area) = Rect::from_xywh(x, y, w, h) {
+        p.fill_rect(area, &paint, Transform::identity(), None);
+    }
+}
+/// The part of a gauge a move would fill or take, and its colors.
+fn preview(value: u16, max: u16, change: i32) -> Option<([i32; 2], [u32; 2])> {
+    let after = (i32::from(value) + change).clamp(0, i32::from(max)) as u16;
+    let [now, then] = [value, after].map(|v| meter(v, max));
+    match now.cmp(&then) {
+        std::cmp::Ordering::Less => Some(([now, then], [0x00ff6b, 0x00c74a])),
+        std::cmp::Ordering::Greater => Some(([then, now], [0xff9a00, 0xbd7500])),
+        std::cmp::Ordering::Equal => None,
+    }
+}
 fn meter(value: u16, max: u16) -> i32 {
     69 * i32::from(value.min(max)) / i32::from(max.max(1))
 }
@@ -880,33 +951,23 @@ impl Ui {
         if self.card_pixels.height() != (rows * scale) as u32 {
             self.card_pixels = Pixmap::new(width, (rows * scale) as u32).unwrap();
         }
-        let p = &mut self.card_pixels;
+        let size = (width, (rows * scale) as u32);
         let bounds = |b: Box2| b.map(|v| v * scale);
-        p.fill(tiny_skia::Color::BLACK);
-        // How solid the grey behind the character is: more when bright.
-        let see: u16 = if subdued && !h.knocked_out() {
-            165
-        } else {
-            195
-        };
-        let header_end = (39 * scale) as usize * p.width() as usize;
+        let washed = subdued && !h.knocked_out();
+        let base = &mut self.card_base[usize::from(washed)];
+        if base
+            .as_ref()
+            .is_none_or(|b| (b.width(), b.height()) != size)
+        {
+            // How solid the grey behind the character is: more when bright.
+            *base = Some(card_base(&self.art, size, if washed { 165 } else { 195 }));
+        }
+        let base = base.as_ref().unwrap();
+        let p = &mut self.card_pixels;
+        p.data_mut().copy_from_slice(base.data());
         let art = &mut self.art;
-        art.sprite(p, "partypanel", 2, 0, bounds([0, 39, 77, rows - 39]), 1.);
         // stbustup entry 1 sits at (-4,32) in slot zero. The panel itself
-        // begins at (3,2). The header is drawn afterwards to cover the hair.
-        /* brighten card bg */
-        for px in p.data_mut().chunks_exact_mut(4) {
-            for c in &mut px[..3] {
-                *c += ((255 - *c) as u16 * 4 / 5) as u8;
-            }
-        }
-        for px in p.data_mut()[header_end * 4..].chunks_exact_mut(4) {
-            for c in &mut px[..3] {
-                // Premultiplied, as the whole HUD is.
-                *c = ((u16::from(*c) / 4 + 165) * see / 255) as u8;
-            }
-            px[3] = see as u8;
-        }
+        // begins at (3,2). The header goes back on afterwards, over the hair.
         let [dx, dy] = self.shake[slot];
         art.battle_portrait(
             p,
@@ -914,15 +975,8 @@ impl Ui {
             bounds([-7 + dx, 30 + dy, 91, 145]),
             h.tint(self.conditions.visible),
         );
-        // Clear the header so no portrait pixels show through the gauges.
         let header = (39 * scale * p.width() as i32 * 4) as usize;
-        for px in p.data_mut()[..header].chunks_exact_mut(4) {
-            px.copy_from_slice(&[0, 0, 0, 255]);
-        }
-        art.sprite(p, "partypanel", 2, 0, bounds([0, 0, 77, 39]), 1.);
-        art.sprite(p, "battlelow", 0, 1, bounds([0, 0, 77, 39]), 0.91);
-        art.sprite(p, "battlelow", 0, 6, bounds([2, 14, 12, 7]), 1.);
-        art.sprite(p, "battlelow", 0, 7, bounds([2, 27, 12, 7]), 1.);
+        p.data_mut()[..header].copy_from_slice(&base.data()[..header]);
         for (n, (value, max)) in [(h.hp, h.max_hp), (h.mp, h.max_mp)].into_iter().enumerate() {
             let y = n as i32 * 13;
             art.sprite(p, "battlelow", 0, 8, bounds([5, 22 + y, 69, 2]), 1.);
@@ -943,6 +997,15 @@ impl Ui {
                     1.,
                 );
             }
+            if let Some(([from, to], colors)) = preview(value, max, self.changes[slot][n]) {
+                for (row, color) in colors.into_iter().enumerate() {
+                    fill(
+                        p,
+                        bounds([5 + from, 22 + y + row as i32, to - from, 1]),
+                        color,
+                    );
+                }
+            }
         }
         let smirk = self.feedback.visible.smirks[slot];
         if smirk.word.alpha == 0. {
@@ -958,23 +1021,19 @@ impl Ui {
                 1.,
             );
         }
-        let light = if target { self.glow } else { [0; 3] };
-        if h.knocked_out() || light != [0; 3] {
+        if h.knocked_out() {
             for px in p.data_mut().chunks_exact_mut(4) {
-                if h.knocked_out() {
-                    let gray =
-                        ((u16::from(px[0]) + 2 * u16::from(px[1]) + u16::from(px[2])) / 7) as u8;
-                    px[..3].fill(gray);
-                }
-                let solid = px[3];
-                for (c, v) in px[..3].iter_mut().zip(light) {
-                    *c = c.saturating_add(v).min(solid);
-                }
+                let gray = ((u16::from(px[0]) + 2 * u16::from(px[1]) + u16::from(px[2])) / 7) as u8;
+                px[..3].fill(gray);
             }
         }
-        if let Some(art) = &self.smirk {
+        let washed = subdued && !h.knocked_out();
+        // The guest lays a smirk's glow and badge over the grey.
+        let glowing = washed && smirk.light.is_some();
+        if let Some(art) = self.smirk.as_ref().filter(|_| !glowing) {
             art.draw(p, slot, smirk);
         }
+        let plate = bounds([2, 40, 22, 12]);
         if let Some(n) = order.filter(|_| h.hp != 0) {
             art.sprite(
                 p,
@@ -982,17 +1041,13 @@ impl Ui {
                 0,
                 // Red until that turn has passed, as on the guest.
                 if n >= self.turn_now { 17 } else { 18 },
-                bounds([2, 40, 22, 12]),
+                plate,
                 1.,
             );
             art.sprite(p, "battlelow", 0, 19 + n, bounds([8, 41, 10, 10]), 1.);
         }
-        for (row, icon) in h
-            .badges()
-            .filter(|&icon| icon != 8 || self.smirk.is_none())
-            .chain((smirk.badge && self.smirk.is_some()).then_some(8))
-            .enumerate()
-        {
+        let grin = (smirk.badge && self.smirk.is_some()).then_some(8);
+        let badge = |p: &mut Pixmap, row: usize, icon| {
             let badge = if matches!(icon, 0 | 1 | 5 | 8) {
                 // Keep Sleep, Panic and KO opposite the turn number, clear of
                 // the card's border, which is drawn over the face.
@@ -1001,10 +1056,17 @@ impl Ui {
                 bounds([3, 54 + 17 * row as i32, 16, 16])
             };
             art.sprite(p, "icon", 0, icon, badge, 1.);
+        };
+        let icons = h
+            .badges()
+            .filter(|&icon| icon != 8 || self.smirk.is_none())
+            .chain(grin.filter(|_| !washed));
+        for (row, icon) in icons.enumerate() {
+            badge(p, row, icon);
         }
         // Wash the whole card out, turn number included, as strongly as
         // the guest does on the bottom screen.
-        if subdued && !h.knocked_out() {
+        if washed {
             // The guest washes the name and gauges darker than the face.
             let header = (39 * scale * p.width() as i32 * 4) as usize;
             for (n, px) in p.data_mut().chunks_exact_mut(4).enumerate() {
@@ -1019,6 +1081,33 @@ impl Ui {
                 for c in &mut px[..3] {
                     *c = ((u32::from(*c) * keep + add * solid / 255) / 100) as u8;
                 }
+            }
+        }
+        if let Some(art) = self.smirk.as_ref().filter(|_| glowing) {
+            // The washed turn number is see-through, and takes half of it.
+            let stride = p.width() as usize * 4;
+            let [x, y, w, tall] = plate.map(|v| v as usize);
+            let numbered = order.is_some() && h.hp != 0;
+            let rows = (y..y + tall).filter(|_| numbered);
+            let spans: Vec<_> = rows
+                .map(|row| row * stride + x * 4..row * stride + (x + w) * 4)
+                .filter(|span| span.end <= p.data().len())
+                .collect();
+            let plain: Vec<_> = spans.iter().map(|s| p.data()[s.clone()].to_vec()).collect();
+            art.draw(p, slot, smirk);
+            for (span, plain) in spans.into_iter().zip(plain) {
+                for (c, was) in p.data_mut()[span].iter_mut().zip(plain) {
+                    *c = ((u16::from(*c) + u16::from(was)) / 2) as u8;
+                }
+            }
+        }
+        if let Some(icon) = grin.filter(|_| washed) {
+            badge(p, 0, icon);
+        }
+        // Whoever is picked is in green, turn number and all.
+        if target {
+            for px in p.data_mut().chunks_exact_mut(4) {
+                halo::add(px, halo::PICKED.map(u16::from));
             }
         }
     }
@@ -1046,6 +1135,7 @@ impl Ui {
         full: i32,
     ) {
         let [x, y, w, height] = area;
+        let wide = self.canvas.place(area)[2];
         let ink = if subdued { 0xadadad } else { 0xffffff };
         let species = self.faces.show(slot, h.species, self.drop[slot], self.tick);
         // The old card leaves with its own name and figures, not the next one's.
@@ -1063,34 +1153,19 @@ impl Ui {
             (
                 (h, species, order, target, subdued, height, full),
                 (self.shake[slot], self.turn_now, self.menu_shade),
-                target.then_some(self.glow),
+                self.changes[slot],
                 self.feedback.visible.smirks[slot],
                 h.tint(self.conditions.visible),
-                self.card_pixels.width(),
+                (self.card_pixels.width(), wide),
             )
         );
-        match &self.card_cache[slot] {
-            Some((kept, picture)) if *kept == key => self.card_pixels.clone_from(picture),
-            _ => {
-                self.card_art(slot, h, order, target, subdued, height, full, species);
-                self.card_cache[slot] = Some((key, self.card_pixels.clone()));
-            }
+        if self.card_cache[slot].as_ref().is_none_or(|d| d.key != key) {
+            self.card_art(slot, h, order, target, subdued, height, full, species);
+            self.card_cache[slot] = Some(Drawn::new(key, &self.card_pixels, wide));
         }
         self.card_frame(area);
-        crate::iv_art::blit_top(&mut self.canvas, &self.card_pixels, area, full);
-        // Our own art is sharper than the canvas too, with HD textures.
-        let (pw, ph) = (self.card_pixels.width(), self.card_pixels.height());
-        self.sharp.push(Patch {
-            dest: area,
-            painted: read_rect(self.canvas.data(), area),
-            source: Source {
-                pixels: self.card_pixels.data().to_vec().into(),
-                width: pw,
-                height: ph,
-                origin: [x as f32, y as f32],
-                unit: [w as f32 / pw as f32, full as f32 / ph as f32],
-            },
-        });
+        let drawn = self.card_cache[slot].as_ref().unwrap();
+        crate::iv_art::blit_top(&mut self.canvas, &drawn.pixels, area, full);
         self.iv_name([x + 3, y, w - 6, 16], ink, &h.name, 0.5);
         for (row, v) in [h.hp, h.mp].into_iter().enumerate() {
             self.iv_number(
@@ -1117,12 +1192,12 @@ impl Ui {
         }
         let header = mean(
             self.canvas.data(),
-            1280,
-            [x + 4, y + 4, 1, 1].map(|v| v as usize),
+            self.canvas.width() as usize,
+            self.canvas.place([x + 4, y + 4, 1, 1]).map(|v| v as usize),
         );
         self.grey_head[slot] = header.iter().any(|&c| c >= 50);
         self.tags[slot] = (self.feedback.visible.smirks[slot].word.alpha == 0.)
-            .then(|| (read_rect(self.canvas.data(), tag_area(area)), subdued));
+            .then(|| (self.canvas.copy(tag_area(area)), subdued));
     }
 
     fn fading_cards(&mut self, formation: Formation) {
@@ -1139,17 +1214,17 @@ impl Ui {
             // EMPTY does not snap in once the card has gone.
             let [x, y, w, height] = area;
             let outer = [x - 2, y - 2, w + 4, height + 4];
-            let under = read_rect(self.canvas.data(), outer);
-            write_rect(self.canvas.data_mut(), outer, &vec![0; under.len()]);
+            let under = self.canvas.copy(outer);
+            self.canvas.put(outer, &vec![0; under.len()]);
             self.card_panel(i, area, &h, None, false, false, formation.height);
             self.departing.last[i] = Some(h);
-            let mut mixed = read_rect(self.canvas.data(), outer);
+            let mut mixed = self.canvas.copy(outer);
             let alpha = u16::from(alpha);
             for (card, &empty) in mixed.iter_mut().zip(&under) {
                 let sum = u16::from(*card) * alpha + u16::from(empty) * (255 - alpha);
                 *card = ((sum + 127) / 255) as u8;
             }
-            write_rect(self.canvas.data_mut(), outer, &mixed);
+            self.canvas.put(outer, &mixed);
         }
     }
 
@@ -1178,6 +1253,7 @@ impl Ui {
     }
 
     pub(super) fn battle_cards(&mut self, b: &Battle, formation: Formation) {
+        let b = &self.seen(b);
         // Turn numbers appearing means a new turn of ours. Before the check
         // below, so that the guest's own cards can still overrule it.
         let numbered = b.order.iter().any(Option::is_some);
@@ -1194,13 +1270,18 @@ impl Ui {
         if b.mode == 30 {
             self.swapped = false;
         }
-        if b.mode == 30 || (numbered && !self.had_order && !self.swapped) {
+        let called = numbered && !self.had_order && !matches!(b.mode, 28 | 29);
+        if b.mode == 30 || (called && !self.swapped) {
             self.turn_fresh = true;
         }
         if numbered && self.had_order && b.command_actor().is_some() {
             self.swapped = false;
         }
         self.had_order = numbered;
+        // As a menu slides in, or a move plays, the actor is the right one.
+        if b.opening_actor().is_some() || matches!(b.mode, 28 | 29) {
+            self.turn_fresh = false;
+        }
         let actor = self.check_actor(b);
         let corrected;
         let b = if actor == b.actor {
@@ -1211,11 +1292,16 @@ impl Ui {
         };
         // The menu reports itself closed for a tick or two as it changes. Draw
         // it as still open while we hold its picture, or kept faces flash in.
-        let gap = b.command_actor().is_none()
+        let opening = b.opening_actor();
+        let gap = b.command_actor().or(opening).is_none()
+            && !matches!(b.mode, 24 | 28 | 30)
             && self.impacts.hold > 0
             && self.impacts.surface.is_some()
             && self.impacts.commander == Some(b.actor);
-        let focus = b.command_actor().or(gap.then_some(b.actor));
+        let focus = b.command_actor().or(opening).or(gap.then_some(b.actor));
+        // As our turn is called, and while each member's menu slides in, the
+        // guest has every card bright and none outlined.
+        let bright = matches!(b.mode, 14 | 15) || (b.mode == 16 && !b.auto);
         let formation = formation.cut_short(self.card_cut());
         // The command menu closes before the attack plays. Turn numbers only
         // show on our turn, so keep the others greyed while they are up.
@@ -1243,8 +1329,19 @@ impl Ui {
         // A group target lights every header. The active command already
         // names the caster, even if this is the first frame we rendered.
         let first = leader.filter(|_| self.turn_fresh && !b.auto && b.target.is_none());
-        let acting = first.or(focus).or_else(|| ordered_actor(b));
+        // The numbers go with the last menu of a turn, or before a swap, a
+        // little ahead of the grey.
+        let parting = || {
+            // Still theirs once their own card is gone.
+            matches!(b.mode, 24 | 28 | 29).then_some(b.actor)
+        };
+        let acting = first
+            .or(focus)
+            .or_else(|| ordered_actor(b))
+            .or_else(parting)
+            .filter(|_| !bright);
         self.menu_shade = focus.is_some();
+        self.changes = b.changes;
         let current = first.unwrap_or(b.actor);
         self.turn_now = b.order.get(current).copied().flatten().unwrap_or(0);
         let mut frame = None;
@@ -1252,18 +1349,23 @@ impl Ui {
         // turn grey for a moment before the guest's copy of the cast arrives.
         if b.target.is_some() {
             self.impacts.cast = Some(b.actor);
-        } else if b.mode == 30 || focus.is_some() || self.impacts.cast != Some(b.actor) {
+        } else if b.mode == 30
+            // The pick is taken a few frames before that page closes.
+            || (b.command_actor().or(opening).is_some() && !matches!(b.mode, 34 | 35))
+            || self.impacts.cast != Some(b.actor)
+        {
             self.impacts.cast = None;
         }
         // The guest's skill list runs across the cards as one piece. Keep them
         // level and close the gaps between them while it can be up.
         // Only while a skill or item list is open, not at the commands above
         // it. A list can read as closed for a moment as it changes rows.
-        let listing = matches!(b.mode, 8 | 10);
+        let listing = matches!(b.mode, 8 | 10) || (opening.is_some() && !b.list.is_empty());
         if !listing && !gap {
             self.impacts.list.clear();
         } else if listing && !b.list.is_empty() {
             self.impacts.list.clone_from(&b.list);
+            self.impacts.chosen = (b.selected, b.dimmed);
         }
         let menu = self.skills_on_portraits && focus.is_some() && !self.impacts.list.is_empty();
         // As on the guest, a place with nobody in it stays on show.
@@ -1323,7 +1425,8 @@ impl Ui {
                 && b.mode != 30
                 && acting == Some(i)
                 && !(b.mode == 31 && b.partner_acting());
-            if lit || attacking {
+            // The outline follows the grey in, and leaves before it.
+            if (lit || attacking) && !bright && !matches!(b.mode, 17 | 24 | 28) {
                 frame = Some(area);
             }
             // While the guest's copy shows our turn, its dimming wins, or a
@@ -1430,7 +1533,8 @@ impl Ui {
         } else {
             b.actor.saturating_sub(2)
         };
-        let selected = b.selected.min(rows.saturating_sub(1));
+        let (selected, dimmed) = self.impacts.chosen;
+        let selected = selected.min(rows.saturating_sub(1));
         // Fit six rows plus the selected row's overhang above the footer.
         let step = if rows == 6 {
             (H - 56 - 1) / 6
@@ -1445,12 +1549,14 @@ impl Ui {
         };
         // A new list, or the same one moved to another card, fades in afresh.
         let shown = (rows > 0).then(|| (b.actor, entries.clone()));
-        if shown != self.list_shown {
+        // Backing out of choosing a target, it is simply there again.
+        if shown != self.list_shown && !(shown.is_none() && targeting(b)) {
             self.list_shown = shown;
             self.list_since = self.tick;
         }
-        let age = self.tick.saturating_sub(self.list_since) as i64 - LIST_HOLD;
-        let chosen_in = age >= rows as i64 * ROW_LAG + 4;
+        let age = self.tick.saturating_sub(self.list_since) as i64;
+        // Nothing is chosen until the menu has finished sliding in.
+        let chosen_in = opening.is_none() && age >= rows as i64 * ROW_LAG + 4;
         for (i, entry) in entries.iter().take(rows).enumerate() {
             let fade = (age + 1 - i as i64 * ROW_LAG).clamp(0, ROW_FADE);
             if fade == 0 || i == selected && chosen_in {
@@ -1461,18 +1567,17 @@ impl Ui {
             }
             let [x, y, w, h] = row(i);
             let faded = |full: i64| (full * fade / ROW_FADE) as u16;
-            // Washed by itself first, which leaves the art under it sharp.
             self.veil(row(i), 0xf4, faded(170));
-            let bare = read_rect(self.canvas.data(), row(i));
+            let bare = self.canvas.copy(row(i));
             self.rect([x, y + h - 1, w, 1], 0x505050, 255);
-            self.list_row(entry, row(i), false, b.dimmed & (1 << i) != 0);
+            self.list_row(entry, row(i), false, dimmed & (1 << i) != 0);
             if fade < ROW_FADE {
-                let mut lettered = read_rect(self.canvas.data(), row(i));
+                let mut lettered = self.canvas.copy(row(i));
                 for (to, &from) in lettered.iter_mut().zip(&bare) {
                     let mix = i64::from(from) * (ROW_FADE - fade) + i64::from(*to) * fade;
                     *to = (mix / ROW_FADE) as u8;
                 }
-                write_rect(self.canvas.data_mut(), row(i), &lettered);
+                self.canvas.put(row(i), &lettered);
             }
         }
         // Keep the cut-in inside the existing portrait band. Leave all
@@ -1502,18 +1607,39 @@ impl Ui {
                 .is_some_and(|slot| self.entrance.arriving(slot))
         });
         // Draw after the neighbouring cards so their edges never clip the glow.
-        self.outlined = frame.is_some();
-        if let Some([x, y, w, h]) = frame {
-            let alpha = f32::from(self.pulse) / f32::from(PULSE_PEAK);
-            for (index, r) in [
-                (75, [x - 9, y - 9, w + 18, 23]),
-                (74, [x - 9, y + h - 14, w + 18, 23]),
-                (76, [x - 9, y + 14, 10, h - 28]),
-                (77, [x + w - 1, y + 14, 10, h - 28]),
-            ] {
-                self.art
-                    .sprite(&mut self.canvas, "battlelow", 0, index, r, alpha);
+        self.outline = None;
+        let mut lit: Vec<_> = frame
+            .into_iter()
+            .map(|card| {
+                let slot = cards.iter().position(|c| *c == card);
+                halo::Lit {
+                    card,
+                    own: slot.is_some_and(|slot| self.drop[slot] == 0),
+                    pulses: b.target.is_none(),
+                    picked: false,
+                    framed: b.target.is_some(),
+                }
+            })
+            .collect();
+        // The light goes over to whoever is picked.
+        for (slot, _) in &b.members {
+            if !b.target.is_some_and(|t| t.marked(*slot)) || self.drop[*slot] > 0 {
+                continue;
             }
+            let card = cards[*slot];
+            let framed = frame == Some(card);
+            lit.retain(|lit| lit.card != card);
+            lit.push(halo::Lit {
+                card,
+                own: true,
+                pulses: true,
+                picked: true,
+                framed,
+            });
+        }
+        if !lit.is_empty() {
+            // Its light goes on while the page of a picked ally closes.
+            self.halo(lit, focus.is_some() || b.mode == 38);
         }
         // The guest's effects go over every card and border, in its own order.
         self.effect_sprites(cards);
@@ -1523,68 +1649,30 @@ impl Ui {
         }
         // The chosen row stands out, reaching over the lit card and its outline.
         if let Some(entry) = entries.get(selected).filter(|_| chosen_in) {
-            let [x, y, w, h] = row(selected);
-            let x = if b.actor < 2 { x - 7 } else { x };
-            let area = [x, y - 1, w + 7, h + 2];
+            let [x, y, w, _] = row(selected);
+            let [bar, black, edge] = raised_row([x, y, w]);
             if clickable {
-                self.hits.push((area, Intent::Move(b.first + selected)));
+                self.hits.push((bar, Intent::Move(b.first + selected)));
             }
-            self.rect(area, 0, 255);
-            self.rect([x, y + h - 2, w + 7, 3], 0xc3080a, 255);
-            self.list_row(entry, area, true, b.dimmed & (1 << selected) != 0);
+            self.rect(bar, 0, 255);
+            self.lit_edge(edge, shop::Glint::BATTLE);
+            self.list_row(entry, black, true, dimmed & (1 << selected) != 0);
         }
     }
 
-    // Washes `area` toward `value`, in the HUD and in the sharp faces under it,
-    // so that the art showing through stays as sharp as beside it.
+    // Washes `area` toward `value`: laid over premultiplied pixels, opacity
+    // included.
     fn veil(&mut self, area: Box2, value: u8, alpha: u16) {
-        let [left, top, w, h] = area;
-        // White laid over premultiplied pixels, opacity included.
-        let wash = |pixel: &mut [u8]| {
-            for (n, c) in pixel.iter_mut().enumerate() {
-                let toward = if n == 3 { 255 } else { u16::from(value) };
-                *c = ((u16::from(*c) * (255 - alpha) + toward * alpha) / 255) as u8;
-            }
-        };
-        let canvas = self.canvas.data_mut();
-        for patch in &mut self.sharp {
-            let [px, py, pw, ph] = patch.dest;
-            // Pixels still showing this face before the wash still do after.
-            for y in top.max(py)..(top + h).min(py + ph) {
-                for x in left.max(px)..(left + w).min(px + pw) {
-                    let now = 4 * (y * 1280 + x) as usize;
-                    let then = 4 * ((y - py) * pw + x - px) as usize;
-                    if canvas[now..now + 4] == patch.painted[then..then + 4] {
-                        wash(&mut patch.painted[then..then + 4]);
-                    }
+        let [x, y, w, h] = self.canvas.place(area).map(|v| v.max(0) as usize);
+        let stride = 4 * self.canvas.width() as usize;
+        let across = (4 * x).min(stride)..(4 * (x + w)).min(stride);
+        let rows = self.canvas.data_mut().chunks_exact_mut(stride);
+        for row in rows.skip(y).take(h) {
+            for pixel in row[across.clone()].as_chunks_mut::<4>().0 {
+                for (n, c) in pixel.iter_mut().enumerate() {
+                    let toward = if n == 3 { 255 } else { u16::from(value) };
+                    *c = ((u16::from(*c) * (255 - alpha) + toward * alpha) / 255) as u8;
                 }
-            }
-            let source = &mut patch.source;
-            let [width, height] = [source.width, source.height].map(|v| v as usize);
-            // The source pixels whose centres fall under the wash.
-            let span = |from: i32, len: i32, origin: f32, unit: f32, size: usize| {
-                let at = |v: i32| ((v as f32 - origin) / unit - 0.5).ceil().max(0.) as usize;
-                at(from).min(size)..at(from + len).min(size)
-            };
-            let across = span(left, w, source.origin[0], source.unit[0], width);
-            let down = span(top, h, source.origin[1], source.unit[1], height);
-            if across.is_empty() || down.is_empty() {
-                continue;
-            }
-            let pixels = std::sync::Arc::make_mut(&mut source.pixels);
-            for y in down {
-                let line = 4 * width * y;
-                for pixel in
-                    pixels[line + 4 * across.start..line + 4 * across.end].chunks_exact_mut(4)
-                {
-                    wash(pixel);
-                }
-            }
-        }
-        for y in top.max(0)..(top + h).min(720) {
-            for x in left.max(0)..(left + w).min(1280) {
-                let at = 4 * (y * 1280 + x) as usize;
-                wash(&mut canvas[at..at + 4]);
             }
         }
     }
@@ -1597,32 +1685,32 @@ impl Ui {
             (false, true) => 0xffffff,
             (false, false) => 0,
         };
-        let mid = y + h / 2;
+        let mid = y + (h + 1) / 2;
         if let Some(icon) = entry.icon {
-            self.art.sprite(
-                &mut self.canvas,
-                "icon",
-                1,
-                icon,
-                [x + 9, mid - 9, 18, 18],
-                1.,
-            );
+            // Framed, at the end of the bar.
+            self.tile(icon, [x + if on { 4 } else { 9 }, mid, 18], on);
         }
+        // The chosen name is larger, and its cost a little lower.
+        let (from, tall, low) = if on { (x + 25, 24, 3) } else { (x + 30, 20, 0) };
         let cost = entry.detail.strip_suffix(" MP");
         let kept = if cost.is_some() || !entry.detail.is_empty() {
             66
         } else {
             8
         };
-        self.iv_text([x + 30, mid - 10, w - 30 - kept, 20], ink, &entry.name, 0.);
-        let right = x + w - 14;
+        self.iv_text(
+            [from, mid - tall / 2, x + w - kept - from, tall],
+            ink,
+            &entry.name,
+            0.,
+        );
+        let right = x + w - if on { 1 } else { 14 };
         if let Some(cost) = cost {
-            self.rect([right - 45, mid - 8, 45, 16], 0, 255);
-            self.iv_number([right - 43, mid - 8, 26, 16], 0xffffff, cost, 1.);
-            self.iv_name([right - 15, mid - 4, 15, 11], 0x6cc031, "MP", 0.);
+            self.close_cost([right, mid + low], [1.5, glass::PLATE], cost, on);
         } else if !entry.detail.is_empty() {
             // The letter: the sign has only a coarse strike.
             let detail = entry.detail.replace('×', "x");
+            let right = right - if on { 3 } else { 0 };
             self.iv_name([right - 45, mid - 9, 45, 18], ink, &detail, 1.);
         }
     }
@@ -1646,7 +1734,7 @@ impl Ui {
                     }
                 }
             }
-            write_rect(self.canvas.data_mut(), tag_area(area), &tag);
+            self.canvas.put(tag_area(area), &tag);
         }
         self.ring_card(area, dimmed);
     }
@@ -1655,8 +1743,15 @@ impl Ui {
     // washed to grey, which its header tells: a lit one is black.
     // Takes the header as first drawn: a hit tints it afterwards, and reading it
     // then would turn the dark inner line grey for as long as the flash.
-    fn ring_card(&mut self, [x, y, w, h]: Box2, grey: bool) {
-        let line = if grey { 0x606060 } else { 0x101010 };
+    fn ring_card(&mut self, area: Box2, grey: bool) {
+        if grey {
+            self.card_line(area, 0x606060);
+        } else {
+            self.dark_line(area);
+        }
+    }
+
+    pub(super) fn card_line(&mut self, [x, y, w, h]: Box2, line: u32) {
         for edge in [
             [x, y, w, 2],
             [x, y + h - 2, w, 2],
@@ -1672,13 +1767,10 @@ impl Ui {
 mod tests {
     use super::*;
     #[test]
-    fn traditional_list_hits_stop_above_the_hint_on_either_side() {
+    fn traditional_list_hits_stay_on_the_short_cards_on_either_side() {
         let formation = Formation::new(708, true).full_length(true);
-        assert_eq!(formation.list_hint(), None);
-        let short = formation.cut_short(FULL_H - H);
-        let [left, y, width, height] = short.list_hint().unwrap();
-        assert_eq!(left + width, short.bounds(3, 0)[0] + W + 2);
-        assert_eq!(y + height, 708);
+        let [_, top, _, height] = formation.cut_short(FULL_H - H).bounds(0, 0);
+        let y = top + height + 4;
         for (actor, mode) in [(0, 8), (3, 10)] {
             let mut ui = Ui::new(None, 16. / 9.).unwrap();
             ui.battle_ui(false);
@@ -1702,20 +1794,306 @@ mod tests {
                 ],
                 ..Default::default()
             };
+            // Only the first row has begun to fade in.
             ui.battle_cards(&b, formation);
-            assert!(ui.hits.is_empty());
+            assert!(ui.hits.iter().all(|(_, h)| *h == Intent::Move(2)));
+            ui.hits.clear();
             ui.tick += LIST_SETTLED;
             ui.battle_cards(&b, formation);
             let hit = |row: i32| ui.hit((200. / 1280., row as f32 / 720.), false);
             assert_eq!(hit(523), Some(Intent::Move(2)));
             assert_eq!(hit(y - 5), Some(Intent::Move(7)));
-            assert_eq!(hit(y), None);
+            assert_eq!(hit(y + 1), None);
             assert_eq!(ui.hit((950. / 1280., 620. / 720.), false), None);
             b.list.clear();
             ui.hits.clear();
             ui.battle_cards(&b, formation);
             assert!(ui.hits.is_empty());
         }
+    }
+
+    #[test]
+    fn what_a_move_does_is_told_at_the_right_and_not_under_the_cards() {
+        for (actor, mode) in [(0, 8), (3, 10)] {
+            let mut ui = Ui::new(None, 16. / 9.).unwrap();
+            ui.battle_ui(false);
+            let b = Battle {
+                actor,
+                mode,
+                commands: vec!["Select".into()],
+                help: "Weak Force attack\nTarget: 1 enemy".into(),
+                total: 1,
+                list: vec![crate::battle::Entry {
+                    rank: 0,
+                    id: None,
+                    icon: None,
+                    name: "Zan".into(),
+                    detail: "5 MP".into(),
+                }],
+                ..Default::default()
+            };
+            // The cards have made room for the list.
+            ui.card_grow = 0;
+            ui.update(&View::Battle(b), 1, None);
+            let zoom = ui.canvas.zoom;
+            // The paper is art of the game, so look for the words on it.
+            let words = |top: u32, from: u32, to: u32| {
+                let at = |v: u32| (v as f32 * zoom) as u32;
+                (at(top)..at(top + 32)).any(|y| {
+                    (at(from)..at(to)).any(|x| ui.layer().pixel(x, y).unwrap().alpha() > 200)
+                })
+            };
+            assert!(words(624, 918, 1230));
+            assert!(!words(624, 480, 918));
+            assert!(!words(668, 0, 918));
+        }
+    }
+
+    // Which cards are drawn grey, and whether one has the outline.
+    fn shown(ui: &mut Ui, b: &Battle, tick: u64) -> ([bool; 4], bool) {
+        let view = View::Battle(b.clone());
+        ui.tick = tick;
+        ui.follow_phase(&view, tick);
+        ui.resize_cards(&view, tick);
+        ui.battle_cards(b, Formation::new(708, false).full_length(true));
+        let grey = std::array::from_fn(|i| ui.tags[i].as_ref().is_some_and(|(_, grey)| *grey));
+        (grey, ui.outline.is_some())
+    }
+
+    #[test]
+    fn a_turn_opens_as_it_does_on_the_bottom_screen() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        ui.battle_ui(false);
+        let hero = Hero {
+            species: 0,
+            smirk: false,
+            ailments: 0,
+            unit: 0,
+            name: "Flynn".into(),
+            hp: 65,
+            max_hp: 138,
+            mp: 25,
+            max_mp: 80,
+            level: 11,
+        };
+        let mut b = Battle {
+            members: (0..4).map(|slot| (slot, hero.clone())).collect(),
+            order: [Some(1), Some(0), Some(2), Some(3)],
+            ..Default::default()
+        };
+        let entry = crate::battle::Entry {
+            rank: 0,
+            id: None,
+            icon: None,
+            name: "Attack".into(),
+            detail: "0 MP".into(),
+        };
+        let (bright, others) = ([false; 4], [true, false, true, true]);
+        let mut tick = 1000;
+        let mut run = |b: &Battle, ticks: u64, ui: &mut Ui| {
+            (0..ticks)
+                .map(|_| {
+                    tick += 1;
+                    let seen = shown(ui, b, tick);
+                    (seen, ui.card_grow, ui.list_shown.is_some())
+                })
+                .collect::<Vec<_>>()
+        };
+        // The turn is called: numbers wait, and nobody stands out.
+        b.mode = 14;
+        for (seen, grow, list) in run(&b, 28, &mut ui) {
+            assert_eq!((seen, grow, list), ((bright, false), GROW, false));
+        }
+        assert_eq!(ui.seen(&b).order, [None; 4]);
+        // The first menu slides in under bright cards, list and all.
+        (b.mode, b.actor, b.list) = (16, 1, vec![entry; 3]);
+        let slide = run(&b, 26, &mut ui);
+        assert!(slide.iter().all(|(seen, ..)| *seen == (bright, false)));
+        let begun = LAG as usize;
+        assert!(slide[..begun].iter().all(|s| s.1 == GROW && !s.2));
+        assert!(slide[begun].1 < GROW && slide[begun].2);
+        assert_eq!(slide[begun + usize::from(GROW) - 1].1, 0);
+        // The others go grey, then the outline comes, then the choice.
+        b.mode = 17;
+        assert_eq!(run(&b, 5, &mut ui)[4].0, (others, false));
+        b.mode = 9;
+        assert_eq!(run(&b, 5, &mut ui)[4].0, (others, true));
+        b.mode = 8;
+        assert_eq!(run(&b, 5, &mut ui)[4], ((others, true), 0, true));
+        // The move is chosen. The cards wait a little, then grow.
+        (b.mode, b.list) = (28, Vec::new());
+        let grown = run(&b, 24, &mut ui);
+        assert_eq!(grown[4].0, (others, false));
+        assert_eq!(grown[begun + usize::from(GROW_WAIT) - 1].1, 0);
+        assert_eq!(grown[begun + usize::from(GROW_WAIT)].1, 1);
+        assert_eq!(grown[23].1, GROW);
+        b.mode = 29;
+        assert_eq!(run(&b, 5, &mut ui)[4].0, (others, true));
+        // The turn ends: the numbers go, and the grey with the enemy's call.
+        (b.mode, b.order) = (24, [None; 4]);
+        assert_eq!(run(&b, 18, &mut ui)[17].0, (others, false));
+        b.mode = 30;
+        let enemy = run(&b, 5, &mut ui);
+        assert_eq!(enemy[3].0, (others, false));
+        assert_eq!(enemy[4].0, (bright, false));
+    }
+
+    #[test]
+    fn nobody_turns_grey_from_picking_an_ally_to_the_next_menu() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        ui.battle_ui(false);
+        let mut b = Battle {
+            members: (0..4).map(|slot| (slot, flynn())).collect(),
+            order: [Some(0), Some(1), Some(2), Some(3)],
+            mode: 8,
+            ..Default::default()
+        };
+        let mut tick = 1000;
+        let mut run = |b: &Battle, ticks: u64, ui: &mut Ui| {
+            let seen = (0..ticks).map(|_| {
+                tick += 1;
+                shown(ui, b, tick).0
+            });
+            seen.collect::<Vec<_>>()
+        };
+        let (bright, others) = ([false; 4], [false, true, true, true]);
+        assert_eq!(run(&b, 40, &mut ui)[39], others);
+        b.mode = 34;
+        b.target = Some(crate::battle::AllyTarget::Single(0));
+        assert_eq!(run(&b, 20, &mut ui)[19], bright);
+        // As read from a fight: the pick is gone before its page is, and the
+        // guest's picture of the move is not there yet.
+        b.target = None;
+        for (mode, ticks) in [(34, 4), (38, 2), (28, 18), (29, 90)] {
+            b.mode = mode;
+            assert!(
+                run(&b, ticks, &mut ui).iter().all(|&g| g == bright),
+                "{mode}"
+            );
+        }
+        (b.mode, b.actor) = (16, 1);
+        assert!(run(&b, 26, &mut ui).iter().all(|&g| g == bright));
+        b.mode = 8;
+        assert_eq!(run(&b, 10, &mut ui)[9], [true, false, true, true]);
+        // An enemy is picked on the same page, with the others grey.
+        (b.mode, b.list) = (19, Vec::new());
+        run(&b, 10, &mut ui);
+        b.mode = 28;
+        assert_eq!(run(&b, 10, &mut ui)[9], [true, false, true, true]);
+    }
+
+    fn flynn() -> Hero {
+        Hero {
+            species: 0,
+            smirk: false,
+            ailments: 0,
+            unit: 0,
+            name: "Flynn".into(),
+            hp: 65,
+            max_hp: 138,
+            mp: 25,
+            max_mp: 80,
+            level: 11,
+        }
+    }
+
+    #[test]
+    fn a_smirk_glows_as_strongly_on_a_grey_card() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        ui.smirk = Some(crate::smirk::tests::plain_art());
+        let hero = flynn();
+        let mut at = |grey: bool, light: Option<[u8; 3]>, [x, y]: [u32; 2]| {
+            ui.feedback.visible.smirks[1].light = light;
+            ui.card_art(1, &hero, Some(1), false, grey, H, H, 0);
+            let p = ui.card_pixels.pixel(x, y).unwrap();
+            [p.red(), p.green(), p.blue()].map(i32::from)
+        };
+        // Dim enough to stay below the most a see-through card can show.
+        let glow = [20, 16, 10];
+        for grey in [false, true] {
+            // The face, the turn number, and the name above them.
+            for (spot, part) in [
+                ([50, 80], 2),
+                ([12, 46], if grey { 1 } else { 0 }),
+                ([50, 8], 0),
+            ] {
+                let (off, on) = (
+                    at(grey, None, spot),
+                    at(grey, Some(glow.map(|v| v as u8)), spot),
+                );
+                for c in 0..3 {
+                    let rise = on[c] - off[c];
+                    // Without art, nothing covers the glow under a number.
+                    if part != 0 || spot[1] < 39 {
+                        assert!(
+                            (rise - glow[c] * part / 2).abs() <= 1,
+                            "{grey} {spot:?} {rise}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_whole_dark_line_of_a_card_turns_white() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        ui.battle_ui(false);
+        let mut b = Battle {
+            members: (0..4).map(|slot| (slot, flynn())).collect(),
+            order: [Some(0), Some(1), Some(2), Some(3)],
+            mode: 8,
+            ..Default::default()
+        };
+        for tick in 1000..1040 {
+            shown(&mut ui, &b, tick);
+        }
+        let line = |ui: &mut Ui, b: &Battle, slot: usize| {
+            ui.pulse = crate::battle::Outline {
+                menu: 0.8,
+                acting: 1.,
+            };
+            let formation = Formation::new(708, false).full_length(true);
+            ui.battle_cards(b, formation);
+            let [x, y, w, _] = formation.cut_short(ui.card_cut()).bounds(slot, 0);
+            // Both rows of it, and what is right inside.
+            [[x, y], [x + w - 1, y + 9], [x + 1, y + 9], [x + 2, y + 9]].map(|[x, y]| {
+                let at = ui.canvas.place([x, y, 1, 1]).map(|v| v as u32);
+                ui.canvas.pixels.pixel(at[0], at[1]).unwrap().red()
+            })
+        };
+        let [corner, right, inner, inside] = line(&mut ui, &b, 0);
+        assert_eq!([corner, right, inner], [220; 3]);
+        assert!(inside < 100);
+        assert!(line(&mut ui, &b, 1)[0] < 120);
+        (b.mode, b.target) = (29, None);
+        for tick in 1040..1080 {
+            shown(&mut ui, &b, tick);
+        }
+        assert_eq!(line(&mut ui, &b, 0)[..3], [255; 3]);
+    }
+
+    #[test]
+    fn the_outline_keeps_time_with_the_guest() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        // As read from a fight: dark at 3402, up by 3442, dark again at 3524.
+        let light = |tick: u64| match (tick - 3402) % 124 {
+            t @ 0..42 => (t / 2) as f32 * 0.04,
+            t => (0.8 - ((t - 42) / 2) as f32 * 0.02).max(0.),
+        };
+        let mut clocks = std::collections::BTreeSet::new();
+        for tick in 3402..3900 {
+            ui.follow_clock(Some(light(tick)), tick);
+            if tick > 3410 {
+                clocks.insert(ui.clock);
+            }
+        }
+        assert_eq!(clocks.len(), 1);
+        let shown = |tick: u64| beat(tick + ui.clock);
+        assert!(shown(3402 + LAG) <= 10 && shown(3444 + LAG) >= 195);
+        // Out of battle Camp keeps its own time.
+        ui.follow_clock(None, 3900);
+        assert_eq!(ui.clock, 0);
     }
 
     #[test]

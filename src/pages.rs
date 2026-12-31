@@ -225,6 +225,8 @@ pub fn files(m: &Memory) -> Option<View> {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
+    /// Whether all points are given out, and they are to be confirmed.
+    pub asks: bool,
     pub help: [String; 2],
     pub keys: Vec<crate::game::Action>,
     pub row: usize,
@@ -314,7 +316,7 @@ pub fn level(m: &Memory) -> Option<View> {
             return Some(question);
         }
     }
-    if !matches!(phase, 2..=4) {
+    if !matches!(phase, 2..=5) {
         return None;
     }
     let root = ptr(m, 0x43da2c)?;
@@ -332,6 +334,7 @@ pub fn level(m: &Memory) -> Option<View> {
     let old = allot_values(|offset| half(m, record + 0x16 + offset))?;
     let new = allot_values(|offset| half(m, p + 0xa2 + offset))?;
     let stats = Level {
+        asks: phase == 4,
         keys,
         help,
         row,
@@ -340,9 +343,9 @@ pub fn level(m: &Memory) -> Option<View> {
         old,
         new,
     };
-    if phase == 2 {
-        // The lower screen already shows Remaining and both vitals while
-        // Flynn is speaking. No stat or arrow is actionable until phase 3.
+    if matches!(phase, 2 | 5) {
+        // The game has a page of its own for this, before the points are
+        // given out and as that page slides away again.
         Some(View::Allot(stats, None))
     } else if phase == 4 {
         // The same question waits for Next before the answer cursor is live.
@@ -482,7 +485,8 @@ pub struct App {
 pub fn apps(m: &Memory) -> Option<View> {
     let u = ptr(m, 0x43dc88)?;
     let mode = m.plain_read32(u + 8)?;
-    if !matches!(mode, 3..=7) {
+    // At 0 the list is there and begins to come in.
+    if !matches!(mode, 0 | 3..=7) {
         return None;
     }
     let root = ptr(m, 0x43da2c)?;
@@ -533,7 +537,11 @@ pub fn apps(m: &Memory) -> Option<View> {
     } else {
         None
     };
-    let help = [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?];
+    let help = if mode == 0 {
+        Default::default() // It still has that of the menu.
+    } else {
+        [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?]
+    };
     let speech = crate::game::speech(m).filter(|_| matches!(mode, 4 | 7));
     let [open, over] = speech.unwrap_or_default();
     Some(View::Apps(Apps {
@@ -769,7 +777,13 @@ pub fn lesson(m: &Memory) -> Option<View> {
             }
         }
     }
-    let answers = match crate::game::choices(m) {
+    // The strip with those after a whisper takes its time to come in.
+    let answers = if stage == 17 {
+        crate::game::sliding_choices(m)
+    } else {
+        crate::game::choices(m)
+    };
+    let answers = match answers {
         Some(View::Choice { rows, row, .. }) => Some((rows, row)),
         _ => None,
     };

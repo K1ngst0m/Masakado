@@ -31,8 +31,10 @@ pub struct Turn {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Enemies(crate::targets::Targets),
+    /// The stock with the question whether to delete the chosen one.
     Dismiss {
-        unit: Hero,
+        slots: Vec<Option<Hero>>,
+        grid: Stock,
         answers: Vec<String>,
     },
     Roster {
@@ -134,6 +136,11 @@ impl Status {
             )
     }
 
+    /// Whether it is the plain page, not one for a swap or a summon.
+    pub(crate) fn plain(&self) -> bool {
+        self.tag == "status"
+    }
+
     // The old Sort and Profile keys can persist until after the question.
     // Keep the selected demon and the prompt together while input ownership
     // moves from Next to the actual guest answers, then back to the roster.
@@ -149,8 +156,7 @@ impl Status {
             return Self::exchange_grid(m, g, s, grid, Exchange::Delete);
         }
         let slots = Self::roster(m, s, &grid)?;
-        let unit = slots.get(grid.selected?.index())?.clone()?;
-        let name = unit.name.clone();
+        let name = slots.get(grid.selected?.index())?.as_ref()?.name.clone();
         let (answers, row, keys) = match crate::game::choices(m) {
             Some(View::Choice {
                 rows, row, keys, ..
@@ -178,7 +184,11 @@ impl Status {
             keys,
             name,
             help: Default::default(),
-            content: Content::Dismiss { unit, answers },
+            content: Content::Dismiss {
+                slots,
+                grid,
+                answers,
+            },
         })
     }
 
@@ -546,7 +556,7 @@ impl Status {
         let help = if transition || changing_sort {
             Default::default()
         } else if let (Exchange::Revive(q), None) = (action, grid.sort) {
-            crate::battle::revival_help(m, s, q).unwrap_or_default()
+            crate::battle::revival_help(m, q).unwrap_or_default()
         } else if grid.sort.is_some() || member.is_none() {
             let r = ptr(m, 0x43da2c)?;
             [0x4d0, 0x510].map(|o| string(m, r + o, 64).unwrap_or_default())
@@ -793,6 +803,30 @@ impl Content {
 }
 
 impl Status {
+    /// Whom an item or a skill is used on, as the tab of cards it also is.
+    pub fn recipients(c: &crate::camp::Camp) -> Self {
+        let party = (0..4).map(|i| c.members.iter().find(|v| v.0 == i).map(|v| v.1.clone()));
+        Self {
+            tag: "status",
+            name: String::new(),
+            keys: c.keys.clone(),
+            help: split(&c.help),
+            row: c.stock.selected.map_or(0, Cell::index),
+            content: Content::Roster {
+                slots: party.chain(c.reserves.iter().cloned()).collect(),
+                grid: c.stock.clone(),
+            },
+            turn: None,
+        }
+    }
+
+    /// The number of the tab the game is at, and whether it is on its way there.
+    pub fn heading_for(m: &Memory) -> Option<(u8, bool)> {
+        let h = ptr(m, 0x44e190)?;
+        let changing = matches!(m.plain_read32(h + 0x400)?, 1 | 2);
+        Some((byte(m, h + 0x3fc)?, changing))
+    }
+
     /// Note the tab that takes over from `before`, whose picture stays on
     /// this until the game lets go of it.
     pub fn follow(&mut self, m: &Memory, before: &Self, next: Option<Box<Self>>) {
@@ -829,7 +863,7 @@ impl Status {
     }
 }
 
-fn split(text: &str) -> [String; 2] {
+pub(crate) fn split(text: &str) -> [String; 2] {
     let mut parts = text.lines();
     std::array::from_fn(|_| parts.next().unwrap_or_default().to_owned())
 }

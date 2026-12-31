@@ -15,7 +15,6 @@ pub struct Glass<'a> {
 
 #[derive(Default)]
 pub struct Pictures<'a> {
-    pub sharp: Faces<'a>,
     pub held: Overlay<'a>,
     pub cover: Overlay<'a>,
     pub glass: Glass<'a>,
@@ -157,13 +156,6 @@ pub struct Overlay<'a> {
     revision: u64,
 }
 
-// Battle faces at the window's resolution, and what they were drawn for.
-#[derive(Default)]
-pub struct Faces<'a> {
-    texture: Layer<'a>,
-    drawn: Option<(u64, [u32; 3])>,
-    rect: [i32; 4],
-}
 impl Desktop {
     pub fn free_camera(&self) -> bool {
         self.prefs.camera.free_camera
@@ -745,9 +737,7 @@ impl Desktop {
             t[2] += u128::from(extra);
             t[3] = ui.map_or(0, |u| u.revision.into());
         }
-        if let Some(ui) = ui {
-            self.draw_faces(creator, &mut pictures.sharp, ui, dst)?;
-        }
+
         if extra {
             self.deadline += self.cadence.consume();
         }
@@ -760,7 +750,6 @@ impl Desktop {
         creator: &'a TextureCreator<WindowContext>,
         layer: &mut Layer<'a>,
         overlay: &mut Overlay<'a>,
-        faces: &mut Faces<'a>,
         [held, cover]: [&mut Overlay<'a>; 2],
         glass: &mut Glass<'a>,
         ui: Option<&crate::ui::Ui>,
@@ -792,7 +781,6 @@ impl Desktop {
                 self.draw_sheet(creator, overlay, &sheet, dst)?;
             }
             self.draw_glass(creator, glass, ui, dst)?;
-            self.draw_faces(creator, faces, ui, dst)?;
         }
         self.read_capture()?;
         self.present();
@@ -832,47 +820,7 @@ impl Desktop {
         }
         Ok(())
     }
-    // Over the HUD, placed as draw_sheet places a 1280x720 canvas.
-    fn draw_faces<'a>(
-        &mut self,
-        creator: &'a TextureCreator<WindowContext>,
-        faces: &mut Faces<'a>,
-        ui: &crate::ui::Ui,
-        dst: FRect,
-    ) -> Result<()> {
-        let k = (dst.w / 1280.).min(dst.h / 720.);
-        let origin = [
-            dst.x + dst.w / 2. - 640. * k,
-            dst.y + dst.h / 2. - (360. - ui.battle_inset() as f32) * k,
-        ];
-        let key = (ui.revision, [origin[0], origin[1], k].map(f32::to_bits));
-        if faces.drawn != Some(key) {
-            faces.drawn = Some(key);
-            faces.rect = [0; 4];
-            if let Some((rect, pixels)) = ui.sharp_faces(origin, k) {
-                let [_, _, w, h] = rect.map(|v| v as u32);
-                if w > 0 && h > 0 {
-                    if faces.texture.as_ref().is_none_or(|t| {
-                        let q = t.query();
-                        (q.width, q.height) != (w, h)
-                    }) {
-                        let mut tex =
-                            creator.create_texture_streaming(PixelFormat::RGBA32, w, h)?;
-                        tex.set_blend_mode(sdl3::render::BlendMode::Blend);
-                        faces.texture = Some(tex);
-                    }
-                    let tex = faces.texture.as_mut().unwrap();
-                    tex.update(None, &pixels, w as usize * 4)?;
-                    faces.rect = rect;
-                }
-            }
-        }
-        let [x, y, w, h] = faces.rect.map(|v| v as f32);
-        if let Some(tex) = faces.texture.as_ref().filter(|_| w > 0. && h > 0.) {
-            self.canvas.copy(tex, None, FRect::new(x, y, w, h))?;
-        }
-        Ok(())
-    }
+
     // The moving lines and dots, under the HUD: its see-through cards, their
     // art and their lettering all cover them. Drawn straight to the window, so
     // they move without a repaint.
@@ -1044,7 +992,7 @@ impl Desktop {
             // Already in window pixels. Keep it on them.
             FRect::new(
                 (dst.x + (dst.w - cw as f32) * 0.5).round(),
-                (dst.y + (dst.h - ch as f32) * 0.5).round(),
+                (dst.y + (dst.h - ch as f32) * 0.5 + sheet.inset as f32 * zoom).round(),
                 cw as f32,
                 ch as f32,
             )

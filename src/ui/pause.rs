@@ -6,20 +6,18 @@ use crate::settings::{Menu, Row, Window, ASPECTS, CRT_SPEEDS, STEP, TOP, TOWN_LI
 impl Ui {
     pub fn pause_page(
         &mut self,
-        dst: &mut Pixmap,
+        dst: &mut Canvas,
         menu: &Menu,
         o: &crate::Options,
         pad: Option<crate::desktop::Legends>,
     ) {
-        let zoom = std::mem::replace(&mut self.canvas.zoom, 1.);
-        std::mem::swap(&mut self.canvas.pixels, dst);
+        std::mem::swap(&mut self.canvas, dst);
         // Preview the pending choice without changing the cached gameplay
         // overlay. Only a successful resume applies the new setting.
         let saved = std::mem::replace(&mut self.iv_font.smooth, menu.prefs.smooth_fonts);
         self.draw_pause(menu, o, pad);
         self.iv_font.smooth = saved;
-        std::mem::swap(&mut self.canvas.pixels, dst);
-        self.canvas.zoom = zoom;
+        std::mem::swap(&mut self.canvas, dst);
     }
 
     fn draw_pause(
@@ -28,9 +26,8 @@ impl Ui {
         o: &crate::Options,
         pad: Option<crate::desktop::Legends>,
     ) {
-        self.canvas
-            .data_mut()
-            .copy_from_slice(self.panel.backdrop.data());
+        let whole = [0, 0, 1280, 720];
+        crate::iv_art::blit(&mut self.canvas, &self.panel.backdrop, whole, 1.);
         self.rect([0, 0, 1280, 720], 0, 118);
         self.rect([0, 17, 1280, 60], 0, 247);
         self.rect([0, 77, 1280, 3], 0xffa300, 255);

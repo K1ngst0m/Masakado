@@ -733,8 +733,12 @@ impl Page {
                 // On the way back the command rail is live while the
                 // Profile and Skill hints retract. Initial entry stays gated.
                 let back_on_rail = returning && selected == 3 && m.plain_read32(c + 0x6c)? == 4;
+                // The lower screen has it by the time its keys begin to come
+                // up, and takes them once they are there.
+                let strip = byte(m, root + 0x10)?;
+                let coming = strip == 1 && !changing_sheet && !back_on_rail;
                 if m.plain_read32(c + 0x18)? != 6
-                    || (!changing_sheet && !back_on_rail && byte(m, root + 0x10)? != 2)
+                    || (!changing_sheet && !back_on_rail && !matches!(strip, 1 | 2))
                     || !keys_for_lobby(&v.keys)
                 {
                     return None;
@@ -768,6 +772,10 @@ impl Page {
                     v.row = selected;
                     v.rows = v.results.iter().map(|d| d.name.clone()).collect();
                     v.help = crate::status::normal_attack_help(m);
+                }
+                if coming {
+                    v.phase = 31;
+                    v.keys.clear();
                 }
             }
             Fusion::Conditions { row, child } => {

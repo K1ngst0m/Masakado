@@ -230,6 +230,11 @@ pub fn boot(
         } else {
             crate::camera::HOOKS
         });
+        hooks.extend_from_slice(if revised {
+            crate::exits::UPDATE_HOOKS
+        } else {
+            crate::exits::HOOKS
+        });
     }
     let rules = std::mem::take(&mut active.logic);
     if revised {

@@ -26,6 +26,8 @@ pub struct Book {
     pub caption: &'static str,
     pub help: [String; 2],
     pub keys: Vec<Action>,
+    /// Ticks since it was left for Mido, if it was.
+    pub away: Option<u8>,
 }
 fn window(count: u32, first: u32, row: u32) -> Option<u32> {
     let visible = count.checked_sub(first)?.min(10);
@@ -116,6 +118,7 @@ impl Book {
             caption: "",
             help,
             keys,
+            away: matches!(phase, 11..=13).then_some(0),
             money: m.plain_read32(s + 0x8c)?,
         };
         match phase {

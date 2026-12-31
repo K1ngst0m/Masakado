@@ -3,6 +3,17 @@ use crate::book::Book;
 
 impl Ui {
     pub(super) fn book(&mut self, v: &Book) {
+        // It goes with the vitals above it.
+        let offset = v.away.map_or(0, status::left);
+        if offset < 520 {
+            self.book_page(v);
+        }
+        if v.away.is_some() {
+            self.slide_sheet(offset.min(520));
+        }
+    }
+
+    fn book_page(&mut self, v: &Book) {
         // The upper-right guest ledger already owns Macca and the debit.
         // While Mido speaks the white dialogue stretches below both columns.
         let talking = matches!(v.tag, "book_prompt" | "book_confirm" | "book_notice");
@@ -152,9 +163,10 @@ mod tests {
             caption: "",
             help: Default::default(),
             keys: vec![Action(Pad::X, "Reg. All")],
+            away: None,
         };
         let click = |ui: &Ui, x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
-        ui.update(&View::Book(page), 1, None);
+        ui.update(&View::Book(page.clone()), 1, None);
         assert_eq!(click(&ui, 80., 294.), Some(Intent::Move(16)));
         assert_eq!(click(&ui, 80., 563.), Some(Intent::Move(23)));
         assert_eq!(click(&ui, 80., 610.), None);
@@ -164,5 +176,33 @@ mod tests {
             assert_eq!(click(&ui, x, y), None);
         }
         assert!(ui.hits.is_empty());
+
+        // On its way out it moves by columns, with nothing to click.
+        let wide = |ui: &mut Ui, tick: u64, view: &View| {
+            ui.update(view, tick, None);
+            assert!(ui.hits.is_empty() && ui.hint_hits.is_empty());
+            let row = |x: &u32| ui.layer().pixel(*x, 267).is_some_and(|p| p.alpha() == 255);
+            (0..1280).filter(row).count()
+        };
+        let away = |age| {
+            View::Book(Book {
+                away: Some(age),
+                keys: vec![],
+                tag: "book_return",
+                ..page.clone()
+            })
+        };
+        for (age, left) in [(4, 520), (5, 390), (6, 390), (7, 260), (9, 130), (11, 0)] {
+            assert_eq!(wide(&mut ui, 10 + u64::from(age), &away(age)), left);
+        }
+        // The game keeps its keys a while, but they are not for Mido.
+        let old = [(Pad::L, "Profile"), (Pad::X, "Reg. All"), (Pad::A, "OK")];
+        let old = View::Actions(old.map(|(key, label)| Action(key, label)).to_vec());
+        ui.popups.sample(&View::Book(page.clone()), 30);
+        ui.popups.sample(&old, 31);
+        let View::Actions(keys) = &old else {
+            unreachable!()
+        };
+        assert!(!ui.current(keys).iter().any(|a| a.1 == "Reg. All"));
     }
 }

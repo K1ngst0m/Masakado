@@ -16,34 +16,40 @@ impl Ui {
         } else {
             "Skills"
         };
-        self.mido_header(left, top - 36, width, heading, "");
-        for (i, e) in v.old.iter().enumerate() {
-            let on = i == v.focus;
-            let x = left
-                - if v.answers.is_none() {
-                    (self.motion.lift(i) * 10.).round() as i32
-                } else {
-                    0
-                };
-            let y = top + step * i as i32;
-            let b = [x, y, left + width - x, step];
-            self.move_row(e, b, on);
-            if Some(i) == v.source {
-                self.rect([x, y, 5, step], 0xffa800, 255);
-                self.rect([x, y + step - 2, left + width - x, 2], 0xffa800, 255);
+        self.column_title([left, top - 41, width, 36], heading, "");
+        self.column_paper([left, top - 5, width, bottom - top + 5]);
+        self.column_rows([left, top, width], step, n as i32, n as i32);
+        // The raised row reaches over the edge of these.
+        for (x, s) in [left, right].into_iter().zip(&v.help) {
+            if !s.is_empty() {
+                let lines = description(s);
+                let lines = lines.each_ref().map(|line| line.as_ref());
+                self.column_help([x, bottom, width, 61], &lines);
             }
+        }
+        let picked = |i: &usize| *i == v.focus;
+        for i in (0..n).filter(|i| !picked(i)).chain((0..n).filter(picked)) {
+            let on = picked(&i);
+            let b = [left, top + step * i as i32, width, step];
+            if Some(i) == v.source {
+                // The skill that is to change.
+                self.rect([left + 6, b[1] + 2, width - 12, step - 4], 0xffc659, 255);
+                self.rect([left, b[1], 6, step], 0xffa400, 255);
+            }
+            self.column_row(&v.old[i], b, on, if on { 0xffffff } else { 0 }, false);
             if v.inspect {
                 self.hits.push((b, Intent::Move(i)));
             }
         }
         if !v.future.is_empty() {
             // Keep the unanswered moves outside the Yes/No and skill click regions.
-            let y = bottom - step - 36 - 42;
-            self.silver_paper([right, y, width, 42]);
-            let offset = if v.future.len() <= 4 {
-                let legend = 168.min(width - 42 * v.future.len() as i32);
+            let y = bottom - step - 41 - 42;
+            self.column_paper([right, y, width, 42]);
+            let count = v.future.len() as i32;
+            let offset = if count <= 4 {
+                let legend = 168.min(width - 46 * count);
                 self.iv_name(
-                    [right + 7, y + 10, legend - 8, 22],
+                    [right + 16, y + 11, legend - 20, 22],
                     0,
                     "Learnable Skills",
                     0.,
@@ -52,57 +58,22 @@ impl Ui {
             } else {
                 0
             };
-            let cell = ((width - offset) / v.future.len() as i32).min(56);
-            let size = (cell - 16).clamp(1, 24);
-            for (i, icon) in v.future.iter().enumerate() {
-                let x = right + offset + i as i32 * cell + (cell - size - 16) / 2;
-                if let Some(icon) = icon {
-                    self.art.sprite(
-                        &mut self.canvas,
-                        "icon",
-                        1,
-                        *icon,
-                        [x, y + (42 - size) / 2, size, size],
-                        1.,
-                    );
-                }
-                self.iv_name([x + size, y + 10, 16, 22], 0, "?", 0.5);
-            }
+            let area = [right + offset, y + 4, width - offset, 34];
+            self.to_come(area, &v.future, count);
         }
         if let Some(proposed) = &v.new {
             let b = [right, bottom - step, width, step];
-            self.mido_header(
-                right,
-                bottom - step - 36,
-                width,
-                if v.learning {
-                    "New Skill"
-                } else {
-                    "Changed Skill"
-                },
-                "",
-            );
-            self.move_row(proposed, b, v.focus == n);
+            let title = if v.learning {
+                "New Skill"
+            } else {
+                "Changed Skill"
+            };
+            self.column_title([right, bottom - step - 41, width, 36], title, "");
+            self.column_paper([right, bottom - step - 5, width, step + 5]);
+            let on = v.focus == n;
+            self.column_row(proposed, b, on, if on { 0xffffff } else { 0 }, false);
             if v.inspect {
                 self.hits.push((b, Intent::Move(n)));
-            }
-        }
-        for (x, s) in [left, right].into_iter().zip(&v.help) {
-            if s.is_empty() {
-                continue;
-            }
-            self.rect([x, bottom, width, 54], INK, 247);
-            let (first, second) = description(s);
-            if let Some(line) = second {
-                let color = if line.starts_with("Target:") {
-                    GOLD
-                } else {
-                    PAPER
-                };
-                self.iv_name([x + 6, bottom + 2, width - 12, 23], PAPER, &first, 0.);
-                self.iv_name([x + 6, bottom + 28, width - 12, 23], color, line, 0.);
-            } else {
-                self.align([x + 3, bottom, width - 6, 54], PAPER, 24., &first, 0.);
             }
         }
         self.actions_at(&v.keys, 1258, 18);
@@ -112,18 +83,12 @@ impl Ui {
     }
 }
 
-// Active attacks may put an ailment before Target on the second line.
-// Passive skills instead need both original lines for the effect and limits.
-fn description(text: &str) -> (std::borrow::Cow<'_, str>, Option<&str>) {
-    if let Some(i) = text.find("Target:") {
-        return (
-            text[..i].trim().replace('\n', "  ").into(),
-            Some(&text[i..]),
-        );
-    }
+// The two lines as the game breaks them. Should there be more, the second
+// takes the rest.
+fn description(text: &str) -> [std::borrow::Cow<'_, str>; 2] {
     match text.trim().split_once('\n') {
-        Some((first, rest)) => (first.trim().into(), Some(rest.trim())),
-        None => (text.trim().into(), None),
+        Some((first, rest)) => [first.trim().into(), rest.trim().replace('\n', " ").into()],
+        None => [text.trim().into(), "".into()],
     }
 }
 
@@ -133,16 +98,27 @@ mod tests {
     use crate::{battle::Entry, controls::Controls};
     use zakuro_core::services::hid::InputState;
     #[test]
-    fn compare_effects_without_losing_the_stock_exception_or_ailment() {
-        let (a, b) = description(
-            "Recover some HP after walking a certain\ndistance. Inactive when in the stock.",
-        );
-        assert_eq!(a, "Recover some HP after walking a certain");
-        assert_eq!(b, Some("distance. Inactive when in the stock."));
-        let (a, b) = description("Weak Gun attack\nInflicts Sleep. Target: 1 enemy");
-        assert_eq!(a, "Weak Gun attack  Inflicts Sleep.");
-        assert_eq!(b, Some("Target: 1 enemy"));
-        assert_eq!(description("Resist Ice").1, None);
+    fn help_keeps_the_lines_of_the_game() {
+        for (text, lines) in [
+            (
+                "Recover some HP after walking a certain\ndistance. Inactive when in the stock.",
+                [
+                    "Recover some HP after walking a certain",
+                    "distance. Inactive when in the stock.",
+                ],
+            ),
+            (
+                "Weak Phys attack. High critical\nrate/low hit rate. Target: 1 enemy",
+                [
+                    "Weak Phys attack. High critical",
+                    "rate/low hit rate. Target: 1 enemy",
+                ],
+            ),
+            ("One\nTwo\nThree", ["One", "Two Three"]),
+            ("Resist Ice", ["Resist Ice", ""]),
+        ] {
+            assert_eq!(description(text), lines);
+        }
     }
     #[test]
     fn modal_owns_clicks_and_releases_confirm() {

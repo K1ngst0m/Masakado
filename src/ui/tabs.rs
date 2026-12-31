@@ -14,6 +14,9 @@ const BODY: Box2 = [0, 216, 520, 396];
 
 struct Change<T = Status> {
     from: T,
+    /// The next one as it was last there. The game goes without it for a
+    /// moment before it takes over.
+    seen: Option<T>,
     back: bool,
     since: u64,
     /// Ticks until the next one sets out.
@@ -72,10 +75,28 @@ const NOTICE: u64 = 8;
 const STILL: u64 = 3;
 
 impl Tabs {
+    pub(super) fn changing(&self) -> bool {
+        self.change.is_some()
+    }
+
     /// Pass every tick. True while there is a step to repaint.
     pub(super) fn sample(&mut self, view: &View, tick: u64) -> bool {
+        let cards;
         let v = match view {
             View::Status(v) => v,
+            // The cards are on their way back to whom something is used on.
+            View::Camp(c) if is_tab(c) && self.change.is_some() => {
+                cards = Status::recipients(c);
+                &cards
+            }
+            View::Camp(c) if is_tab(c) => {
+                let was = self.skills.take().is_some();
+                self.turning = false;
+                if !c.keys.is_empty() {
+                    self.keys.clone_from(&c.keys);
+                }
+                return was;
+            }
             View::Skills(v) => return self.sample_skills(v, tick),
             _ => {
                 let was = self.change.is_some() || self.skills.is_some();
@@ -100,6 +121,7 @@ impl Tabs {
                     keys: std::mem::take(&mut self.keys),
                     ..v.clone()
                 },
+                seen: None,
                 back: turn.back,
                 since: tick,
                 enters: enters(turn.back),
@@ -115,6 +137,12 @@ impl Tabs {
         };
         let passed = tick.saturating_sub(change.since);
         let next = v.turn.as_ref().map_or(Some(v), |t| t.to.as_deref());
+        if let Some(next) = next {
+            let mut next = next.clone();
+            next.keep_keys(change.seen.as_ref());
+            change.seen = Some(next);
+        }
+        let next = change.seen.as_ref();
         // The game has the old ones a little longer.
         if passed >= change.enters + 2
             && next.is_some_and(|v| !v.keys.is_empty() && v.keys != change.from.keys)
@@ -154,6 +182,7 @@ impl Tabs {
                     keys: std::mem::take(&mut self.keys),
                     ..v.clone()
                 },
+                seen: None,
                 back,
                 since: tick + STILL,
                 // The list of all takes the game a moment to leave.
@@ -181,6 +210,20 @@ impl Tabs {
         }
         true
     }
+}
+
+impl Status {
+    /// The game can be without them for a moment as a tab takes over.
+    fn keep_keys(&mut self, seen: Option<&Self>) {
+        if let Some(seen) = seen.filter(|_| self.keys.is_empty()) {
+            self.keys.clone_from(&seen.keys);
+        }
+    }
+}
+
+/// Whom to use something on is one of the tabs, too.
+pub(super) fn is_tab(c: &crate::camp::Camp) -> bool {
+    c.targeting() && c.stock.sort.is_none()
 }
 
 /// The sheet without the row the cursor is on, which it leaves for the way.
@@ -222,8 +265,9 @@ impl Ui {
             Some(turn) => turn.to.as_deref(),
             None => Some(v),
         };
-        let next = next.cloned().map(|mut page| {
+        let next = next.or(change.seen.as_ref()).cloned().map(|mut page| {
             remember(&mut page, self.tabs.cards.as_ref());
+            page.keep_keys(change.seen.as_ref());
             page
         });
         let next = next.as_ref();
@@ -247,6 +291,8 @@ impl Ui {
         }
         if !there {
             self.edge = None;
+            // The light on a card waits until it is in its place.
+            self.lit_cards.clear();
         }
         // The box and the keys keep their place.
         let coming = passed >= change.enters;
@@ -264,15 +310,18 @@ impl Ui {
             if !bare(page) && !(old.is_some() && bare(&change.from)) {
                 self.footer_box(520, sheet, help);
             }
-            let risen = change.risen.map_or(0., |t| (self.tick - t) as f32);
-            if !coming || change.risen.is_some() {
-                self.rising_keys(&page.keys, coming.then_some(risen));
-            }
         } else {
             self.footer_box(520, false, &Default::default());
         }
+        // Those of the cards stay until the cards are gone.
+        let cards = matches!(change.from.content, Content::Roster { .. });
+        if let (Some(since), Some(page)) = (change.risen, below) {
+            self.rising_keys(&page.keys, Some((self.tick - since) as f32));
+        } else if !coming || cards && passed < OUT {
+            self.rising_keys(&change.from.keys, None);
+        }
         // Nothing takes a click until the game does.
-        if v.turn.is_some() {
+        if v.turn.is_some() || v.keys.is_empty() {
             self.hits.truncate(first);
         }
         self.tabs.change = Some(change);
@@ -388,6 +437,7 @@ mod tests {
         for back in [false, true] {
             let change = Change {
                 from: profile(&[]),
+                seen: None,
                 back,
                 since: 0,
                 enters: enters(back),
@@ -470,6 +520,87 @@ mod tests {
     }
 
     #[test]
+    fn whom_to_use_something_on_slides_as_the_other_tabs_do() {
+        let labels = |a, b| vec![Action(Pad::L, a), Action(Pad::R, b)];
+        let cards = |keys: bool| {
+            let mut page = crate::ui::camp::tests::recipients_fixture();
+            page.keys = if keys {
+                labels("Profile", "Skill")
+            } else {
+                vec![]
+            };
+            page
+        };
+        let sheet = |keys| Status::recipients(&cards(keys));
+        let turning = |page: Status, back, to: Option<Status>| Status {
+            tag: "status_transition",
+            keys: vec![],
+            turn: Some(Turn {
+                back,
+                to: to.map(Box::new),
+            }),
+            ..page
+        };
+        let step = |ui: &mut Ui, view: View, tick| {
+            let changed = ui.tabs.sample(&view, tick);
+            ui.animation[0] |= changed;
+            ui.update(&view, tick, None);
+        };
+        // The box around the keys, where nothing but them ever shows.
+        let keyed = |ui: &Ui| {
+            let wide = ui.canvas.width() as usize * 4;
+            let rows = ui.layer().data().chunks_exact(wide).skip(676).take(40);
+            let light = |p: &[u8]| p[..3].iter().all(|c| *c > 240);
+            rows.flat_map(|row| row[..4 * 520].chunks_exact(4))
+                .filter(|p| light(p))
+                .count()
+        };
+        let other = || profile(&labels("History", "All"));
+        for back in [false, true] {
+            let mut ui = Ui::new(None, 16. / 9.).unwrap();
+            for tick in 1..=3 {
+                step(&mut ui, View::Camp(cards(true)), tick);
+            }
+            let whole = keyed(&ui);
+            assert!(whole > 0);
+            let mut seen = vec![ui.layer().data().to_vec()];
+            for tick in 4..32 {
+                let to = (tick >= 14).then(other);
+                step(&mut ui, View::Status(turning(sheet(false), back, to)), tick);
+                assert!(ui.hits.is_empty() && ui.shines.is_none(), "tick {tick}");
+                assert!(tick >= 4 + OUT || keyed(&ui) == whole, "tick {tick}");
+                seen.push(ui.layer().data().to_vec());
+            }
+            let still = seen.windows(2).filter(|w| w[0] == w[1]).count();
+            assert!(still < 6, "{still}");
+            for tick in 32..90 {
+                step(&mut ui, View::Status(other()), tick);
+            }
+            assert!(!ui.tabs.changing());
+            // And back. The game has the cards again before they are in place,
+            // and is without their keys for a moment.
+            for tick in 90..112 {
+                let to = Some(sheet(tick >= 98));
+                step(&mut ui, View::Status(turning(other(), !back, to)), tick);
+                assert!(ui.hits.is_empty(), "tick {tick}");
+            }
+            let mut last = 0;
+            for tick in 112..160 {
+                step(&mut ui, View::Camp(cards(tick >= 115)), tick);
+                let now = keyed(&ui);
+                assert!(now + 40 >= last, "tick {tick}: {last} {now}");
+                last = now;
+            }
+            assert!(!ui.tabs.changing());
+            let mut fresh = Ui::new(None, 16. / 9.).unwrap();
+            step(&mut fresh, View::Camp(cards(true)), 160);
+            step(&mut ui, View::Camp(cards(true)), 160);
+            assert!(ui.layer().data() == fresh.layer().data());
+            assert_eq!(ui.hits, fresh.hits);
+        }
+    }
+
+    #[test]
     fn a_change_of_tabs_ends_as_the_page_itself() {
         let old = [Action(Pad::L, "All"), Action(Pad::R, "Profile")];
         let new = [Action(Pad::L, "Skill"), Action(Pad::R, "All")];
@@ -488,12 +619,17 @@ mod tests {
             let mut seen = vec![ui.layer().data().to_vec()];
             for tick in 4..30 {
                 if tick >= 12 {
-                    held.turn.as_mut().unwrap().to = Some(Box::new(profile(&new)));
+                    // The game goes without it for two ticks before the end.
+                    let to = (tick < 28).then(|| Box::new(profile(&new)));
+                    held.turn.as_mut().unwrap().to = to;
                 }
                 show(&mut ui, &held, tick);
                 assert!(ui.hits.is_empty(), "tick {tick}");
                 seen.push(ui.layer().data().to_vec());
             }
+            let page = |data: &Vec<u8>| data.iter().map(|&v| u64::from(v)).sum::<u64>();
+            let [had, without] = [seen.len() - 3, seen.len() - 1].map(|i| page(&seen[i]));
+            assert!(without > had - had / 50, "{had} {without}");
             // It moves on every tick of the way.
             let still = seen.windows(2).filter(|w| w[0] == w[1]).count();
             assert!(still < 6, "{still}");

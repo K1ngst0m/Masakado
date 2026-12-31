@@ -272,7 +272,11 @@ impl Ui {
 
     fn app_edge(&mut self, v: &Apps) {
         if let Some(area) = edge(v) {
-            self.light(area);
+            let glint = match v.sort {
+                Some(_) => shop::Glint::SORT,
+                None => shop::Glint::LIST,
+            };
+            self.lit_edge(area, glint);
         }
     }
 

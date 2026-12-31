@@ -1,12 +1,16 @@
 pub(crate) const MENU_FONT: &[u8] = include_bytes!("../engine/vendor/menu-font.ttf");
+const LATIN_FONT: &[u8] = include_bytes!("../assets/NotoSans-SemiBold.ttf");
+mod allot;
 mod apps;
 pub(crate) mod bars;
 mod book;
-mod camp;
+pub(crate) mod camp;
 mod cards;
+mod care;
 mod change;
 mod choice;
-pub(crate) use choice::{fit_caption, fit_dialogue, observe_dialogue};
+pub(crate) use choice::{observe_dialogue, set_page, upper_screen};
+pub(crate) use scene::scales_speech;
 mod combat;
 pub(crate) use combat::observe_battle;
 mod destinations;
@@ -15,8 +19,11 @@ mod entry;
 mod fill;
 mod gear;
 mod growth;
+mod halo;
+pub(crate) use growth::Farewell;
 mod hints;
 mod ink;
+mod lower;
 mod mido;
 mod navigator;
 mod popup;
@@ -25,23 +32,26 @@ mod paper;
 mod pause;
 mod play_log;
 mod prologue;
+mod rail;
 mod reserve;
 mod roster;
 mod scene;
 mod scenery;
 pub(crate) use fade::{Kind, Sheet};
-pub(crate) use scene::{sheet, Region};
+pub(crate) use scene::{growth_sheet, lesson_sheet, sheet, Region};
 mod crt;
 mod fade;
 mod glass;
-mod sharp;
+
 mod shop;
 mod skills;
 mod sprites;
 mod status;
+mod strip;
 mod surface;
 mod tabs;
-pub(crate) use surface::{place, Surface};
+mod whisper;
+pub(crate) use surface::{place, Canvas, Surface};
 mod swap;
 mod title;
 use crate::{
@@ -75,6 +85,13 @@ pub struct Ui {
     // How far short cards have grown back, and when that was last stepped.
     card_grow: u8,
     card_tick: u64,
+    card_hold: u8,
+    // Where the battle has been over the last few ticks: see `cards::LAG`.
+    phases: std::collections::VecDeque<(u64, cards::Phase)>,
+    // What to add to the tick to be in step with the guest's own pulse, and
+    // the brightness that was last read from it.
+    clock: u64,
+    clock_light: f32,
     sprites: std::sync::Arc<Vec<zakuro_gpu::Sprite>>,
     // How far the guest has each card's portrait off its place.
     shake: [[i32; 2]; 4],
@@ -117,8 +134,11 @@ pub struct Ui {
     motion: crate::motion::Motion,
     actor_motion: crate::motion::Motion,
     reveal: shop::Reveal,
+    rail: rail::Rail,
+    /// The way between large and small cards in Camp.
+    zoom: camp::Zoom,
+    question: status::Question,
     list_motion: crate::motion::Motion,
-    ally_since: Option<u64>,
     target_light: [u8; 3],
     app_flash: crate::motion::Flash<4>,
     history_flash: crate::motion::Flash<3>,
@@ -127,6 +147,10 @@ pub struct Ui {
     fade: fade::Fade,
     /// The picture before is to stay, as the game has begun to close the page.
     pub kept: bool,
+    /// Whether the page on show is leaving, and the one after it not there yet.
+    pub parting: Option<crate::camp::Parting>,
+    /// Whether the page on show has only begun to come in.
+    pub arriving: bool,
     // The row of a menu that is on its way out.
     still: Option<usize>,
     // Show Back and OK beside the other keys, as the lower screen does.
@@ -134,10 +158,14 @@ pub struct Ui {
     /// Keys go in the lower screen's white frames, below a sheet's cards.
     /// It is where their row begins.
     framed: Option<i32>,
+    /// Those keys have a plate of their own.
+    plated: bool,
     /// Ticks since such keys began to come up.
     key_rise: Option<f32>,
     /// The keys last seen under a list.
     steady: Vec<Action>,
+    /// The page they are kept on through anything, if there is one.
+    steady_page: &'static str,
     tabs: tabs::Tabs,
     /// How much of their width the labels of keys keep, to fit a sheet.
     squeeze: Option<f32>,
@@ -154,14 +182,22 @@ pub struct Ui {
     clearance: combat::Clearance,
     glow: [u8; 3],
     // The acting card's outline: its brightness, and whether one is drawn.
-    pulse: u8,
+    pulse: crate::battle::Outline,
     // How bright the chosen battle command was drawn, and how far down.
     beat: (u16, i32),
-    outlined: bool,
+    outline: Option<halo::Halo>,
+    // The light on the cards of whom an item or a skill is for.
+    care_light: crate::stock::Light,
+    shines: Option<care::Shines>,
+    lit_cards: Vec<(Box2, care::Shine)>,
+    strip: strip::Strip,
+    // Where the first of the framed keys drawn last begins.
+    keys_from: i32,
+    // What the chosen move would do to the gauges of each card.
+    changes: [[i32; 2]; 4],
     feedback: crate::battle::FeedbackQueue,
     impacts: cards::Impacts,
-    // The guest faces on the canvas, to redraw at the window's resolution.
-    sharp: Vec<sharp::Patch>,
+
     crt: crt::Crt,
     openings: glass::Openings,
     /// The part of the canvas the backdrop is yet to be laid under.
@@ -176,10 +212,11 @@ pub struct Ui {
     bars_left: f32,
     /// The next ones, and the frames they show from.
     bars_due: std::collections::VecDeque<(u64, Vec<bars::Piece>)>,
+    allot: allot::Allot,
     /// A kind of gear, and the pictures of what L and R turn to from it.
     gear_sides: (&'static str, [u16; 2]),
     /// The edge of the raised row that a light runs along.
-    edge: Option<Box2>,
+    edge: Option<(Box2, shop::Glint)>,
     tick: u64,
     // The list on the portraits and whose it is, and when it appeared.
     list_shown: Option<(usize, Vec<crate::battle::Entry>)>,
@@ -189,21 +226,25 @@ pub struct Ui {
     // Whether each card's header was washed out, as first drawn.
     grey_head: [bool; 4],
     conditions: roster::Conditions,
-    award: growth::Award,
+    lower: lower::Lower,
     reserve: reserve::Reserve,
-    allot_age: u8,
+    whispers: whisper::Whispers,
     smirk: Option<crate::smirk::Art>,
     card_pixels: Pixmap,
     // Each card as last drawn, and what it was drawn from.
-    card_cache: [Option<(String, Pixmap)>; 4],
-    number: Pixmap,
+    card_cache: [Option<cards::Drawn>; 4],
+    // What is the same on every card, bright and washed out.
+    card_base: [Option<Pixmap>; 2],
+    number: surface::Canvas,
     animation: [bool; 2],
     eye: Pixmap,
     terrain: crate::chart::Terrain,
     speakers: choice::Speakers,
     sign: navigator::SignFade,
     close_minimap: bool,
-    map_panel: Option<(String, bool, Pixmap)>,
+    map_panel: Option<(String, bool, Vec<u8>)>,
+    /// The first row of the canvas a battle was last drawn on, and its end.
+    battle_rows: Option<[u32; 2]>,
     hints: hints::Hints,
     hints_changed: bool,
     field_notice: Option<(&'static str, u64)>,
@@ -237,8 +278,10 @@ impl Ui {
             motion: Default::default(),
             actor_motion: Default::default(),
             reveal: Default::default(),
+            rail: Default::default(),
+            zoom: Default::default(),
+            question: Default::default(),
             list_motion: Default::default(),
-            ally_since: None,
             target_light: [0; 3],
             app_flash: Default::default(),
             history_flash: Default::default(),
@@ -246,11 +289,15 @@ impl Ui {
             popups: Default::default(),
             fade: Default::default(),
             kept: false,
+            parting: None,
+            arriving: false,
             still: None,
             all_keys: false,
             framed: None,
+            plated: false,
             key_rise: None,
             steady: Vec::new(),
+            steady_page: "",
             tabs: Default::default(),
             squeeze: None,
             arrow: None,
@@ -261,12 +308,18 @@ impl Ui {
             effects_tail: 0,
             clearance: Default::default(),
             glow: [0; 3],
-            pulse: cards::PULSE_PEAK,
+            pulse: Default::default(),
             beat: (0, 0),
-            outlined: false,
+            outline: None,
+            care_light: Default::default(),
+            shines: None,
+            lit_cards: Vec::new(),
+            strip: Default::default(),
+            keys_from: 0,
+            changes: Default::default(),
             feedback: Default::default(),
             impacts: Default::default(),
-            sharp: Vec::new(),
+
             crt: Default::default(),
             openings: Default::default(),
             bare: None,
@@ -275,6 +328,7 @@ impl Ui {
             bars_gone: None,
             bars_left: 0.,
             bars_due: Default::default(),
+            allot: Default::default(),
             gear_sides: Default::default(),
             edge: None,
             tick: 0,
@@ -283,18 +337,19 @@ impl Ui {
             tags: Default::default(),
             grey_head: Default::default(),
             conditions: Default::default(),
-            award: Default::default(),
+            lower: Default::default(),
             reserve: Default::default(),
-            allot_age: 0,
+            whispers: Default::default(),
             smirk: crate::smirk::Art::load(&art),
-            card_pixels: if art.hd_cards() {
-                Pixmap::new(154, 256)
-            } else {
-                Pixmap::new(77, 128)
-            }
-            .unwrap(),
-            number: Pixmap::new(96, 44).unwrap(),
+            card_pixels: Pixmap::new(77 * art.card_scale(), 128 * art.card_scale()).unwrap(),
+            // As fine as the pack's digits.
+            number: surface::Canvas {
+                pixels: Pixmap::new(4 * 96, 4 * 44).unwrap(),
+                zoom: 4.,
+                shift: [0; 2],
+            },
             card_cache: Default::default(),
+            card_base: Default::default(),
             animation: [false; 2],
             eye: if art.hd_eyes() {
                 Pixmap::new(128, 64)
@@ -307,6 +362,7 @@ impl Ui {
             sign: Default::default(),
             close_minimap: true,
             map_panel: None,
+            battle_rows: None,
             panel: camp::Panel::new(&art, aspect),
             art,
             iv_font: ink::Fonts::default(),
@@ -320,6 +376,10 @@ impl Ui {
             skills_on_portraits: false,
             full_length_cards: false,
             card_grow: cards::GROW,
+            card_hold: 0,
+            phases: Default::default(),
+            clock: 0,
+            clock_light: 0.,
             card_tick: 0,
             sprites: Default::default(),
             shake: Default::default(),
@@ -344,7 +404,7 @@ impl Ui {
             subtitles: Default::default(),
             translate: false,
             extended_text: false,
-            font: FontArc::try_from_slice(include_bytes!("../assets/NotoSans-SemiBold.ttf"))?,
+            font: FontArc::try_from_slice(LATIN_FONT)?,
             hints: Default::default(),
             hints_changed: false,
             field_notice: None,
@@ -361,7 +421,7 @@ impl Ui {
     }
     // The battle HUD is bottom-aligned instead of centred on taller
     // displays. Use the same origin for both compositors and input.
-    // Battle faces at `k` window pixels a canvas pixel, with where they go.
+
     /// Whether there are cards with moving lines and dots under them. The HUD
     /// is then drawn apart from the game picture, to leave room for those.
     pub fn has_crt(&self) -> bool {
@@ -377,12 +437,6 @@ impl Ui {
         self.crt.rects(self.tick)
     }
 
-    pub fn sharp_faces(&self, origin: [f32; 2], k: f32) -> Option<([i32; 4], Vec<u8>)> {
-        if !matches!(self.previous, View::Battle(_)) || k <= 1. {
-            return None;
-        }
-        sharp::render(self.canvas.data(), &self.sharp, origin, k)
-    }
     pub fn battle_inset(&self) -> i32 {
         match &self.previous {
             View::Battle(b) if b.mode != 2 || b.auto => (self.viewport[1] - 720) / 2,
@@ -506,7 +560,11 @@ impl Ui {
     pub fn density(&mut self, k: f32) {
         // Beyond 4K there is no finer art, only more to paint.
         let k = k.clamp(1., 3.);
-        self.hints_changed |= self.density != k && surface::scales(&self.previous);
+        if self.density != k {
+            self.hints_changed = true;
+            // The next picture has another size.
+            self.battle_rows = None;
+        }
         self.density = k;
     }
     /// Pixels of `layer` to a step of the grid.
@@ -563,7 +621,8 @@ impl Ui {
             None
         };
         self.animation[0] |= self.app_flash.sample(frame, purchase);
-        self.animation[0] |= self.sample_bars(frame);
+        // They are behind the whole page, so a part of it is not enough.
+        self.hints_changed |= self.sample_bars(frame);
         self.animation[1] |= self
             .history_flash
             .sample(frame, status::history_intensity(view, m));
@@ -586,11 +645,14 @@ impl Ui {
             _ => 0,
         };
         self.hints_changed |= before != 0 && self.effects_tail == 0;
-        if matches!(view, View::Battle(b) if b.target.is_some()) {
-            self.ally_since.get_or_insert(frame);
-        } else {
-            self.ally_since = None;
-        }
+        self.animation[0] |= self.follow_phase(view, frame);
+        self.follow_clock(
+            crate::game::ptr(m, 0x439ca8)
+                .filter(|_| matches!(view, View::Battle(_)))
+                .and_then(|hud| m.plain_read32(hud + 0x252c))
+                .map(f32::from_bits),
+            frame,
+        );
         self.target_light = if matches!(view, View::Battle(b) if b.enemies.is_some()) {
             let hud = crate::game::ptr(m, 0x439ca8);
             crate::targets::eye_light(|offset| m.plain_read32(hud? + offset), frame)
@@ -606,7 +668,6 @@ impl Ui {
             View::Level(v) => (606, v.row),
             View::Allot(_, Some((_, row))) => (607, *row),
             View::Lesson(v) => (800 + v.stage as u64 * 128 + v.phase as u64, view.tag().1),
-            View::Skills(v) => (602, v.row),
             View::FilePrompt(v) => (602, v.answers.as_ref().map_or(usize::MAX, |(_, i)| *i)),
             View::Files { row, .. } => (601, *row),
             View::Title {
@@ -674,6 +735,9 @@ impl Ui {
         self.animation[0] |= self.motion.advance(context, row, frame);
         self.animation[1] |= self.list_motion.advance(list, entry, frame);
         self.animation[0] |= self.reveal.sample(view, frame);
+        self.animation[0] |= self.rail.sample(view, frame);
+        self.hints_changed |= self.zoom.sample(view, frame);
+        self.hints_changed |= self.question.sample(view, frame);
         self.animation[0] |= self.popups.sample(view, frame);
         self.animation[0] |= self.tabs.sample(view, frame);
         let actor = match view {
@@ -689,17 +753,19 @@ impl Ui {
         self.animation[0] |= self.entrance.sample(view, m, frame);
         self.animation[0] |= self.departing.sample(view, m, frame);
         self.feedback.sample(view, m, frame);
-        self.hints_changed |= self.conditions.sample(view, m, frame);
-        self.hints_changed |= self.award.sample(view, frame);
-        self.hints_changed |= self.reserve.sample(view, m, frame);
-        // At the start of phase 4 the guest still displays all five rows.
-        // Wait for the caption to cover Luck before showing the compact table.
-        self.allot_age = match view {
-            View::Allot(_, Some(_)) => u8::MAX,
-            View::Allot(_, None) => self.allot_age.saturating_add(1),
-            _ => 0,
+        let cards = match view {
+            View::Camp(c) => c.targeting(),
+            View::Status(v) => matches!(v.content, crate::status::Content::Roster { .. }),
+            _ => false,
         };
-        self.hints_changed |= self.allot_age == 18;
+        if cards {
+            if let Some(grid) = crate::game::ptr(m, 0x43dcf0) {
+                self.care_light = crate::stock::Light::read(grid, |a| m.plain_read32(a));
+            }
+        }
+        self.hints_changed |= self.conditions.sample(view, m, frame);
+        self.hints_changed |= self.reserve.sample(view, m, frame);
+        self.hints_changed |= self.whispers.sample(view, frame);
         self.terrain.prepare(title, m, self.art.pack.as_deref());
         let members = match view {
             View::Status(v) => {
@@ -711,10 +777,9 @@ impl Ui {
                         }
                     }
                 }
-                if let crate::status::Content::Dismiss { unit, .. } = &v.content {
-                    self.art.prepare(title, unit.species);
-                }
-                if let crate::status::Content::Roster { slots, .. } = &v.content {
+                if let crate::status::Content::Roster { slots, .. }
+                | crate::status::Content::Dismiss { slots, .. } = &v.content
+                {
                     for h in slots.iter().flatten() {
                         self.art.prepare(title, h.species);
                     }
@@ -727,7 +792,13 @@ impl Ui {
                 }
                 return;
             }
-            View::Battle(b) => &b.members,
+            View::Battle(b) => {
+                for (_, h) in &b.members {
+                    self.art.prepare(title, h.species);
+                    self.art.prepare_card(title, h.species);
+                }
+                return;
+            }
             View::Camp(c) => {
                 for h in c.reserves.iter().flatten() {
                     self.art.prepare(title, h.species)
@@ -776,14 +847,27 @@ impl Ui {
             camp::command_columns(labels.len())
         };
         let y = if battle {
-            527 - self.clearance.info_lift()
+            combat::COMMANDS - self.clearance.info_lift()
         } else {
-            camp::COMMAND_END - 116
+            camp::COMMAND_END - 117
         };
-        self.beat = (cards::beat(self.tick), cards::dip(self.tick));
-        for (i, label) in labels.iter().enumerate() {
-            let active = i == selected;
+        self.beat = (cards::beat(self.tick + self.clock), cards::dip(self.tick));
+        // Those of Camp stand close, and the chosen one is over its neighbors.
+        let mut order: Vec<_> = (0..labels.len()).collect();
+        if !battle && selected < order.len() {
+            order.remove(selected);
+            order.push(selected);
+        }
+        for i in order {
+            let label = &labels[i];
             let x = left + step * i as i32;
+            // On its way in it is not chosen yet.
+            let way = if battle {
+                0.
+            } else {
+                self.rail.way(i, self.tick)
+            };
+            let active = i == selected && way == 0.;
             // The guest leaves an empty Relic command focused. Depress it on
             // confirm without moving the hit box or opening a synthetic page.
             let empty =
@@ -792,17 +876,22 @@ impl Ui {
             // The guest's choice jumps to the next button at once.
             let lift = f32::from(active && !pressed);
             let alive = active && !empty;
-            let side = 74 + (if battle { 25. } else { 20. } * lift).round() as i32;
+            let side = if battle {
+                74. + 25. * lift
+            } else {
+                87. + 28. * lift
+            }
+            .round() as i32;
             let floor = y + 112;
             // The button and its icon bob; the word stays where it is.
-            let scale = if battle { 2.14 } else { 2. };
+            let scale = if battle { 2.14 } else { 2.64 };
             let bob = if alive {
                 ((cards::dip(self.tick) - 1) as f32 * scale).round() as i32
             } else {
                 0
             };
             let top = floor - side + bob;
-            let cx = x + step / 2;
+            let cx = x + step / 2 + (way * 4.).round() as i32;
             let box2 = [cx - side / 2, top, side, side];
             let (bank, n) = if battle {
                 ("battlelow", 221)
@@ -811,7 +900,7 @@ impl Ui {
             };
             let opacity = if empty { 0.6 } else { 1. };
             if alive {
-                let light = cards::beat(self.tick);
+                let light = cards::beat(self.tick + self.clock);
                 self.art
                     .lit_sprite(&mut self.canvas, bank, n + 1, box2, light);
             } else {
@@ -822,7 +911,7 @@ impl Ui {
             let (size, icon) = if battle {
                 (50, floor - 70 - 13 * active as i32 + bob)
             } else {
-                (50 + (6. * lift).round() as i32, top + 4)
+                (59, top + 5 + (16. * lift).round() as i32)
             };
             self.art.command(
                 &mut self.canvas,
@@ -834,8 +923,8 @@ impl Ui {
             let (width, height, rise) = if battle {
                 (78, 26, 4 * active as i32)
             } else {
-                let width = 78 + (12. * lift).round() as i32;
-                (width, 26 + (4. * lift).round() as i32, 0)
+                let width = 92 + (30. * lift).round() as i32;
+                (width, 31 + (10. * lift).round() as i32, 0)
             };
             let bounds = [cx - width / 2, floor - height - 2 - rise, width, height];
             if !self
@@ -862,18 +951,18 @@ impl Ui {
     }
     // Only the chosen command changes as it pulses and bobs.
     fn command_beat(&mut self, b: &crate::battle::Battle) {
-        let now = (cards::beat(self.tick), cards::dip(self.tick));
+        let now = (cards::beat(self.tick + self.clock), cards::dip(self.tick));
         if b.mode != 1 || b.commands.is_empty() || now == self.beat {
             return;
         }
-        let y = (527 - self.clearance.info_lift()) as u32;
+        let y = (combat::COMMANDS - self.clearance.info_lift()) as u32;
         let left = combat::command_left(b.commands.len()).max(6) as u32;
         let right = left + 88 * b.commands.len() as u32;
         self.clear_patch([left - 6, y + 11, right + 6, y + 116]);
         self.hits.retain(|(_, h)| !matches!(h, Intent::Battle(_)));
         self.commands(&b.commands, b.row, true, true);
     }
-    /// The same for Camp, whose buttons stand apart. The rest stays as it is.
+    /// The same for Camp. The rest stays as it is.
     fn camp_beat(&mut self, c: &crate::camp::Camp) {
         let now = (cards::beat(self.tick), cards::dip(self.tick));
         if now == self.beat
@@ -886,7 +975,8 @@ impl Ui {
         }
         let (left, step) = camp::command_columns(c.labels.len());
         let x = left + step * c.row as i32;
-        self.camp_commands(c, [x, x + step]);
+        let reach = camp::COMMAND_REACH;
+        self.camp_commands(c, [x - reach, x + step + reach]);
     }
     /// Paint the commands of Camp over again, and send those columns on.
     fn camp_commands(&mut self, c: &crate::camp::Camp, columns: [i32; 2]) {
@@ -901,6 +991,7 @@ impl Ui {
         self.canvas.data_mut()[top * wide * 4..(top + rows) * wide * 4].fill(0);
         self.page(area);
         self.hits.retain(|(_, h)| !matches!(h, Intent::Camp(_)));
+        self.command_rail();
         self.commands(&c.labels, c.row, false, c.stock.phase != 0);
     }
     fn skill_rank(&mut self, right: i32, mid: i32, rank: u8) {
@@ -940,14 +1031,7 @@ impl Ui {
         }
         let mid = y + h / 2;
         if let Some(icon) = entry.icon {
-            self.art.sprite(
-                &mut self.canvas,
-                "icon",
-                1,
-                icon,
-                [x + 10, mid - 16, 32, 32],
-                1.,
-            );
+            self.tile(icon, [x + 9, mid, 30], on);
         }
         self.skill_rank(x + 44, mid, entry.rank);
         let right = x + w - 7;
@@ -967,9 +1051,7 @@ impl Ui {
             0.,
         );
         if let Some(cost) = cost {
-            self.rect([right - 67, mid - 14, 67, 28], 0, 255);
-            self.iv_number([right - 64, mid - 12, 39, 24], 0xffffff, cost, 1.);
-            self.iv_name([right - 23, mid - 4, 22, 15], 0xc6ff69, "MP", 0.);
+            self.close_cost([right, mid], [2.4, glass::PLATE], cost, on);
         } else if let Some(n) = entry.detail.strip_prefix('×') {
             let fg = if on { 0xffffff } else { 0 };
             // The letter: the sign has only a coarse strike.
@@ -1022,23 +1104,21 @@ impl Ui {
         let whole = self.popups.opened(popup::Kind::Town) >= popup::Kind::Town.full();
         let moving = buttons || grid || sign_changed || (scene && !whole);
         let old_glow = self.glow;
-        self.glow = self.ally_since.map_or(self.target_light, |start| {
-            crate::targets::Targets::glow(frame.saturating_sub(start))
-        });
-        let pulse = cards::pulse(frame);
+        self.glow = self.target_light;
+        let pulse = self.feedback.outline();
         let pulsed = std::mem::replace(&mut self.pulse, pulse) != pulse
-            && self.outlined
+            && self.outline.is_some()
             && matches!(view, View::Battle(_));
+        let alone = pulsed && self.halo_is_free();
         // Repaint each tick while a list is fading in.
         let listing = self.list_shown.is_some()
             && frame.saturating_sub(self.list_since) <= cards::LIST_SETTLED
             && matches!(view, View::Battle(_));
         let pop_changed = self.feedback.latch()
-            | pulsed
+            | (pulsed && !alone)
             | listing
             | std::mem::take(&mut self.impacts.changed)
-            | std::mem::take(&mut self.hints_changed)
-            | (old_glow != self.glow && matches!(view, View::Battle(b) if b.target.is_some()));
+            | std::mem::take(&mut self.hints_changed);
         if !pop_changed && moving && self.previous == *view && self.gamepad == pad {
             match view {
                 View::Status(v) if grid && !buttons && self.refresh_history_focus(v) => return,
@@ -1052,7 +1132,8 @@ impl Ui {
                         && !b.list.is_empty()
                         && !b.commands.is_empty() =>
                 {
-                    self.clear_patch([900, 342, 1234, 643]);
+                    let [top, end] = [342, 643].map(|y| y - strip::ROOM as u32);
+                    self.clear_patch([900, top, 1234, end]);
                     self.hits.retain(|(_, h)| !matches!(h, Intent::Move(_)));
                     self.battle_grid(b);
                     return;
@@ -1065,9 +1146,11 @@ impl Ui {
             }
         }
         if !moving && !pop_changed && self.previous == *view && self.gamepad == pad {
+            let since = self.revision;
             if let View::Shop(v) = view {
                 self.shop_shine(v, true);
             }
+            self.step_lower();
             self.damage = self.damage.filter(|_| !scene);
             self.step_arrow();
             if scene {
@@ -1075,25 +1158,39 @@ impl Ui {
             }
             match view {
                 View::Battle(b) => self.command_beat(b),
-                View::Camp(c) => self.camp_beat(c),
+                View::Camp(c) => {
+                    self.camp_beat(c);
+                    self.step_light();
+                }
                 View::Apps(_)
                 | View::Inventory(_)
                 | View::Challenges(_)
                 | View::Skills(_)
+                | View::Lesson(_)
+                | View::SkillChange(_)
                 | View::Status(_) => self.step_light(),
-                View::Shop(v) if v.equipment => self.step_light(),
+                View::Shop(_) => self.step_light(),
                 _ => (),
             }
             if old_glow != self.glow {
                 if let View::Battle(b) = view {
                     if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                         let lift = self.clearance.info_lift() as u32;
-                        self.clear_patch([516, 666 - lift, 1170, 708 - lift]);
+                        // Up to the keys on the right.
+                        self.clear_patch([516, 666 - lift, 960, 708 - lift]);
                         self.hits.retain(|(_, h)| !matches!(h, Intent::Enemy(_)));
                         self.target_strip(t);
                     }
                 }
             }
+            if matches!(view, View::Battle(_)) {
+                self.step_light_since(since);
+                self.step_strip(since);
+            }
+            if alone {
+                self.step_halo(since);
+            }
+            self.step_shines(since);
             return;
         }
         // The map alone can move every tick. Keep stationary controls
@@ -1118,17 +1215,16 @@ impl Ui {
             }
         }
         self.retire_page(view, frame);
+        self.outline = None;
+        self.shines = None;
+        if !matches!(view, View::Battle(_)) {
+            self.strip = Default::default();
+        }
         self.damage = None;
         self.previous = view.clone();
         self.gamepad = pad;
         self.revision += 1;
-        let zoom = if surface::scales(view) || self.popups.leaving(view) {
-            self.density
-        } else {
-            1.
-        };
-        self.canvas.restart(zoom);
-        self.sharp.clear();
+        self.canvas.restart(self.density);
         self.crt.clear();
         self.drop_openings();
         self.foot = None;
@@ -1171,10 +1267,18 @@ impl Ui {
                 self.reserve_strip();
                 self.actions_at(&[Action(Pad::A, "Next")], 795, 14);
             }
-            View::Level(v) => self.level(v),
-            View::Allot(v, None) if self.allot_age < 18 => self.actions(&v.keys),
-            View::Allot(v, answers) => self.review(v, answers.as_ref()),
-            View::AppAward(_, keys) => self.app_award(keys),
+            View::Level(_) => self.points(),
+            View::Allot(v, answers) => {
+                self.points();
+                if let Some((rows, row)) = answers {
+                    self.points_answers(rows, *row);
+                }
+                self.actions(&v.keys);
+            }
+            View::AppAward(_, keys) => {
+                self.lower_points();
+                self.actions(keys);
+            }
             View::Hidden => (),
             View::Field(c, a) => {
                 self.chart(c, a);
@@ -1200,6 +1304,7 @@ impl Ui {
                 row,
                 keys,
                 help,
+                ..
             } => {
                 if keys.iter().any(|a| a.1 == "Quest") {
                     self.facility(rows, *row, held.as_ref(), help, keys);

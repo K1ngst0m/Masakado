@@ -1,6 +1,6 @@
 //! The canvas of host controls. Pages lay out on a 1280x720 grid, and may be
 //! painted at the window's own resolution.
-use super::{Box2, View};
+use super::Box2;
 use tiny_skia::Pixmap;
 
 /// Where the grid lies on a surface.
@@ -42,7 +42,7 @@ impl Surface for Pixmap {
     }
 }
 
-pub(super) struct Canvas {
+pub(crate) struct Canvas {
     pub pixels: Pixmap,
     pub zoom: f32,
     pub shift: [i32; 2],
@@ -81,8 +81,51 @@ impl Canvas {
     }
 
     /// Where a box of the grid lands now.
-    pub fn place(&mut self, bounds: Box2) -> Box2 {
-        self.parts().1.place(bounds)
+    pub fn place(&self, bounds: Box2) -> Box2 {
+        let grid = Grid {
+            zoom: self.zoom,
+            shift: self.shift,
+        };
+        grid.place(bounds)
+    }
+
+    /// The pixels in a box of the grid, which lies on the canvas whole.
+    pub fn copy(&self, bounds: Box2) -> Vec<u8> {
+        let [x, y, w, h] = self.place(bounds).map(|v| v as usize);
+        self.pixels
+            .data()
+            .chunks_exact(self.pixels.width() as usize * 4)
+            .skip(y)
+            .take(h)
+            .flat_map(|row| &row[4 * x..4 * (x + w)])
+            .copied()
+            .collect()
+    }
+
+    /// Put such pixels back, over what is there.
+    pub fn put(&mut self, bounds: Box2, pixels: &[u8]) {
+        let [x, y, w, _] = self.place(bounds).map(|v| v as usize);
+        let stride = self.pixels.width() as usize * 4;
+        for (row, from) in self
+            .pixels
+            .data_mut()
+            .chunks_exact_mut(stride)
+            .skip(y)
+            .zip(pixels.chunks_exact(4 * w))
+        {
+            row[4 * x..4 * (x + w)].copy_from_slice(from);
+        }
+    }
+
+    /// Leave nothing in a box of the grid.
+    pub fn wipe(&mut self, bounds: Box2) {
+        let [x, y, w, h] = self.place(bounds).map(|v| v.max(0) as usize);
+        let stride = self.pixels.width() as usize * 4;
+        let across = (4 * x).min(stride)..(4 * (x + w)).min(stride);
+        let rows = self.pixels.data_mut().chunks_exact_mut(stride);
+        for row in rows.skip(y).take(h) {
+            row[across.clone()].fill(0);
+        }
     }
 
     /// Clear for a page, at `zoom` pixels to a step of the grid.
@@ -108,31 +151,6 @@ pub(crate) fn place([x, y, w, h]: Box2, zoom: f32) -> Box2 {
     [l, t, edge(x + w) - l, edge(y + h) - t]
 }
 
-/// Pages whose every mark goes through a `Surface`. The rest copy whole rows
-/// of a 1280x720 canvas.
-pub(super) fn scales(view: &View) -> bool {
-    matches!(
-        view,
-        View::Shop(_)
-            | View::Town(_)
-            | View::Terminal(_)
-            | View::Transit(..)
-            | View::Files { .. }
-            | View::FilePrompt(_)
-            | View::FileTransfer { .. }
-            | View::Title { .. }
-            | View::Choice { .. }
-            | View::Camp(_)
-            | View::Inventory(_)
-            | View::Challenges(_)
-            | View::Apps(_)
-            | View::PlayLog(_)
-            | View::Skills(_)
-            | View::Status(_)
-            | View::RosterExit { .. }
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +168,26 @@ mod tests {
                 assert_eq!(line[2..], [w, h]);
                 assert_eq!(line[..2], grid.place([106, y, 500, 22])[..2]);
             }
+        }
+    }
+
+    #[test]
+    fn a_copied_box_goes_back_where_it_was_at_any_zoom() {
+        for zoom in [1., 1.25, 1.5, 2., 2.37, 3.] {
+            let mut canvas = Canvas::new();
+            canvas.restart(zoom);
+            for (i, c) in canvas.data_mut().iter_mut().enumerate() {
+                *c = (i % 251) as u8;
+            }
+            let before = canvas.data().to_vec();
+            let area = [137, 465, 110, 183];
+            let held = canvas.copy(area);
+            let [_, _, w, h] = canvas.place(area);
+            assert_eq!(held.len(), (w * h * 4) as usize);
+            canvas.put(area, &vec![0; held.len()]);
+            assert!(canvas.data() != before);
+            canvas.put(area, &held);
+            assert!(canvas.data() == before);
         }
     }
 

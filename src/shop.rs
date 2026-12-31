@@ -1,12 +1,13 @@
 //! Shop transactions. The guest owns prices, equipped items and debits.
 //! Keep the quantity editor separate from each later dialogue cursor.
 use crate::{
-    game::{choices, ptr, read_actions, string, Action, View},
+    game::{coming_choices, ptr, read_actions, string, Action, View},
     pages::{byte, half, table},
 };
 use zakuro_core::memory::Memory;
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Item {
     pub name: String,
     pub id: u16,
@@ -357,11 +358,15 @@ impl Shop {
             help: [0x4d0, 0x510].map(|o| string(m, r + o, 64).unwrap_or_default()),
             ..Self::default()
         };
+        // True while it still comes in, when its keys do not work yet.
         let prompt = |caption| {
-            let View::Choice { rows, row, .. } = choices(m)? else {
+            let View::Choice {
+                rows, row, opening, ..
+            } = coming_choices(m)?
+            else {
                 return None;
             };
-            Some(Menu { caption, rows, row })
+            Some((Menu { caption, rows, row }, opening))
         };
         match mode {
             2 if page.keys.iter().any(|a| a.1 == "Settle") => {
@@ -384,7 +389,11 @@ impl Shop {
                 page.item_help(m)?;
             }
             3 => {
-                page.menu = Some(prompt("Shop")?);
+                let (menu, opening) = prompt("Shop")?;
+                page.menu = Some(menu);
+                if opening {
+                    page.keys.clear();
+                }
                 page.tag = "shop_home";
                 return Some(page);
             }
@@ -508,7 +517,11 @@ impl Shop {
                             } else {
                                 "Purchase"
                             };
-                            page.menu = prompt(caption);
+                            let (menu, opening) = prompt(caption).unzip();
+                            page.menu = menu;
+                            if opening == Some(true) {
+                                page.keys.clear();
+                            }
                             page.tag = match (page.menu.is_some(), phase, page.sale) {
                                 (true, 10, _) => "shop_equip",
                                 (true, _, true) => "shop_sell",
@@ -683,7 +696,7 @@ mod tests {
             };
             let first = run(0..=40);
             assert!(run(41..=80) != first);
-            assert!(run(81..=168) == first);
+            assert!(run(81..=122) == first);
             let mut again = Ui::new(None, 1.6).unwrap();
             again.inspect(start + 40, &view, false, Pad::empty());
             again.update(&view, start + 40, None);
@@ -710,7 +723,12 @@ mod tests {
             rows: vec!["Yes".into(), "No".into()],
             row: 0,
         });
-        ui.update(&View::Shop(page), 7, None);
+        // Still coming in, it takes no click.
+        page.keys.clear();
+        ui.update(&View::Shop(page.clone()), 7, None);
+        assert_eq!(at(&ui, 230., 415.), None);
+        page.keys = vec![Action(Pad::A, "OK")];
+        ui.update(&View::Shop(page), 8, None);
         assert_eq!(at(&ui, 230., 350.), None);
         assert_eq!(at(&ui, 610., 300.), None);
         assert_eq!(at(&ui, 610., 345.), None);
@@ -818,14 +836,14 @@ mod tests {
         };
         let mut ui = Ui::new(None, 1.6).unwrap();
         ui.update(&View::Shop(page.clone()), 1, None);
-        // Rows start at 345 and are 30 apart. The raised one reaches past both ends.
+        // Rows start at 342 and are 28 apart. The raised one reaches past both ends.
         let at = |ui: &Ui, y: f32| ui.hit((610. / 1280., y / 720.), false);
         assert_eq!(at(&ui, 355.), Some(Intent::Move(2)));
-        for y in [370., 390., 406.] {
+        for y in [366., 385., 401.] {
             assert_eq!(at(&ui, y), Some(Intent::Move(3)));
         }
-        assert_eq!(at(&ui, 420.), Some(Intent::Move(4)));
-        assert_eq!(at(&ui, 445.), None);
+        assert_eq!(at(&ui, 415.), Some(Intent::Move(4)));
+        assert_eq!(at(&ui, 435.), None);
 
         page.tag = "shop_quantity";
         page.quote = Quote::read(2, 1, 2, 800, 1844, false);

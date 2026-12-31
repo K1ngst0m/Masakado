@@ -3,6 +3,9 @@ use super::*;
 use crate::{battle::Battle, targets::Targets};
 const EDGE: i32 = 1230;
 const FOOT: i32 = 708;
+/// Where the commands and their help end, above the keys.
+const REST: i32 = FOOT - strip::ROOM;
+pub(super) const COMMANDS: i32 = REST - 181;
 
 /// The help box under `n` battle commands, as wide as the row at least.
 fn command_width(n: usize) -> i32 {
@@ -32,6 +35,29 @@ enum Leader {
     Idle,
     Tail,
     Text(f32),
+}
+
+/// The caps of a turn's ribbon reach two pixels into the title from both sides.
+/// All three are see-through while they come and go, so that shows as a dark
+/// line. The enemies can talk during theirs, so it is not always a battle page.
+pub(super) fn join_ribbon(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]]) {
+    if vertices.len() != 4 {
+        return;
+    }
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
+    let (from, to) = match (x, right) {
+        (-24., 92.) => (92., 90.),
+        (308., 424.) => (308., 310.),
+        _ => return,
+    };
+    if z == 185. / 256. && y == 104. && bottom == 136. {
+        for vertex in vertices {
+            if vertex[0][0] == from {
+                vertex[0][0] = to;
+            }
+        }
+    }
 }
 
 pub fn observe_battle(
@@ -118,7 +144,7 @@ pub fn observe_battle(
         && y == 104.
         && bottom == 136.
         && PLAYER_RIBBON.get()
-        && matches!((x, right), (-24., 92.) | (90., 310.) | (308., 424.))
+        && matches!((x, right), (-24., 90.) | (90., 310.) | (310., 424.))
     {
         for vertex in vertices {
             if (0. ..400.).contains(&vertex[0][0]) {
@@ -264,7 +290,9 @@ impl Ui {
     }
     pub(super) fn target_strip(&mut self, targets: &Targets) {
         let y = 666 - self.clearance.info_lift();
-        let step = (650 / targets.cells() as i32).min(80);
+        // The keys are to the right, from 966 on.
+        let room = if targets.horde.is_some() { 324 } else { 436 };
+        let step = (room / targets.cells() as i32).min(80);
         let w = step - 12;
         let horde = targets.horde.is_some();
         let left = (642 - step * targets.cells() as i32 / 2).max(if horde { 632 } else { 518 });
@@ -419,10 +447,12 @@ impl Ui {
         // Effects already draws one column per party member on the top screen.
         if b.mode == 2 && !b.auto {
             self.effect_vitals(b);
-            self.actions(&b.keys);
+            // The effects go down to the foot of the screen.
+            self.strip([EDGE - 528, 4, 531], b);
             return;
         }
         if self.effects_tail > 0 || self.entrance.offscreen() {
+            self.no_strip();
             return;
         }
         let formation = cards::Formation::new(self.clearance.bottom(), b.partner.is_some())
@@ -451,8 +481,9 @@ impl Ui {
                     ..Paint::default()
                 };
                 light.set_color_rgba8(255, 188, 20, glow * 17);
+                let [x, y, w, h] = self.canvas.place([38, y, 140, 30]).map(|v| v as f32);
                 self.canvas.fill_rect(
-                    Rect::from_xywh(38., y as f32, 140., 30.).unwrap(),
+                    Rect::from_xywh(x, y, w, h).unwrap(),
                     &light,
                     Transform::identity(),
                     None,
@@ -486,11 +517,14 @@ impl Ui {
             b.partner.as_ref().is_some_and(|p| p.escort),
         );
         let lift = self.clearance.info_lift();
+        // Below the help, as on the lower screen.
+        self.strip([EDGE - 528, FOOT - 40 - lift, 531], b);
         if b.auto {
-            self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, FOOT - 40 - lift);
-        } else if b.mode == 4 && b.commands.len() == 2 {
+            return;
+        }
+        if b.mode == 4 && b.commands.len() == 2 {
             let x = EDGE - 352;
-            let y = FOOT - 175 - lift;
+            let y = REST - 175 - lift;
             self.mido_header(x, y, 352, "Status", "");
             for (i, label) in b.commands.iter().enumerate() {
                 let cell = [x, y + 36 + 48 * i as i32, 352, 48];
@@ -508,7 +542,6 @@ impl Ui {
             }
             self.rect([x, y + 132, 352, 43], INK, 240);
             self.iv_text([x + 8, y + 140, 336, 26], PAPER, &b.help, 0.);
-            self.actions_at(&b.keys, EDGE, y - 43);
         } else if matches!(b.mode, 18 | 19 | 34 | 35) {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
@@ -522,7 +555,6 @@ impl Ui {
             } else {
                 526 - self.battle_inset()
             };
-            let mut keys_y = slot - 76;
             if let Some(entry) = b.list.get(b.selected) {
                 let basic = matches!(entry.name.as_str(), "Attack" | "Shoot");
                 if entry.icon == Some(14) && entry.detail.is_empty() && !b.help.is_empty() {
@@ -533,7 +565,6 @@ impl Ui {
                     target_help(&b.help, basic || b.target.is_some())
                 {
                     if !detail.is_empty() {
-                        keys_y -= 26;
                         self.rect([925, slot - 58, 305, 26], INK, 241);
                         self.iv_name([932, slot - 54, 292, 22], 0xffffff, detail, 0.);
                     }
@@ -548,7 +579,6 @@ impl Ui {
                     self.hits.push((area, Intent::Key(Pad::A)));
                 }
             }
-            self.actions_at(&b.keys, EDGE, keys_y);
         } else if !b.commands.is_empty() {
             let root = b.mode == 1;
             if root {
@@ -556,16 +586,7 @@ impl Ui {
             } else {
                 self.battle_grid(b);
             }
-            let keys_y = match b.mode {
-                1 => 469,
-                10 => 434,
-                _ => 302,
-            };
-            self.actions_at(&b.keys, EDGE, keys_y - lift);
-            if self.skills_on_portraits && matches!(b.mode, 8 | 10) {
-                self.list_help(formation, &b.help);
-                return;
-            }
+            // What the move does stays here, away from the cards.
             let width = if root {
                 command_width(b.commands.len())
             } else {
@@ -578,7 +599,7 @@ impl Ui {
                     "common",
                     0,
                     0,
-                    [x, FOOT - 64 - lift, width, 64],
+                    [x, REST - 64 - lift, width, 64],
                     1.,
                 );
                 for (i, line) in b.help.lines().take(2).enumerate() {
@@ -588,7 +609,7 @@ impl Ui {
                             .rsplit_once(' ')
                             .filter(|(_, r)| r.ends_with('%'))
                         {
-                            let y = 651 - lift + 27 * i as i32;
+                            let y = REST - 57 - lift + 27 * i as i32;
                             let w = (width - 96)
                                 .min(self.iv_font.text_width(prefix, 26).unwrap_or(300));
                             self.iv_text([x + 14, y, w, 26], 0, prefix, 0.);
@@ -597,7 +618,7 @@ impl Ui {
                         }
                     }
                     self.iv_text(
-                        [x + 14, 651 - lift + 27 * i as i32, width - 28, 26],
+                        [x + 14, REST - 57 - lift + 27 * i as i32, width - 28, 26],
                         0,
                         line,
                         0.,
@@ -620,7 +641,7 @@ impl Ui {
             .saturating_sub(limit - 1)
             .min(b.list.len().saturating_sub(limit));
         let rows = b.list.iter().enumerate().skip(skip).take(limit);
-        let bottom = 638 - self.clearance.info_lift();
+        let bottom = REST - 70 - self.clearance.info_lift();
         let top = bottom - 43 * rows.len() as i32;
         if b.total > rows.len() {
             let first = b.first + skip;
@@ -667,12 +688,6 @@ impl Ui {
                     for left in [x, x + w - 2] {
                         self.rect([left, y + 2, 2, h - 5], PAPER, 255);
                     }
-                    if entry.detail.ends_with(" MP") {
-                        let mid = y + h / 2;
-                        for dy in [-15, 14] {
-                            self.rect([x + w - 74, mid + dy, 67, 1], 0xc6ff69, 255);
-                        }
-                    }
                 }
                 self.hits.push((area, Intent::Move(b.first + i)));
             }
@@ -683,6 +698,38 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_battle_sends_on_the_rows_it_leaves_as_well_as_those_it_takes() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let battle = Battle {
+            mode: 1,
+            commands: ["Skill", "Flee"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        for zoom in [1., 1.5, 2.] {
+            ui.density(zoom);
+            // A canvas of a new size goes whole.
+            ui.update(&View::Battle(battle.clone()), 1, None);
+            assert_eq!(ui.damage, None);
+            let mut sent = ui.canvas.data().to_vec();
+            for (frame, mode) in [(2, 30), (3, 1), (4, 2), (5, 1)] {
+                let mut now = battle.clone();
+                now.mode = mode;
+                if mode != 1 {
+                    now.commands.clear();
+                }
+                let before = ui.revision;
+                ui.update(&View::Battle(now), frame, None);
+                assert_eq!(ui.revision, before + 1);
+                let [[l, t, r, b]] = ui.damage.unwrap();
+                let wide = ui.canvas.width();
+                assert_eq!((l, r), (0, wide));
+                let part = (t * wide * 4) as usize..(b * wide * 4) as usize;
+                sent[part.clone()].copy_from_slice(&ui.canvas.data()[part]);
+                assert!(sent == ui.canvas.data());
+            }
+        }
+    }
     #[test]
     fn escort_rail_replaces_four_commands_and_accepts_both_clicks() {
         use crate::controls::Controls;
@@ -758,7 +805,7 @@ mod tests {
             ui.update(&view, frame, None);
             if ui.damage.is_some() && ui.revision != before {
                 patches += 1;
-                assert_eq!(ui.damage, Some([[784, 538, 1148, 643]]));
+                assert_eq!(ui.damage, Some([[784, 494, 1148, 599]]));
                 assert_eq!(ui.beat, (beat(frame), dip(frame)));
             }
             let row = |h: &&(Box2, Intent)| matches!(h.1, Intent::Battle(_));
@@ -832,12 +879,15 @@ mod tests {
             assert_eq!(alpha(1020, 55), 255);
             assert_eq!(alpha(320, 55), 0);
             assert!(ui.canvas.data()[1280 * 98 * 4..].iter().all(|&n| n == 0));
-            assert!(ui.hits.is_empty());
-            ui.inspect(2, &view, true, Pad::empty());
-            ui.update(&view, 2, None);
-            assert_eq!(ui.hint_hits.len(), 2);
-            assert!(ui.hits.is_empty());
-            assert_eq!(ui.hit((0.05, 0.1), true), None);
+            // Its keys are above the columns, also while hints are held up.
+            for (tick, held) in [(2, false), (3, true)] {
+                ui.inspect(tick, &view, held, Pad::empty());
+                ui.update(&view, tick, None);
+                assert_eq!(ui.hits.len(), 2);
+                assert!(ui.hits.iter().all(|(b, _)| b[0] > 700 && b[1] + b[3] <= 48));
+                assert!(ui.hint_hits.is_empty());
+                assert_eq!(ui.hit((0.05, 0.1), true), None);
+            }
         }
     }
 
@@ -861,7 +911,7 @@ mod tests {
             ..Default::default()
         };
         ui.battle_grid(&b);
-        let hit = ui.hit((993. / 1280., 612. / 720.), false);
+        let hit = ui.hit((993. / 1280., 568. / 720.), false);
         assert_eq!(hit, Some(Intent::Move(1)));
         for (mode, row, expected) in [
             (12, 0, Pad::DOWN),
@@ -902,7 +952,7 @@ mod tests {
         };
         ui.list_motion.advance(1, 5, 1);
         ui.battle_grid(&b);
-        let click = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+        let click = |x: f32, y: f32| ui.hit((x / 1280., (y - 44.) / 720.), false);
         assert_eq!(click(1240., 418.), None);
         assert_eq!(click(1240., 532.), Some(Intent::Key(Pad::UP)));
         assert_eq!(click(1240., 600.), None);
@@ -1001,6 +1051,7 @@ mod tests {
         regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
         let mut vs = ShaderUnit::new();
         vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        crate::ui::set_page(Some((212., observe_battle)));
         for (u, shift) in [(0., 54.), (188., 0.)] {
             let mut stripe = [[[0.; 4]; 16]; 4];
             stripe[0][0] = [106., 88., 195. / 256., 1.];
@@ -1008,9 +1059,10 @@ mod tests {
             stripe[0][2] = [u / 256., 0.5, 0., 1.];
             observe_battle(212., &regs, &vs, &mut stripe);
             for (left, right, l, r) in [
-                (-24., 92., -24., 92. - shift),
+                // The three only touch, so that none is darker where they meet.
+                (-24., 92., -24., 90. - shift),
                 (90., 310., 90. - shift, 310. - shift),
-                (308., 424., 308. - shift, 424.),
+                (308., 424., 310. - shift, 424.),
             ] {
                 let mut quad = [[[0.; 4]; 16]; 4];
                 for (i, v) in quad.iter_mut().enumerate() {
@@ -1021,9 +1073,21 @@ mod tests {
                         1.,
                     ];
                 }
-                observe_battle(212., &regs, &vs, &mut quad);
+                crate::ui::upper_screen(16. / 9., &regs, &vs, &mut quad);
                 assert_eq!(quad.map(|v| v[0][0]), [l, r, l, r]);
             }
+        }
+        // Also while the strip slides in from the side, and on other pages.
+        crate::ui::set_page(None);
+        vs.float_uniforms[1][3] = -0.5;
+        for (left, right, l, r) in [(-24., 92., -24., 90.), (308., 424., 310., 424.)] {
+            let mut quad = [[[0.; 4]; 16]; 4];
+            for (i, v) in quad.iter_mut().enumerate() {
+                let x = if i % 2 == 0 { left } else { right };
+                v[0] = [x, if i < 2 { 104. } else { 136. }, 185. / 256., 1.];
+            }
+            crate::ui::upper_screen(16. / 9., &regs, &vs, &mut quad);
+            assert_eq!(quad.map(|v| v[0][0]), [l, r, l, r]);
         }
     }
     #[test]
@@ -1125,8 +1189,8 @@ mod tests {
             ui.update(&View::Battle(skill), 1, None);
             assert_eq!(ui.battle_inset(), extra);
             let at = |y: i32| ui.hit((980. / 1280., y as f32 / 720.), false);
-            assert_eq!(at(630 + extra), Some(Intent::Move(0)));
-            assert_eq!(at(587 + extra), None);
+            assert_eq!(at(586 + extra), Some(Intent::Move(0)));
+            assert_eq!(at(543 + extra), None);
             ui.update(&View::Hidden, 2, None);
             assert_eq!(ui.battle_inset(), 0);
         }

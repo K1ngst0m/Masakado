@@ -51,6 +51,8 @@ pub enum View {
     AppAward(u32, Vec<Action>),
     ResultNext,
     Choice {
+        /// On its way in, with no cursor yet.
+        opening: bool,
         battle: bool,
         elevator: Option<String>,
         held: Option<Balance>,
@@ -341,7 +343,8 @@ impl View {
     pub fn refresh(&mut self, m: &Memory, file_menu: &mut Option<crate::camp::Camp>) {
         let returning =
             matches!(self, Self::Mido(v) if matches!(v.tag, "fusion_recommended" | "mido"));
-        let next = Self::read_after(m, returning);
+        let mut next = Self::read_after(m, returning);
+        self.pair_recipients(&mut next, crate::status::Status::heading_for(m));
         // A tab stays as it was until the next one is in place. Note that one
         // too, for the way there.
         let tabs = match (&*self, &next) {
@@ -357,7 +360,43 @@ impl View {
         }
     }
 
+    /// Whom to use something on is a tab next to those of a demon. While one
+    /// makes way for the other, both are pages of Status.
+    fn pair_recipients(&mut self, next: &mut Self, tab: Option<(u8, bool)>) {
+        use crate::status::Status;
+        let Some((tab, changing)) = tab else { return };
+        let cards = |c: &crate::camp::Camp| c.targeting() && c.stock.sort.is_none();
+        match (&*self, &*next) {
+            (Self::Camp(c), Self::Camp(n)) if tab != 0 && changing && cards(c) && cards(n) => {
+                *self = Self::Status(Status::recipients(c));
+            }
+            (Self::Camp(c), Self::Status(_)) if tab != 0 && cards(c) => {
+                *self = Self::Status(Status::recipients(c));
+            }
+            _ => (),
+        }
+        // The cursor is back later than the cards.
+        let coming = tab != 0 || changing;
+        if let (Self::Status(_), Self::Camp(n)) = (&*self, &*next) {
+            if cards(n) && (coming || n.stock.phase == 0) {
+                *next = Self::Status(Status {
+                    tag: "status_transition",
+                    keys: Vec::new(),
+                    ..Status::recipients(n)
+                });
+            }
+        }
+    }
+
     fn accept(&mut self, mut next: Self, m: &Memory, file_menu: &mut Option<crate::camp::Camp>) {
+        // The same phase comes back as something is used, and from one tab to
+        // another. What is on show then stays.
+        if matches!(&next, Self::Camp(c) if c.target_opening())
+            && !matches!(self, Self::Inventory(_) | Self::Skills(_))
+            && !matches!(self, Self::Camp(c) if c.target_opening())
+        {
+            next = Self::Hidden;
+        }
         if let (Self::Scan(old), Self::Scan(new)) = (&*self, &mut next) {
             new.present_after(old);
         }
@@ -391,6 +430,12 @@ impl View {
                     *self = Self::Camp(menu);
                     return;
                 }
+            }
+        }
+        // Count the ticks of a page on its way out.
+        if let (Self::Book(old), Self::Book(page)) = (&*self, &mut next) {
+            if page.away.is_some() {
+                page.away = Some(old.away.map_or(0, |age| age.saturating_add(1)));
             }
         }
         // A committed placement drops its cursor immediately. Carry only
@@ -519,7 +564,7 @@ impl View {
                     // The guest removes its command strip before the next
                     // sheet opens. Retire input immediately but keep the
                     // selected command and roster over the empty grid.
-                    (Self::Camp(v), Some(3 | 4 | 18 | 22 | 23), Some(6))
+                    (Self::Camp(v), Some(3 | 4 | 18 | 22 | 23 | 34), Some(6))
                     | (Self::Camp(v), Some(2), Some(3)) => {
                         v.stock.phase = 0;
                         v.keys.clear();
@@ -575,6 +620,16 @@ impl View {
                     | (Self::Inventory(v), Some(1 | 2 | 11), Some(5))
                         if v.sort.is_none() =>
                     {
+                        v.keys.clear();
+                        return;
+                    }
+                    // So do the apps and the play log, and without them the
+                    // scene would show for a moment.
+                    (Self::Apps(v), Some(1 | 2 | 5), Some(34 | 5)) => {
+                        v.mode = 7;
+                        return;
+                    }
+                    (Self::PlayLog(v), Some(1 | 2 | 5), Some(44 | 5)) => {
                         v.keys.clear();
                         return;
                     }
@@ -657,7 +712,18 @@ impl View {
             .or_else(|| crate::status::Status::dismiss(m).map(Self::Status))
             .or_else(|| pages::files(m))
             .or_else(|| pages::level(m))
-            .or_else(|| choices(m))
+            .or_else(|| {
+                let view = coming_choices(m)?;
+                let early = matches!(
+                    view,
+                    View::Choice {
+                        opening: true,
+                        battle: true,
+                        ..
+                    }
+                );
+                (!early).then_some(view)
+            })
             .or_else(|| crate::mido::Scan::read(m).map(Self::Scan))
             .or_else(|| crate::status::Status::recommended_tab(m).map(Self::Status))
             .or_else(|| crate::mido::Page::read(m, returning).map(Self::Mido))
@@ -1077,8 +1143,37 @@ fn restart_help(m: &Memory, row: u32) -> Option<ChoiceHelp> {
 }
 
 pub(crate) fn choices(m: &Memory) -> Option<View> {
+    answers(m, false)
+}
+
+/// The same, and from when it begins to come in on the lower screen.
+pub(crate) fn coming_choices(m: &Memory) -> Option<View> {
+    choices(m).or_else(|| {
+        // It has its answers while the message still waits for Next. Their own
+        // keys only begin to come up once it moves.
+        let up = pages::byte(m, ptr(m, 0x43da2c)? + 0x10)? == 1
+            && matches!(read_actions(m, true), Some(View::Actions(keys)) if keys.iter().any(|a| a.1 == "OK"));
+        up.then(|| answers(m, true)).flatten()
+    })
+}
+
+/// The same for a page whose own keys tell nothing: from when the box has
+/// moved on from where it waits, one screen to the right.
+pub(crate) fn sliding_choices(m: &Memory) -> Option<View> {
+    const AWAY: u32 = 320 << 12;
+    choices(m).or_else(|| {
+        let left = m.plain_read32(ptr(m, 0x43e190)? + 0xd0)?;
+        (1..AWAY)
+            .contains(&left)
+            .then(|| answers(m, true))
+            .flatten()
+    })
+}
+
+fn answers(m: &Memory, opening: bool) -> Option<View> {
     let window = ptr(m, 0x43e190)?;
-    if m.plain_read32(window + 8)? & 0xffff != 0x0b01 {
+    let state = m.plain_read32(window + 8)? & 0xffff;
+    if state != if opening { 0x0b02 } else { 0x0b01 } {
         return None;
     }
     let row = m.plain_read32(window + 0x18)? as usize;
@@ -1128,6 +1223,7 @@ pub(crate) fn choices(m: &Memory) -> Option<View> {
         None
     };
     Some(View::Choice {
+        opening,
         battle,
         elevator,
         held,
@@ -1247,6 +1343,7 @@ fn fast_forward_tracks_the_live_action_not_the_face_button() {
     assert!(!talk.fast_forward(Pad::Y));
     assert!(!View::Actions(vec![Action(Pad::X, "Skip")]).fast_forward(Pad::X));
     assert!(!View::Choice {
+        opening: false,
         battle: false,
         elevator: None,
         held: None,
@@ -1311,4 +1408,43 @@ fn closed_coin_panel_yields_to_the_balance_in_use() {
             change: 0
         })
     );
+}
+
+#[test]
+fn whom_to_use_something_on_is_a_page_of_status_only_from_one_tab_to_another() {
+    use crate::ui::camp::tests::recipients_fixture;
+    let cards = |phase| {
+        let mut page = recipients_fixture();
+        page.stock.phase = phase;
+        View::Camp(page)
+    };
+    let pair = |mut old: View, mut new: View, tab| {
+        old.pair_recipients(&mut new, tab);
+        (old, new)
+    };
+    let tag = |view: &View| match view {
+        View::Status(v) => v.tag,
+        _ => "",
+    };
+    // Nothing of it changes as the cursor moves or something is used.
+    for tab in [None, Some((0, false)), Some((0, true)), Some((5, false))] {
+        for phase in [0, 8, 19] {
+            let (old, new) = pair(cards(8), cards(phase), tab);
+            assert!(old == cards(8) && new == cards(phase));
+        }
+    }
+    let (old, new) = pair(cards(8), cards(8), Some((5, true)));
+    assert_eq!((tag(&old), tag(&new)), ("status", "status_transition"));
+    let keys = |view: &View| match view {
+        View::Status(v) => v.keys.len(),
+        _ => usize::MAX,
+    };
+    assert_eq!((keys(&old), keys(&new)), (1, 0));
+    // On the way back until the cursor is there.
+    for (phase, tab) in [(8, (0, true)), (0, (0, true)), (0, (0, false))] {
+        let (_, new) = pair(old.clone(), cards(phase), Some(tab));
+        assert_eq!(tag(&new), "status_transition");
+    }
+    let (_, new) = pair(old, cards(8), Some((0, false)));
+    assert!(new == cards(8));
 }

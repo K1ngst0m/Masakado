@@ -91,9 +91,11 @@ impl Ui {
             v.items.len(),
             v.count,
         );
+        // No row is raised behind the box that sorts them.
+        let up = v.menu.is_none().then_some(v.row);
         for on in [false, true] {
             for (i, item) in v.items.iter().enumerate() {
-                if (i == v.row) != on {
+                if (Some(i) == up) != on {
                     continue;
                 }
                 // The bar has to hold the framed icon above its red edge.

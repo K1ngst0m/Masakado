@@ -58,18 +58,11 @@ impl Town {
         ptr(m, ptr(m, 0x44cfd4)? + 8)
     }
 
-    /// Its table while it is on show, also behind the Camp menu.
-    fn table(m: &Memory) -> Option<u32> {
-        let t = Self::task(m)?;
-        matches!(m.plain_read32(t + 0xac)?, 6 | 7).then_some(t)
-    }
-
-    pub fn behind(m: &Memory) -> bool {
-        Self::table(m).is_some()
-    }
-
     pub fn read(m: &Memory) -> Option<Self> {
-        let t = Self::table(m)?;
+        let t = Self::task(m)?;
+        if !matches!(m.plain_read32(t + 0xac)?, 6 | 7) {
+            return None;
+        }
         // Mikado keeps its cursor and destination table while Camp owns
         // the screen, even across transitions with no active child.
         if ptr(m, 0x43da90).is_some() {

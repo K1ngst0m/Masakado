@@ -18,6 +18,8 @@ pub struct Stock {
     pub materials: u32,
     pub compact: bool,
     pub capacity: usize,
+    /// Which twelve of the large cards are on the lower screen.
+    pub page: usize,
     pub party: [Option<u8>; 3],
     pub order: Vec<Option<u8>>,
     pub selected: Option<Cell>,
@@ -30,6 +32,95 @@ pub struct Stock {
     pub source: Option<Cell>,
     pub sort: Option<usize>,
     pub phase: u32,
+    /// On the pages where one of the cards is picked, for the light on it.
+    pub care: Option<Care>,
+}
+/// What the game shows on the cards of whom an item or a skill could be for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Care {
+    /// Who uses the skill, or has the turn in battle.
+    pub caster: Option<Cell>,
+    /// What it would do to the HP and the MP of each.
+    pub changes: Vec<(Cell, [i32; 2])>,
+}
+impl Care {
+    fn read(
+        skill: bool,
+        party: &[Option<u8>; 3],
+        order: &[Option<u8>],
+        get: impl Fn(u32) -> Option<u32>,
+        read: impl Fn(u32) -> Option<u32>,
+    ) -> Self {
+        // Someone who is out has a card in the stock as well. The game only
+        // writes on the one in the party.
+        let place = |id: u32| {
+            let same = |own: &Option<u8>| own.is_some_and(|own| u32::from(own) == id);
+            let out = party.iter().position(same).map(|i| Cell::Party(i + 1));
+            out.or_else(|| order.iter().position(same).map(Cell::Stock))
+        };
+        // Flynn is nobody of the stock.
+        let caster = get(0x38).and_then(|v| match v & 0xffff {
+            0xffff => Some(Cell::Party(0)),
+            id => place(id),
+        });
+        let mut changes = Vec::new();
+        for i in 0..28 {
+            let Some(card) = get(0x6c8 + 4 * i).filter(|&card| card != 0) else {
+                continue;
+            };
+            let part = |off: u32| read(card.checked_add(off)?);
+            if part(0x38) != Some(i) {
+                continue;
+            }
+            let change = [0x40, 0x44].map(|off| {
+                let change = part(off).unwrap_or(0) as i32;
+                if change.unsigned_abs() < 10_000 {
+                    change
+                } else {
+                    0
+                }
+            });
+            let cell = match (i, part(0x34)) {
+                (0, _) => Some(Cell::Party(0)),
+                (_, Some(id)) => place(id),
+                _ => None,
+            };
+            if let Some(cell) = cell.filter(|_| change != [0; 2]) {
+                if changes.iter().all(|(other, _)| *other != cell) {
+                    changes.push((cell, change));
+                }
+            }
+        }
+        Self {
+            caster: caster.filter(|_| skill),
+            changes,
+        }
+    }
+}
+/// The light on those cards, which changes every other tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Light {
+    /// Of the frame around whoever is picked, from a half to 1.
+    pub glow: f32,
+    /// How far the flash has come.
+    pub step: u32,
+}
+impl Light {
+    /// g is [43dcf0].
+    pub fn read(g: u32, read: impl Fn(u32) -> Option<u32>) -> Self {
+        let get = |off: u32| read(g.checked_add(off)?);
+        // It is added up step by step, and ends a little above 1.
+        let glow = get(0x22c).map(f32::from_bits);
+        Self {
+            glow: glow
+                .filter(|glow| (0.0..1.05).contains(glow))
+                .map_or(1., |glow| glow.min(1.)),
+            step: match get(0x1c) {
+                Some(19 | 20) => get(0x18).unwrap_or(0),
+                _ => 0,
+            },
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Owner {
@@ -40,6 +131,24 @@ enum Owner {
 }
 
 impl Stock {
+    /// Large cards come three rows at a time, and the small ones all at once.
+    pub fn paged(&self) -> bool {
+        !self.compact && self.capacity > 12
+    }
+
+    /// The slots there is room for at a time.
+    pub fn shown(&self) -> std::ops::Range<usize> {
+        if !self.paged() {
+            return 0..self.capacity;
+        }
+        let from = 12 * self.page.min(1);
+        from..self.capacity.min(from + 12)
+    }
+
+    pub fn rows(&self) -> usize {
+        self.shown().len().max(1).div_ceil(4)
+    }
+
     pub fn deployed(&self, cell: Cell) -> bool {
         matches!(cell, Cell::Stock(i) if self.order.get(i).is_some_and(|id| id.is_some() && self.party.contains(id)))
     }
@@ -105,7 +214,7 @@ impl Stock {
             (_, 0 | 3 | 8 | 11 | 14 | 15 | 21) if owner == Owner::Fusion => (),
             (_, 0 | 8 | 15 | 21) if owner == Owner::Revive => (),
             (6, 0 | 1)
-            | (11 | 15, 8 | 10 | 19 | 20)
+            | (11 | 15, 0 | 8 | 10 | 19 | 20)
             | (15, 15) // Sort opened while selecting a field skill recipient
             | (20, 0 | 8 | 15 | 21)
             | (24, 0 | 8 | 4 | 6 | 15 | 21)
@@ -136,6 +245,14 @@ impl Stock {
         if capacity == 0 || capacity > 24 || n > capacity {
             return None;
         }
+        let page = if compact || capacity <= 12 {
+            0
+        } else {
+            match get(0x2c)? {
+                page @ 0..=1 => page as usize,
+                _ => return None,
+            }
+        };
         let mut party = [None; 3];
         for (out, id) in party.iter_mut().zip(indices) {
             *out = match id {
@@ -181,11 +298,7 @@ impl Stock {
                 if local >= 12 {
                     return None;
                 }
-                match get(0x2c)? {
-                    0 => local,
-                    1 => local + 12,
-                    _ => return None,
-                }
+                local + 12 * page
             } else {
                 local
             };
@@ -290,12 +403,25 @@ impl Stock {
             }
             None
         };
+        let care = match owner {
+            Owner::Camp(11 | 15) => Some(Care::read(camp == 15, &party, &order, get, &read)),
+            // In battle whoever has the turn is marked, and nobody is healed.
+            Owner::Swap => Some(Care {
+                changes: Vec::new(),
+                ..Care::read(true, &party, &order, get, &read)
+            }),
+            // Status, Summon and Delete, and who is revived.
+            Owner::Camp(20 | 24 | 25) | Owner::Revive => Some(Care::default()),
+            _ => None,
+        };
         Some(Self {
+            care,
             materials: 0,
             dimmed,
             recipients,
             compact,
             capacity,
+            page,
             party,
             order,
             selected,
@@ -575,6 +701,95 @@ mod tests {
             assert!(grid.group_target(Cell::Stock(1)));
         }
         assert!(!roster(15, 8, 1, 0).group_target(Cell::Party(0)));
+    }
+    #[test]
+    fn a_skill_names_its_caster_and_what_it_does_to_each() {
+        // Two are out, 1 and 0, so their cards in the stock say nothing.
+        let read = |camp: u32, caster: u32| {
+            let read = |addr| {
+                Some(match addr {
+                    0xa194 => 0x08020100,
+                    0x5000..0x7000 => {
+                        let (i, id) = match addr & !0xff {
+                            0x5000 => (0, u32::MAX),
+                            0x5100 => (2, 1),
+                            0x5200 => (4, 1),
+                            0x5300 => (5, 3),
+                            _ => return None,
+                        };
+                        match addr & 0xff {
+                            0x34 => id,
+                            0x38 => i,
+                            0x40 if i == 0 => 24,
+                            0x44 if i == 2 => -5i32 as u32,
+                            0x40 if i == 5 => 0x3f80_0000,
+                            _ => 0,
+                        }
+                    }
+                    _ => match addr - 0x100 {
+                        0x1c => 8,
+                        0x28 => 2,
+                        0x38 => 0x6d_0000 | caster,
+                        0x518 => 8 << 16,
+                        0x66c => 2,
+                        0x678 => 1,
+                        0x6c8 => 0x5000,
+                        0x6d0 => 0x5100,
+                        0x6d8 => 0x5200,
+                        0x6dc => 0x5300,
+                        0x738 => 1,
+                        0x740 => 3,
+                        0x748..=0x770 => u32::MAX,
+                        0xa08 => 7,
+                        _ => 0,
+                    },
+                })
+            };
+            match camp {
+                26 => Stock::battle(26, 0x100, 0x1000, None, read),
+                _ => Stock::read(0x100, 0x1000, None, camp, read),
+            }
+            .unwrap()
+            .care
+        };
+        let changes = vec![(Cell::Party(0), [24, 0]), (Cell::Party(2), [0, -5])];
+        let care = |caster| {
+            let changes = changes.clone();
+            Some(Care { caster, changes })
+        };
+        assert_eq!(read(15, 1), care(Some(Cell::Party(2))));
+        assert_eq!(read(15, 3), care(Some(Cell::Stock(1))));
+        assert_eq!(read(15, 0xffff), care(Some(Cell::Party(0))));
+        assert_eq!(read(11, 0xffff), care(None));
+        // Swap marks whoever has the turn, and heals nobody.
+        for (id, caster) in [(1, Cell::Party(2)), (0xffff, Cell::Party(0))] {
+            let caster = Some(caster);
+            let changes = Vec::new();
+            assert_eq!(read(26, id), Some(Care { caster, changes }));
+        }
+        // The other pages only have the light.
+        assert_eq!(read(20, 1), Some(Care::default()));
+    }
+    #[test]
+    fn the_light_of_a_picked_card_is_the_game_s() {
+        let light = |phase: u32, glow: f32| {
+            Light::read(0x100, |addr| match addr - 0x100 {
+                0x18 => Some(7),
+                0x1c => Some(phase),
+                0x22c => Some(glow.to_bits()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            light(8, 0.75),
+            Light {
+                glow: 0.75,
+                step: 0
+            }
+        );
+        assert_eq!(light(19, 1.0000001), Light { glow: 1., step: 7 });
+        assert_eq!(light(20, f32::NAN), Light { glow: 1., step: 7 });
+        assert_eq!(Light::read(0x100, |_| None).step, 0);
     }
     #[test]
     fn deployed_copies_are_bright_in_status_and_dim_in_preview() {

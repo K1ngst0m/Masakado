@@ -169,16 +169,6 @@ impl Targets {
     pub fn single(&self) -> Option<usize> {
         (self.marks.count_ones() == 1).then(|| self.marks.trailing_zeros() as usize)
     }
-    // Approximation for the separate friendly target highlight.
-    pub fn glow(ticks: u64) -> [u8; 3] {
-        let phase = ((ticks / 2 + 57) % 62) as i32;
-        let g = if phase < 42 {
-            178 - phase * 68 / 42
-        } else {
-            110 + (phase - 42) * 68 / 20
-        };
-        [(g / 2) as u8, g as u8, ((g + 3) / 7) as u8]
-    }
     pub fn cells(&self) -> usize {
         if self.horde.is_some() {
             5
@@ -303,6 +293,5 @@ mod tests {
         assert_eq!(read(19, 3).unwrap().single(), None);
         assert!(read(29, 1).is_none());
         assert!(read(8, 2).is_none());
-        assert_eq!(Targets::glow(124), Targets::glow(0));
     }
 }

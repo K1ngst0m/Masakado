@@ -27,6 +27,8 @@ pub(crate) struct Piece {
     pub from: Option<(usize, [f32; 4])>,
     /// Of each corner: top left, top right, bottom left, bottom right.
     pub colors: [Vec4; 4],
+    /// Whether it lights what is behind it instead of covering it.
+    pub adds: bool,
 }
 
 impl Piece {
@@ -42,7 +44,8 @@ impl Piece {
         let [l, t, r, b] = self.area;
         !all.iter().any(|p| {
             let [x, y] = [(p.area[0] + p.area[2]) / 2., (p.area[1] + p.area[3]) / 2.];
-            matches!(p.from, Some((3, _))) && (l..r).contains(&x) && (t..b).contains(&y)
+            // A new level has its changes in the digits of the stats.
+            matches!(p.from, Some((1..=3, _))) && (l..r).contains(&x) && (t..b).contains(&y)
         })
     }
 }
@@ -75,6 +78,11 @@ pub(crate) fn take(piece: impl FnOnce() -> Option<Piece>) -> bool {
     })
 }
 
+/// Whether the last picture of the game has any.
+pub(crate) fn shown() -> bool {
+    WATCH.with_borrow(|w| !w.pieces.is_empty() || (w.on && !w.drawn))
+}
+
 /// The sheet a texture of this size is, for a cell this wide.
 pub(crate) fn sheet_of(dim: u32, wide: f32) -> Option<usize> {
     match dim {
@@ -89,10 +97,16 @@ pub(crate) fn sheet_of(dim: u32, wide: f32) -> Option<usize> {
 
 impl Ui {
     /// Before each frame of the game.
-    pub(crate) fn watch_bars(&self, view: &View) {
+    pub(crate) fn watch_bars(&mut self, view: &View) {
+        self.step_allot(view);
         let page = match view {
             View::Shop(v) => v.fitting || v.equipment,
-            _ => scene::sheet(view) && surface::scales(view),
+            View::Lesson(_) => scene::growth_sheet(view),
+            // The Compendium and fusion keep the game's own.
+            View::Book(_) | View::Mido(_) => false,
+            // On its way out it still has them.
+            View::RosterExit { sheet, .. } => sheet.plain(),
+            _ => scene::sheet(view),
         };
         let on = page && self.art.has_bars();
         WATCH.with_borrow_mut(|w| {
@@ -105,20 +119,22 @@ impl Ui {
     /// After it. Whether other ones are on the screen now.
     pub(super) fn sample_bars(&mut self, frame: u64) -> bool {
         WATCH.with_borrow_mut(|w| {
-            let last = self.bars_due.back().map_or(&self.bars, |due| &due.1);
+            let last = self.bars_due.back();
+            let last = last.map_or(&self.bars, |due| &due.1);
             // Not every frame of the game draws. One that does by itself
             // again may come late, and twice is better than not at all.
             let lag = LAG + u64::from(!w.on);
-            if (!w.on || w.drawn) && w.pieces != *last {
-                self.bars_due
-                    .push_back((frame + lag, std::mem::take(&mut w.pieces)));
+            if (!w.on || w.drawn) && &w.pieces != last {
+                let pieces = std::mem::take(&mut w.pieces);
+                self.bars_due.push_back((frame + lag, pieces));
             }
         });
         let mut changed = false;
         while self.bars_due.front().is_some_and(|due| due.0 <= frame) {
-            let next = self.bars_due.pop_front().unwrap().1;
+            let (_, next) = self.bars_due.pop_front().unwrap();
             let last = std::mem::replace(&mut self.bars, next);
-            self.bars_gone = self.bars.is_empty().then_some((frame, last));
+            let fades = self.bars.is_empty() && !last.is_empty();
+            self.bars_gone = fades.then_some((frame, last));
             changed = true;
         }
         if let Some((since, _)) = self.bars_gone {
@@ -135,13 +151,19 @@ impl Ui {
     /// goes first, as the others are behind it.
     pub(super) fn draw_bars(&mut self) {
         let zoom = self.canvas.zoom;
-        let gear = matches!(&self.previous, View::Shop(v) if v.equipment);
+        let spare = match &self.previous {
+            View::Shop(v) => v.equipment,
+            View::Lesson(_) => true,
+            _ => false,
+        };
         let (bars, left) = match &self.bars_gone {
             Some((_, gone)) => (gone, self.bars_left),
             None => (&self.bars, 1.),
         };
-        for piece in bars.iter().rev() {
-            if gear && piece.is_empty_cell(bars) {
+        // What only lights the others goes over all of them.
+        let (lights, solid): (Vec<_>, Vec<_>) = bars.iter().rev().partition(|p| p.adds);
+        for piece in solid.into_iter().chain(lights) {
+            if spare && piece.is_empty_cell(bars) {
                 continue;
             }
             let mut colors = piece.colors;
@@ -160,7 +182,7 @@ impl Ui {
                 }
                 None => None,
             };
-            paint(&mut self.canvas.pixels, from, area, &colors);
+            paint(&mut self.canvas.pixels, from, area, &colors, piece.adds);
         }
     }
 }
@@ -205,6 +227,7 @@ fn paint(
     from: Option<(&SheetImage, [f32; 4])>,
     [l, t, r, b]: [f32; 4],
     colors: &[Vec4; 4],
+    adds: bool,
 ) {
     if r <= l || b <= t {
         return;
@@ -261,6 +284,11 @@ fn paint(
                 alpha,
             ];
             let rest = 1. - f32::from(over[3]) / 255.;
+            let (rest, under) = if adds {
+                (1., [under[0], under[1], under[2], 0.])
+            } else {
+                (rest, under)
+            };
             let [r, g, b, a] =
                 std::array::from_fn(|c| (f32::from(over[c]) + under[c] * rest + 0.5) as u8);
             if let Some(p) =
@@ -298,7 +326,13 @@ mod tests {
         for wide in [1.5, 3.1, 7.4, 8., 21.7, 40.] {
             let mut out = Pixmap::new(48, 12).unwrap();
             let area = [2.3, 1., 2.3 + wide, 9.];
-            paint(&mut out, Some((&sheet, [1., 0., 3., 2.])), area, &WHITE);
+            paint(
+                &mut out,
+                Some((&sheet, [1., 0., 3., 2.])),
+                area,
+                &WHITE,
+                false,
+            );
             let mut sum = 0.;
             for p in out.pixels() {
                 assert_eq!([p.red(), p.green()], [p.blue(), p.alpha()], "{wide}");
@@ -313,14 +347,14 @@ mod tests {
         let mut out = Pixmap::new(20, 4).unwrap();
         let [dark, light] = [[0.2, 0.2, 0., 1.], [0.8, 0.8, 0., 1.]];
         let colors = [dark, light, dark, light];
-        paint(&mut out, None, [0., 0., 20., 4.], &colors);
+        paint(&mut out, None, [0., 0., 20., 4.], &colors, false);
         let red = |x| out.pixel(x, 2).unwrap().red();
         assert!((0..19).all(|x| red(x) < red(x + 1)));
         assert_eq!(out.pixel(9, 1).unwrap().alpha(), 255);
         // Past the edges there is nothing to paint on.
         out.fill(tiny_skia::Color::TRANSPARENT);
-        paint(&mut out, None, [-9., -3., 40., 9.], &WHITE);
-        paint(&mut out, None, [30., 9., 40., 12.], &WHITE);
+        paint(&mut out, None, [-9., -3., 40., 9.], &WHITE, false);
+        paint(&mut out, None, [30., 9., 40., 12.], &WHITE, false);
         assert_eq!(out.pixel(19, 3).unwrap().red(), 255);
     }
 
@@ -330,6 +364,7 @@ mod tests {
             area,
             from: Some(from),
             colors: WHITE,
+            adds: false,
         };
         let cell = [600., 120., 640., 140.];
         let full = piece(cell, (0, [9., 21., 44., 35.]));
@@ -351,6 +386,7 @@ mod tests {
             area: [x, 100., x + 40., 110.],
             from: None,
             colors: [[red, 0., 0., 1.]; 4],
+            adds: false,
         };
         ui.bars = vec![piece(10., 0.5), piece(30., 1.)];
         ui.canvas.pixels.fill(tiny_skia::Color::TRANSPARENT);
@@ -365,12 +401,38 @@ mod tests {
     }
 
     #[test]
+    fn a_blink_lights_the_gauge_and_nothing_else() {
+        let mut ui = Ui::new(None, 5. / 3.).unwrap();
+        let piece = |area, adds, color| Piece {
+            area,
+            from: None,
+            colors: [color; 4],
+            adds,
+        };
+        // In the order of the game: the gauge and its blink, which has nothing behind its right half.
+        ui.bars = vec![
+            piece([10., 100., 40., 110.], false, [0.5, 0.25, 0., 1.]),
+            piece([30., 100., 60., 110.], true, [1., 0.4, 0., 0.5]),
+        ];
+        ui.canvas.pixels.fill(tiny_skia::Color::TRANSPARENT);
+        ui.draw_bars();
+        let at = |x| {
+            let p = ui.canvas.pixels.pixel(x, 105).unwrap();
+            [p.red(), p.green(), p.blue(), p.alpha()]
+        };
+        assert_eq!(at(20), [128, 64, 0, 255]);
+        assert_eq!(at(35), [255, 115, 0, 255]);
+        assert_eq!(at(50), [0; 4]);
+    }
+
+    #[test]
     fn pieces_stay_while_the_game_draws_nothing() {
         let mut ui = Ui::new(None, 5. / 3.).unwrap();
         let piece = Piece {
             area: [10., 100., 40., 110.],
             from: None,
             colors: WHITE,
+            adds: false,
         };
         let mut now = 0;
         let mut frame = |ui: &mut Ui, on, seen, pieces: usize| {
@@ -417,6 +479,7 @@ mod tests {
             area: [10., 100., 40., 110.],
             from: None,
             colors: WHITE,
+            adds: false,
         };
         ui.bars_gone = Some((7, vec![piece]));
         let mut last = 255;
