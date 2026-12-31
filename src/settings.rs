@@ -6,6 +6,14 @@ use std::fs;
 use std::path::Path;
 use toml_edit::{value, DocumentMut};
 
+pub const OUTPUTS: [(u32, u32); 5] = [
+    (0, 0),
+    (1280, 720),
+    (1920, 1080),
+    (2560, 1440),
+    (3840, 2160),
+];
+pub const MAX_SCALE: u32 = 9;
 pub const ASPECTS: [(&str, f32); 4] = [
     ("16:10", projection::TALL),
     ("16:9", projection::WIDE),
@@ -43,6 +51,7 @@ pub struct Settings {
     pub bindings: crate::desktop::bindings::Bindings,
     pub window: Window,
     pub resolution: u32,
+    pub output: usize,
     pub aspect: usize,
     pub interpolation: bool,
     pub smooth_fonts: bool,
@@ -76,6 +85,7 @@ impl Default for Settings {
             bindings: Default::default(),
             window: Window::Launcher,
             resolution: 2,
+            output: 0,
             aspect: 0,
             interpolation: true,
             smooth_fonts: false,
@@ -118,7 +128,13 @@ impl Settings {
             p.window = Window::Windowed;
         }
         if let Some(n) = d.get("resolution").and_then(|v| v.as_integer()) {
-            p.resolution = n.clamp(1, 4) as u32;
+            p.resolution = n.clamp(1, MAX_SCALE as i64) as u32;
+        }
+        if let Some(n) = d.get("output_height").and_then(|v| v.as_integer()) {
+            p.output = OUTPUTS
+                .iter()
+                .position(|&(_, h)| h as i64 == n)
+                .unwrap_or(0);
         }
         if let Some(aspect) = d.get("aspect").and_then(|v| v.as_str()) {
             if let Some(i) = ASPECTS.iter().position(|a| a.0 == aspect) {
@@ -225,6 +241,9 @@ impl Settings {
             d["fullscreen"] = value(self.window == Window::Fullscreen);
             d["follow_launcher"] = value(self.window == Window::Launcher);
         }
+        if old.output != self.output {
+            d["output_height"] = value(i64::from(OUTPUTS[self.output].1));
+        }
         if old.resolution != self.resolution {
             d["resolution"] = value(self.resolution as i64);
         }
@@ -321,6 +340,7 @@ pub enum Row {
     Resume,
     Window,
     Resolution,
+    Output,
     Aspect,
     Interpolation,
     FontRendering,
@@ -372,10 +392,11 @@ pub const CRT_NORMAL: usize = 2;
 // D: Camp's glossy rows.
 pub const TOWN_LISTS: [&str; 4] = ["A", "B", "C", "D"];
 pub const TOWN_MIRRORED: usize = 1;
-pub const ROWS: [Row; 19] = [
+pub const ROWS: [Row; 20] = [
     Row::Resume,
     Row::Window,
     Row::Resolution,
+    Row::Output,
     Row::Aspect,
     Row::Interpolation,
     Row::FontRendering,
@@ -663,7 +684,11 @@ impl Menu {
                 p.window = modes[(i as i32 + delta).rem_euclid(3) as usize];
             }
             Row::Resolution => {
-                p.resolution = 1 + (p.resolution as i32 - 1 + delta).rem_euclid(4) as u32
+                p.resolution =
+                    1 + (p.resolution as i32 - 1 + delta).rem_euclid(MAX_SCALE as i32) as u32
+            }
+            Row::Output => {
+                p.output = (p.output as i32 + delta).rem_euclid(OUTPUTS.len() as i32) as usize
             }
             Row::Aspect => {
                 p.aspect = (p.aspect as i32 + delta).rem_euclid(ASPECTS.len() as i32) as usize
@@ -1009,6 +1034,27 @@ mod tests {
         .save_changes(defaults, root.path())
         .is_err());
         assert_eq!(fs::read_to_string(path)?, "broken = [");
+        Ok(())
+    }
+
+    #[test]
+    fn independent_output_and_internal_scale_survive_relaunch() -> Result<()> {
+        let path = tempfile::tempdir()?;
+        let initial = Settings::default();
+        let mut p = initial;
+        p.output = 4;
+        p.resolution = MAX_SCALE;
+        p.save_changes(initial, path.path())?;
+        let loaded = Settings::load(path.path())?;
+        assert_eq!(OUTPUTS[loaded.output], (3840, 2160));
+        assert_eq!(loaded.resolution, 9);
+        let mut m = Menu::new(loaded, true);
+        m.index = ROWS.iter().position(|x| *x == Row::Resolution).unwrap();
+        m.apply(Command::Right);
+        assert_eq!((m.prefs.resolution, m.prefs.output), (1, 4));
+        m.index = ROWS.iter().position(|x| *x == Row::Output).unwrap();
+        m.apply(Command::Right);
+        assert_eq!((m.prefs.resolution, m.prefs.output), (1, 0));
         Ok(())
     }
 

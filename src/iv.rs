@@ -155,29 +155,15 @@ pub fn boot(
     if o.prefs.visual_fix != 0 && !o.console && !o.safe_mode && active.selection.failure().is_none()
     {
         // USA coordinate and pass entry points from the community fix
-        // https://gbatemp.net/threads/684175/ . Patch RAM and compiled code
-        // together, only for the two known unmodified retail revisions.
-        let (xy, a, b) = match digest.as_str() {
-            CODE => (0xdd070, 0x8300, 0x84f0),
-            UPDATE_CODE => (0xdd178, 0x835c, 0x854c),
-            _ => return Err("Disable other code patches before changing screen effects.".into()),
-        };
-        let edits = if o.prefs.visual_fix == 1 {
-            [
-                (xy, 0xee301a40u32),
-                (xy + 4, 0xeeb00a61),
-                (xy + 12, 0xee702ae0),
-                (xy + 16, 0xeef00a42),
-            ]
-        } else {
-            [
-                (a, 0xe3a00000),
-                (a + 4, 0xe12fff1e),
-                (b, 0xe3a00000),
-                (b + 4, 0xe12fff1e),
-            ]
-        };
-        for (offset, word) in edits {
+        // Old settings can outlive a switch to an unknown code mod.
+        // Leave that image intact and allow the player to change settings.
+        let edits = screen_edits(&digest, o.prefs.visual_fix);
+        if edits.is_empty() {
+            log::warn!(
+                "Screen effects suspended for this code mod. Choose Original in Mods > Cheats."
+            );
+        }
+        for &(offset, word) in edits {
             image[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
             if !s
                 .memory
@@ -186,7 +172,7 @@ pub fn boot(
                 return Err("Cannot set screen effect".into());
             }
         }
-        active.modified = true;
+        active.modified |= !edits.is_empty();
     }
     let limit = o.prefs.neutral_limit;
     if limit != 8 {
@@ -277,4 +263,54 @@ pub fn boot(
     println!("backend=direct abi={} entries={entries} hints={} codegen_ms={} resolution={} aspect={:.4} interpolation={}",recomp_abi::ABI,hints.len(),start.elapsed().as_millis(),s.gpu.scale(),o.aspect,s.gpu.interpolates());
     s.recompiled = Some(lib);
     Ok(s)
+}
+
+// Retail locations from https://gbatemp.net/threads/684175/ . UDE already
+// branches from all three retail sites into its own effect selectors. On
+// the verified expanded image force just the requested selector (BNE -> B).
+// This keeps the callbacks, flag restoration and other UDE options intact.
+pub(crate) fn screen_edits(code: &str, effect: u8) -> &'static [(usize, u32)] {
+    const fn focus(x: usize) -> [(usize, u32); 4] {
+        [
+            (x, 0xee301a40),
+            (x + 4, 0xeeb00a61),
+            (x + 12, 0xee702ae0),
+            (x + 16, 0xeef00a42),
+        ]
+    }
+    const fn clear(a: usize, b: usize) -> [(usize, u32); 4] {
+        [
+            (a, 0xe3a00000),
+            (a + 4, 0xe12fff1e),
+            (b, 0xe3a00000),
+            (b + 4, 0xe12fff1e),
+        ]
+    }
+    const BASE_FOCUS: [(usize, u32); 4] = focus(0xdd070);
+    const UPDATE_FOCUS: [(usize, u32); 4] = focus(0xdd178);
+    const BASE_CLEAR: [(usize, u32); 4] = clear(0x8300, 0x84f0);
+    const UPDATE_CLEAR: [(usize, u32); 4] = clear(0x835c, 0x854c);
+    match (code, effect) {
+        (CODE, 1) => &BASE_FOCUS,
+        (CODE, 2) => &BASE_CLEAR,
+        (UPDATE_CODE, 1) => &UPDATE_FOCUS,
+        (UPDATE_CODE, 2) => &UPDATE_CLEAR,
+        (crate::community::EDITION, 1) => &[(0x3f9268, 0xea000004)],
+        (crate::community::EDITION, 2) => &[(0x3f92b4, 0xea000003), (0x3f92ec, 0xea000003)],
+        _ => &[],
+    }
+}
+
+#[test]
+fn edition_uses_its_own_effect_selectors_only() {
+    let code = crate::community::EDITION;
+    assert!(screen_edits(code, 0).is_empty());
+    for mode in [1, 2] {
+        let edits = screen_edits(code, mode);
+        assert_eq!(edits.len(), mode as usize);
+        assert!(edits.iter().all(|(at, _)| *at > 0x3f9000 && *at % 4 == 0));
+        assert!(screen_edits("unknown", mode).is_empty());
+        assert_eq!(screen_edits(CODE, mode).len(), 4);
+        assert_eq!(screen_edits(UPDATE_CODE, mode).len(), 4);
+    }
 }

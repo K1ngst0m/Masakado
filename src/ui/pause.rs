@@ -123,6 +123,17 @@ impl Ui {
                     }
                     .to_owned(),
                 ),
+                Row::Output => {
+                    let (w, h) = crate::settings::OUTPUTS[p.output];
+                    (
+                        "Window size",
+                        if w == 0 {
+                            "Auto".into()
+                        } else {
+                            format!("{w} x {h}")
+                        },
+                    )
+                }
                 Row::Resolution => ("3D resolution", format!("{}x", p.resolution)),
                 Row::Aspect => ("Aspect ratio", ASPECTS[p.aspect].0.to_owned()),
                 Row::Interpolation => (
@@ -194,6 +205,8 @@ impl Ui {
             };
             let y = TOP + i as i32 * step;
             let content = y + (step - STEP).div_euclid(2);
+            // Rows of a long page are lower than the letters. These go up to stay off the line.
+            let lift = (28 - step).clamp(0, 4);
             let selected = menu.index == i;
             let text = if selected { 0xffffff } else { 0x171717 };
             if selected {
@@ -202,10 +215,10 @@ impl Ui {
             } else {
                 self.rect([55, y + step - 1, 690, 1], 0x444444, 213);
             }
-            self.iv_text([83, content + 6, 343, 32], text, title, 0.);
+            self.iv_text([83, content + 6 - lift, 343, 32], text, title, 0.);
             if !value.is_empty() {
                 let fg = if selected { 0xadff3b } else { 0x131313 };
-                self.iv_text([450, content + 7, 253, 30], fg, &value, 0.5);
+                self.iv_text([450, content + 7 - lift, 253, 30], fg, &value, 0.5);
                 if !matches!(row, Row::Packages | Row::Update | Row::Dlc)
                     && (*row != Row::Interpolation || menu.interpolation_available)
                 {
@@ -215,7 +228,7 @@ impl Ui {
                             "levelupresult",
                             0,
                             if selected { arrow } else { arrow | 0x8000 },
-                            [x, content + 10, 12, 24],
+                            [x, content + 10 - lift / 2, 12, 24],
                             1.,
                         );
                     }
@@ -331,6 +344,7 @@ impl Ui {
                 Row::Remove => crate::i18n::MOD_REMOVE_HINT,
                 Row::Resume => "Save settings and return to the game.",
                 Row::Window => "Follow launcher opens fullscreen in Big Picture mode.",
+                Row::Output => "Window size on next launch. Fullscreen follows the display. 3D resolution is independent.",
                 Row::Resolution => {
                     "Takes effect on the next launch. Use 2x for smoother battles on Steam Deck."
                 }

@@ -247,6 +247,20 @@ fn play_session(
         o.prefs.volume,
         o.prefs.mute,
     );
+    if let Some(host) = desktop.as_mut() {
+        let (w, h) = host.canvas.output_size()?;
+        println!("window_output={w}x{h} internal_scale={}", s.gpu.scale());
+        if s.gpu.scale() < o.resolution {
+            let message=format!("Rendering at {}x instead of {}x for this session. Check the renderer and graphics memory.",s.gpu.scale(),o.resolution);
+            log::warn!("{message}");
+            if o.frames == u64::MAX && o.replay.is_none() {
+                let _ = host
+                    .canvas
+                    .window_mut()
+                    .set_title(&format!("Masakado | {message}"));
+            }
+        }
+    }
     diag::language("text", o.prefs.text_locale);
     diag::language("ui", o.prefs.ui_locale);
     diag::facts(&[

@@ -56,3 +56,9 @@ Use the full ID in the first column of the backup list. Restoring replaces the c
 After the credits, highlight a restart option to see what carries over. **Reincarnation Restart** keeps your level, skills, equipment, Macca and App Points. **New Life Restart** starts at level 1. Both retain your Demon Compendium. You can reread the explanation before choosing.
 
 Save to the other slot if you want to keep your last pre-ending save. When overwriting a slot, advance the message with A or Enter, then choose Yes or No. Wait for **Save complete**. To start the next cycle, choose **Load Game** and select the slot marked **Clear Data**. The backup browser also shows this marker.
+
+## Window size and internal rendering
+
+On the pause screen choose **Window size** for a 720p, 1080p, 1440p or 2160p window on the next launch. Auto keeps the default 1280-pixel width. Fullscreen follows the display. **3D resolution** independently scales the 400 × 240 game rendering from 1× through 9×. Higher settings require more GPU memory and can reduce frame rate. The renderer may cap the requested scale. Check the actual scale at startup.
+
+Launch overrides include `--resolution 6 --output-height 1440`. Use 2× on Steam Deck to start.
