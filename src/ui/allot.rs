@@ -32,12 +32,16 @@ impl Allot {
     /// Whether something moves. On a wide screen the plates come to the middle
     /// first, and the cursor when they are there.
     fn step(&mut self, view: &View, wide: bool) -> bool {
+        let mut changed = false;
         let (row, left) = match view {
             View::Level(v) => {
+                // What was painted since has those of before, and the page is
+                // not painted again by itself.
+                changed = self.last.as_ref().is_some_and(|last| last != v);
                 self.last = Some(v.clone());
                 if self.wait < LATER {
                     self.wait += 1;
-                    return false;
+                    return changed;
                 }
                 (!wide || self.settled > LATER, true)
             }
@@ -52,7 +56,7 @@ impl Allot {
             IN => (self.settled + 1).min(LATER + 1),
             _ => 0,
         };
-        let mut moves = false;
+        let mut moves = changed;
         for (at, on) in [(&mut self.row, row), (&mut self.left, left)] {
             let to = if on {
                 (*at + 1).min(IN)
@@ -316,6 +320,32 @@ mod tests {
         }
         assert!(!parts.step(&plain, false));
         assert!(!parts.step(&View::Hidden, false) && parts.last.is_none());
+    }
+
+    #[test]
+    fn a_point_shows_without_another_button() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let mut tick = 0;
+        // As in play: the view is that of the frame before.
+        let mut before = View::Hidden;
+        let mut pass = |ui: &mut Ui, view: &View| {
+            tick += 1;
+            ui.step_allot(&before);
+            ui.update(view, tick, None);
+            before = view.clone();
+        };
+        let mut level = stats(false);
+        for _ in 0..40 {
+            pass(&mut ui, &View::Level(level.clone()));
+        }
+        (level.left, level.new[2]) = (4, 8);
+        for _ in 0..3 {
+            pass(&mut ui, &View::Level(level.clone()));
+        }
+        let shown = ui.canvas.data().to_vec();
+        ui.hints_changed = true;
+        pass(&mut ui, &View::Level(level));
+        assert!(shown == ui.canvas.data());
     }
 
     #[test]
