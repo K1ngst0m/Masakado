@@ -328,12 +328,43 @@ impl Ui {
     }
 
     fn whisper(&mut self, v: &Lesson) {
-        // Keep both inventories on either side of the teacher during
-        // instruction, selection, the transfer itself and both questions.
-        let modal = v.answers.is_some();
-        // Napaea leans over the left column. Leave room for her
-        // temple throughout the lesson, including the raised cursor.
         let width = self.skill_column_width(120);
+        // The first lesson puts a full-width tutorial over the skill lists.
+        if v.phase != 20 {
+            self.whisper_columns(v, width);
+        }
+        self.actions_at(&v.keys, 1262, 0);
+        if let Some((answers, at)) = &v.answers {
+            // Reuse the pupil's help area during the question. The centre
+            // belongs to the speaking demon, including short busts.
+            if answers.len() > 2 {
+                return self.choice(answers, *at, None, false);
+            }
+            let x = 23;
+            let w = width - 10;
+            let step = 42;
+            self.silver_paper([18, 391, width, step * answers.len() as i32 + 10]);
+            for (i, label) in answers.iter().enumerate() {
+                let y = 396 + i as i32 * step;
+                let b = [x, y, w, step];
+                let on = i == *at;
+                if on {
+                    self.rect(b, 0, 255);
+                    self.result_label(278, [x + 15, y + step / 2 - 11, 11, 22], ">", LIME);
+                }
+                self.iv_text(
+                    [x + 33, y + 6, w - 41, 30],
+                    if on { 0xb3ff34 } else { 0 },
+                    label,
+                    0.,
+                );
+                self.hits.push((b, Intent::Choice(i)));
+            }
+        }
+    }
+
+    fn whisper_columns(&mut self, v: &Lesson, width: i32) {
+        let modal = v.answers.is_some();
         let teacher_width = self.skill_column_width(116);
         self.rect([18, 7, width, 35], 0, 249);
         if let Some(slot) = v.staged.get(v.dest).filter(|_| v.phase == 3 && !modal) {
@@ -418,34 +449,6 @@ impl Ui {
             }
             if active && v.help.iter().any(|s| !s.is_empty()) {
                 self.lesson_help(x, 391, width, &v.help);
-            }
-        }
-        self.actions_at(&v.keys, 1262, 0);
-        if let Some((answers, at)) = &v.answers {
-            // Reuse the pupil's help area during the question. The centre
-            // belongs to the speaking demon, including short busts.
-            if answers.len() > 2 {
-                return self.choice(answers, *at, None, false);
-            }
-            let x = 23;
-            let w = width - 10;
-            let step = 42;
-            self.silver_paper([18, 391, width, step * answers.len() as i32 + 10]);
-            for (i, label) in answers.iter().enumerate() {
-                let y = 396 + i as i32 * step;
-                let b = [x, y, w, step];
-                let on = i == *at;
-                if on {
-                    self.rect(b, 0, 255);
-                    self.result_label(278, [x + 15, y + step / 2 - 11, 11, 22], ">", LIME);
-                }
-                self.iv_text(
-                    [x + 33, y + 6, w - 41, 30],
-                    if on { 0xb3ff34 } else { 0 },
-                    label,
-                    0.,
-                );
-                self.hits.push((b, Intent::Choice(i)));
             }
         }
     }
