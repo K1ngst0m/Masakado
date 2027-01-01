@@ -37,6 +37,8 @@ HD textures start **off**. Enable them while applying a pack, turn on the master
 
 Only one managed pack is active at a time. With HD enabled and no active pack, Masakado looks in `mods/00040000000E5C00/textures` and falls back to the legacy HD installation. Install a legacy archive again through Texture Packs to get category switches. The importer skips the optional **Digital Haze Filter Removal** directory in 3.1. **Load on first draw** waits for the replacement to decode. Turning this off can briefly show original artwork.
 
+Download the PlayStation prompts from the Files section of [Shin Megami Tensei IV HD on GameBanana](https://gamebanana.com/mods/651730). Choose `playstation_buttons_normal_d3260.zip` for Circle to confirm or `playstation_buttons_flipped_aff36.zip` for Cross. Both work without the HD texture pack.
+
 Button icons are an independent overlay. Use `--buttons default`, `normal` or `flipped`. Only the selected PlayStation layout overrides matching texture keys.
 
 ## Authoring an API 1 package
