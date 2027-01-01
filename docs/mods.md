@@ -8,7 +8,18 @@ RecompLauncher Easy Setup accepts your USA game, an optional Undub archive, Play
 
 Open **Mod packages → Manage mods → Browse with controller** to pick a ZIP. A matching ID updates its installed copy. **Uninstall mod** removes a managed package. Review pending changes and choose **Apply and restart**. If two packages conflict, your previous setup stays in place. Switch one off and retry. For a missing dependency, enable it first. In **Manage mods → Change load order**, select the required package and move it above the one that needs it.
 
-You can also choose **Install mod** or run these commands with the game closed.
+### PlayStation button icons
+
+Download the PlayStation prompts from the Files section of [Shin Megami Tensei IV HD on GameBanana](https://gamebanana.com/mods/651730). Choose `playstation_buttons_normal_d3260.zip` for Circle to confirm or `playstation_buttons_flipped_aff36.zip` for Cross. Both work without the HD texture pack.
+
+- **In game** — Open **F6 / L3 → Mods → Install mod** and select the original ZIP. Choose **Apply and restart** after saving your game.
+- **RecompLauncher** — In **Easy Setup**, select the ZIP under **PlayStation prompts (optional)**.
+
+Under **Mods → Button icons**, choose the default icons or an installed PlayStation layout. For a single launch, use `--buttons default`, `--buttons normal` or `--buttons flipped`.
+
+### Command-line installation
+
+Run these commands with the game closed.
 
 ```sh
 ./masakado --install-mod undub.7z --install-mod playstation_buttons_normal_d3260.zip
@@ -36,10 +47,6 @@ Available text codes are `en`, `ja`, `zh-Hans`, `ko`, `fr`, `de`, `es`, `it`, `p
 HD textures start **off**. Enable them while applying a pack, turn on the master switch later, or use `--hd` for one launch. Use `--no-hd` to bypass the library. Choose **Texture Packs** to add a pack from a ZIP or folder, replace it, change categories or remove its installed copy. Keep numbered Google Drive ZIPs together and choose one part. Files must use Citra/Azahar PNG names or mappings in `pack.json`. The IV title ID is `00040000000E5C00`.
 
 Only one managed pack is active at a time. With HD enabled and no active pack, Masakado looks in `mods/00040000000E5C00/textures` and falls back to the legacy HD installation. Install a legacy archive again through Texture Packs to get category switches. The importer skips the optional **Digital Haze Filter Removal** directory in 3.1. **Load on first draw** waits for the replacement to decode. Turning this off can briefly show original artwork.
-
-Download the PlayStation prompts from the Files section of [Shin Megami Tensei IV HD on GameBanana](https://gamebanana.com/mods/651730). Choose `playstation_buttons_normal_d3260.zip` for Circle to confirm or `playstation_buttons_flipped_aff36.zip` for Cross. Both work without the HD texture pack.
-
-Button icons are an independent overlay. Use `--buttons default`, `normal` or `flipped`. Only the selected PlayStation layout overrides matching texture keys.
 
 ## Authoring an API 1 package
 
