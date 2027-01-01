@@ -4,6 +4,8 @@
 use super::*;
 
 const DARK_LINE: u32 = 0x101010;
+/// How wide the light of a card is, above and below it.
+const EDGE: i32 = 128;
 /// What the game adds to the frame of whoever acts, once an ally is picked.
 const FRAME: [u16; 3] = [115, 227, 41];
 /// And to the whole card of that ally, which does not change.
@@ -108,8 +110,7 @@ impl Ui {
                 (77, [x + w - 1, y + 14, 10, h - 28]),
             ] {
                 if lit.pulses {
-                    self.art
-                        .sprite(&mut self.canvas, "battlelow", 0, index, r, light);
+                    self.light_edge(index, r, light);
                 }
             }
         }
@@ -130,6 +131,27 @@ impl Ui {
             if lit.own {
                 self.card_line(lit.card, lit.line(light));
             }
+        }
+    }
+
+    /// One side of the light. Only the middle of it grows with a wider card.
+    fn light_edge(&mut self, index: u16, area: Box2, light: f32) {
+        let [x, y, w, h] = area;
+        let mut ends = Vec::new();
+        if w > 2 * EDGE {
+            let under = self.canvas.copy(area);
+            for (left, end) in [(x, x), (x + w - EDGE, x + w - EDGE / 2)] {
+                let (own, half) = ([left, y, EDGE, h], [end, y, EDGE / 2, h]);
+                self.art
+                    .sprite(&mut self.canvas, "battlelow", 0, index, own, light);
+                ends.push((half, self.canvas.copy(half)));
+                self.canvas.put(area, &under);
+            }
+        }
+        self.art
+            .sprite(&mut self.canvas, "battlelow", 0, index, area, light);
+        for (half, pixels) in ends {
+            self.canvas.put(half, &pixels);
         }
     }
 

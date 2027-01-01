@@ -1062,16 +1062,16 @@ pub struct Drain {
 }
 
 impl Drain {
-    fn read(fx: u32, read: impl Fn(u32) -> Option<u32>) -> [Self; 4] {
+    fn read(fx: u32, read: impl Fn(u32) -> Option<u32>) -> [Self; 5] {
         let half = |at: u32| {
             let word = read(at & !3).unwrap_or(0);
             (word >> (8 * (at & 2))) as u16
         };
-        let active = read(fx).unwrap_or(0).to_le_bytes();
+        let active = |i: u32| read(fx + (i & !3)).is_some_and(|w| w >> (8 * (i & 3)) & 255 == 1);
         std::array::from_fn(|slot| {
             let i = slot as u32;
             match read(fx + 0x34 + 4 * i) {
-                Some(step @ 1..=19) if active[slot] == 1 => Self {
+                Some(step @ 1..=19) if active(i) => Self {
                     before: [0x11a, 0x124].map(|at| half(fx + at + 2 * i)),
                     tenths: 20 - step.max(10) as u8,
                 },
@@ -1089,7 +1089,9 @@ impl Drain {
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub struct Effects {
-    pub drains: [Drain; 4],
+    /// The fifth is whoever fights along.
+    pub drains: [Drain; 5],
+    pub partner_jolt: i32,
     pub partner_flash: u8,
     pub smirks: [crate::smirk::Frame; 4],
     pub damage: [crate::damage::Feedback; 8],
@@ -1151,6 +1153,10 @@ impl FeedbackQueue {
             self.slots = slots;
             let now = Effects {
                 drains: Drain::read(base + 0x54a0 + 0x77c, |a| m.plain_read32(a)),
+                partner_jolt: m
+                    .plain_read32(base + 0x54a0 + 0x77c + 0xb0)
+                    .filter(|_| b.partner.is_some())
+                    .map_or(0, crate::ui::jolt),
                 partner_flash: b.partner.as_ref().map_or(0, |p| {
                     partner_flash(base + 0x54a0 + 0x77c, p.hp, |a| m.plain_read32(a))
                 }),
@@ -1193,7 +1199,7 @@ mod tests {
                 _ => Some(0),
             }
         };
-        let [first, hit, third, _] = Drain::read(fx, at(3));
+        let [first, hit, third, ..] = Drain::read(fx, at(3));
         assert_eq!([first, third], [Drain::default(); 2]);
         assert_eq!((hit.before, hit.tenths), ([100, 25], 10));
         assert_eq!(hit.reach(0, 80), Some(100));
@@ -1202,6 +1208,14 @@ mod tests {
         assert_eq!(hit.reach(0, 120), None);
         assert_eq!(Drain::read(fx, at(15))[1].reach(0, 80), Some(90));
         assert_eq!(Drain::read(fx, at(20))[1], Drain::default());
+        // Whoever fights along comes after the four.
+        let partner = |a: u32| match a - fx {
+            4 => Some(1),
+            0x44 => Some(12),
+            0x120 => Some(150 << 16),
+            _ => Some(0),
+        };
+        assert_eq!(Drain::read(fx, partner)[4].reach(0, 100), Some(140));
     }
 
     #[test]

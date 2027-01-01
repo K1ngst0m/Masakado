@@ -76,12 +76,7 @@ impl Entrance {
         self.visible != [0; 4]
     }
 
-    pub(super) fn apply(
-        &self,
-        canvas: &mut impl Surface,
-        formation: cards::Formation,
-        escort: bool,
-    ) {
+    pub(super) fn apply(&self, canvas: &mut impl Surface, formation: cards::Formation) {
         if self.visible == [0; 4] {
             return;
         }
@@ -116,9 +111,10 @@ impl Entrance {
             } else if partner.is_some_and(|start| y < at(start + 30)) {
                 // Partner nameplate follows the second column, even if
                 // that party slot is vacant.
-                let width = if escort { 314 } else { 270 };
-                let dx = moved(self.visible[1], width, 210.);
-                shift(line, at(38), at(38 + width) - at(38), dx, at(38 + width));
+                let (left, width) = (partner::LEFT as usize, partner::WIDTH as usize);
+                let dx = moved(self.visible[1], width, 212.);
+                let end = at(left + width);
+                shift(line, at(left), end - at(left), dx, end);
             }
         }
     }
@@ -179,7 +175,7 @@ mod tests {
         let mut canvas = Pixmap::new(1280, 720).unwrap();
         canvas.data_mut()[at(top)..][..4].fill(255);
         canvas.data_mut()[at(top + height - 1)..][..4].fill(255);
-        e.apply(&mut canvas, formation, false);
+        e.apply(&mut canvas, formation);
         let down = (720 - top + 25) / 2;
         assert_eq!(canvas.data()[at(top)], 0);
         assert_eq!(canvas.data()[at(top + down)], 255);
@@ -196,7 +192,7 @@ mod tests {
         let mut e = Entrance::default();
         e.advance(0, Some([265, 320, 320, 320]));
         let mut canvas = Pixmap::new(1280, 720).unwrap();
-        for (partner, escort) in [(false, false), (true, false), (true, true)] {
+        for partner in [false, true] {
             let formation = cards::Formation::new(708, partner);
             let [x, top, width, height] = formation.bounds(3, 0);
             for y in [top - 2, top + height + 1] {
@@ -204,10 +200,10 @@ mod tests {
                 canvas.data_mut()[start..start + 4].fill(255);
             }
             if let Some(y) = formation.partner_y {
-                let start = ((y as usize + 29) * 1280 + if escort { 351 } else { 307 }) * 4;
+                let start = ((y + 29) * 1280 + partner::LEFT + partner::WIDTH - 1) as usize * 4;
                 canvas.data_mut()[start..start + 4].fill(255);
             }
-            e.apply(&mut canvas, formation, escort);
+            e.apply(&mut canvas, formation);
             assert!(canvas.data().iter().all(|&v| v == 0));
         }
     }
@@ -223,7 +219,7 @@ mod tests {
             for slot in 0..4 {
                 fill::fill(&mut canvas, formation.bounds(slot, 0), 0xffffff, 255);
             }
-            e.apply(&mut canvas, formation, false);
+            e.apply(&mut canvas, formation);
             assert!(canvas.data().iter().all(|&v| v == 0), "{zoom}");
         }
     }

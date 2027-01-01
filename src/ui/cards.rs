@@ -1473,6 +1473,17 @@ impl Ui {
                 self.impact_header(i, area);
             }
         }
+        // It goes grey with whoever waits for a turn.
+        if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
+            let waits = acting.is_some()
+                && b.target.is_none()
+                && self.impacts.cast.is_none()
+                && !b.partner_acting()
+                && !(b.mode != 30
+                    && focus.is_none()
+                    && (0..4).any(|i| acting != Some(i) && self.guest_undimmed(i)));
+            self.partner_bar(p, y, waits);
+        }
         let cards = std::array::from_fn(|i| formation.bounds(i, 0));
         for (i, _) in &b.members {
             if self.drop[*i] > 0 {
@@ -1652,6 +1663,7 @@ impl Ui {
                 framed,
             });
         }
+        lit.extend(self.partner_light(b, formation.partner_y));
         if !lit.is_empty() {
             // Its light goes on while the page of a picked ally closes.
             self.halo(lit, focus.is_some() || b.mode == 38);
@@ -1677,7 +1689,7 @@ impl Ui {
 
     // Washes `area` toward `value`: laid over premultiplied pixels, opacity
     // included.
-    fn veil(&mut self, area: Box2, value: u8, alpha: u16) {
+    pub(super) fn veil(&mut self, area: Box2, value: u8, alpha: u16) {
         let [x, y, w, h] = self.canvas.place(area).map(|v| v.max(0) as usize);
         let stride = 4 * self.canvas.width() as usize;
         let across = (4 * x).min(stride)..(4 * (x + w)).min(stride);

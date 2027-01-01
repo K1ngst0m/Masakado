@@ -484,64 +484,11 @@ impl Ui {
         let formation = cards::Formation::new(self.clearance.bottom(), b.partner.is_some())
             .full_length(self.skills_on_portraits);
         self.battle_cards(b, formation);
-        if let (Some(p), Some(y)) = (b.partner.as_ref().filter(|p| p.escort), formation.partner_y) {
-            self.escort_strip(p, 38, y);
-        } else if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
-            let acting = b.partner_acting();
-            let eye = self.art.guest_key(p.id);
-            self.rect([38, y, 270, 30], 0, 235);
-            let left = if eye != 0
-                && self
-                    .art
-                    .eye_key(&mut self.canvas, eye, [40, y + 2, 52, 26], 1.)
-            {
-                96
-            } else {
-                44
-            };
-            let glow = self.feedback.visible.partner_flash;
-            if glow > 0 {
-                // Keep the critical HP warning against black at peak brightness.
-                let mut light = Paint {
-                    blend_mode: tiny_skia::BlendMode::Plus,
-                    ..Paint::default()
-                };
-                light.set_color_rgba8(255, 188, 20, glow * 17);
-                let [x, y, w, h] = self.canvas.place([38, y, 140, 30]).map(|v| v as f32);
-                self.canvas.fill_rect(
-                    Rect::from_xywh(x, y, w, h).unwrap(),
-                    &light,
-                    Transform::identity(),
-                    None,
-                );
-            }
-            self.iv_name([left, y + 4, 178 - left, 22], 0xffffff, &p.name, 0.);
-            let digits = if p.max_hp >= 1000 { 56 } else { 41 };
-            self.partner_hp(p, 182, y, 117 - digits, digits);
-            // Party commands dim the guest row. Leave HP readable, especially
-            // the red zero. Only an actual assist earns the green frame.
-            if p.hp == 0 || b.command_actor().is_some() {
-                self.rect([38, y, 144, 30], 0, if p.hp == 0 { 137 } else { 76 });
-            }
-            if let Some(label) = self.feedback.visible.labels[8] {
-                label.draw(&self.art, &mut self.canvas, 324, y + 15, 110);
-            }
-            if acting {
-                self.art.sprite(
-                    &mut self.canvas,
-                    "partypanel",
-                    0,
-                    16,
-                    [24, y - 4, 299, 38],
-                    1.,
-                );
-            }
+        if let (Some(label), Some(y)) = (self.feedback.visible.labels[8], formation.partner_y) {
+            let x = partner::LEFT + partner::WIDTH / 2 - 55;
+            label.draw(&self.art, &mut self.canvas, x, y + 15, 110);
         }
-        self.entrance.apply(
-            &mut self.canvas,
-            formation,
-            b.partner.as_ref().is_some_and(|p| p.escort),
-        );
+        self.entrance.apply(&mut self.canvas, formation);
         let lift = self.clearance.info_lift();
         // Below the help, as on the lower screen.
         self.strip([EDGE - 528, FOOT - 40 - lift, 531], b);
