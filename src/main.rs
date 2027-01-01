@@ -297,6 +297,7 @@ fn play_session(
     let mut camera = controls::Camera::default();
     let mut orbit = ::mido::camera::Camera::new();
     let mut mapper = mapper::Mapper::default();
+    let mut difficulty_picker = false;
     let mut last_audio = None;
     let mut metrics = ::mido::metrics::Trace::open(
         &o.data,
@@ -348,7 +349,13 @@ fn play_session(
             }
             let field = replay.is_none() && !o.console && controls::Camera::field(&view);
             let minimap = field && matches!(&view, game::View::Field(c, _) if c.local_minimap());
-            let Some(mut i) = d.poll(layout, field, controls::Camera::attack(&view), minimap)?
+            let Some(mut i) = d.poll(
+                layout,
+                field,
+                controls::Camera::attack(&view),
+                minimap,
+                difficulty_picker,
+            )?
             else {
                 break;
             };
@@ -458,7 +465,9 @@ fn play_session(
         };
         let mut input = replay.as_mut().map(|r| r.input(frame - 1)).unwrap_or(live);
         if !o.raw && !o.console {
-            let device = desktop.as_ref().filter(|d| !d.peek && replay.is_none());
+            let device = desktop
+                .as_ref()
+                .filter(|d| !d.peek && !difficulty_picker && replay.is_none());
             let pointer = device.and_then(|d| d.pointer).map(|(x, y)| {
                 (
                     0.5 + (x - 0.5) * (layout / projection::WIDE).max(1.),
@@ -555,6 +564,9 @@ fn play_session(
                 d.naming(matches!(view, game::View::Name { phase: 2, .. }));
             }
             mapper.sync(&mut view);
+            difficulty_picker = !o.console
+                && matches!(view, game::View::Actions(_))
+                && camp::difficulty_picker(&s.memory);
             if let Some(p) = &mut presence {
                 p.update(&view);
             }
@@ -625,7 +637,7 @@ fn play_session(
             .as_mut()
             .map_or(!o.console && dump, |d| d.draw_frame(started, dump))
         {
-            let peek = desktop.as_ref().is_some_and(|d| d.peek);
+            let peek = difficulty_picker || desktop.as_ref().is_some_and(|d| d.peek);
             if !peek && !o.console {
                 ui.impact_frame(&view, &mut s);
                 if let Some(d) = &desktop {

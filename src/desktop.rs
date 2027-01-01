@@ -251,6 +251,7 @@ impl Desktop {
         field: bool,
         attack: bool,
         minimap: bool,
+        difficulty_picker: bool,
     ) -> Result<Option<InputState>> {
         self.scale_tap = false;
         self.state_request = None;
@@ -447,7 +448,7 @@ impl Desktop {
             0.
         };
         self.pointer = ((0.0..1.).contains(&x) && (0.0..1.).contains(&y)).then_some((x, y));
-        if self.peek && (mouse.left() || self.clicked) {
+        if (self.peek || difficulty_picker) && (mouse.left() || self.clicked) {
             let area = viewport(self.canvas.window().size(), 4. / 3.);
             let x = (mouse.x() - area.x) / area.w;
             let y = (mouse.y() - area.y) / area.h;

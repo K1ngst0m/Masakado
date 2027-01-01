@@ -43,6 +43,20 @@ fn equip_parent(parent: u32, count: u32) -> bool {
     parent == 3 || (parent, count) == (2, 5)
 }
 
+fn rail_commands(
+    rail: u8,
+    section: u32,
+    parent: u32,
+    count: u32,
+) -> Option<(&'static str, &'static [&'static str])> {
+    // Status and Quest can both have two rows under parent 4.
+    // The rail survives returning from Party even as the section changes.
+    if rail == 6 && count == 2 {
+        return Some(("Status", &["Party", "Analyze"]));
+    }
+    commands(command_section(rail, section), parent, count)
+}
+
 fn commands(
     section: u32,
     parent: u32,
@@ -93,6 +107,17 @@ fn commands(
         (3 | 20 | 24 | 25, 2, 2) => ("Stock", &["Summon", "Delete"]),
         // The section is the preceding task. App and StreetPass return
         // directly to the selected row, without reopening the root.
+        (3 | 5 | 34 | 52, 7, 6) => (
+            "Burroughs",
+            &[
+                "Save",
+                "Load",
+                "App",
+                "StreetPass",
+                "Difficulty",
+                "Play Log",
+            ],
+        ),
         (3 | 5 | 34 | 52, 7, 5) => (
             "Burroughs",
             &["Save", "Load", "App", "StreetPass", "Play Log"],
@@ -109,6 +134,13 @@ const RELIC_CAPACITY: u32 = 200;
 fn relics_empty(mut read: impl FnMut(u32) -> Option<u32>) -> bool {
     // Each word covers two u16 quantities. Unknown memory must not disable a command.
     (0..RELIC_CAPACITY / 2).all(|i| read(RELIC_QTY + 4 * i) == Some(0))
+}
+
+// The difficulty selector lives entirely on the touch screen. Phase 2
+// keeps the old cursor but moves confirmation to the upper screen.
+pub fn difficulty_picker(m: &Memory) -> bool {
+    ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18)) == Some(43)
+        && ptr(m, 0x43dc58).and_then(|d| m.plain_read32(d + 0x64)) == Some(1)
 }
 
 impl Camp {
@@ -128,6 +160,7 @@ impl Camp {
         match self.parent {
             "Burroughs" => ("burroughs", self.row),
             "Quest" => ("camp_quest", self.row),
+            "Status" => ("camp_status", self.row),
             "Item" => ("camp_item", self.row),
             "Equip" => ("camp_equip", self.row),
             "Stock" => ("camp_stock", self.row),
@@ -186,15 +219,10 @@ impl Camp {
         }
         let (parent, labels, row) = match (mode, section) {
             (6, section) | (42, section @ 6) => {
-                let (name, labels) = commands(
-                    if mode == 42 {
-                        0
-                    } else {
-                        command_section(byte(m, c + 0x98)?, section)
-                    },
-                    parent_id,
-                    m.plain_read32(c + 0x6c)?,
-                )?;
+                let rail = byte(m, c + 0x98)?;
+                let count = m.plain_read32(c + 0x6c)?;
+                let (name, labels) =
+                    rail_commands(if mode == 42 { 1 } else { rail }, section, parent_id, count)?;
                 let row = m.plain_read32(c + 0x7c)? as usize;
                 if row >= labels.len() {
                     return None;
@@ -478,6 +506,31 @@ mod tests {
             assert_eq!(commands(section, 7, 4).unwrap().1[3], "Play Log");
         }
     }
+    #[test]
+    fn unlocked_status_and_difficulty_survive_child_returns() {
+        for section in [3, 5, 20] {
+            assert_eq!(
+                rail_commands(6, section, 4, 2).unwrap().1,
+                ["Party", "Analyze"]
+            );
+        }
+        assert_eq!(rail_commands(7, 3, 4, 2).unwrap().0, "Quest");
+        for section in [3, 5] {
+            assert_eq!(
+                rail_commands(9, section, 7, 6).unwrap().1,
+                [
+                    "Save",
+                    "Load",
+                    "App",
+                    "StreetPass",
+                    "Difficulty",
+                    "Play Log"
+                ]
+            );
+            assert_eq!(rail_commands(1, section, 7, 6).unwrap().0, "Camp");
+        }
+    }
+
     #[test]
     fn parent_disambiguates_three_command_children() {
         assert_eq!(commands(3, 3, 5).unwrap().0, "Equip");

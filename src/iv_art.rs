@@ -709,6 +709,9 @@ impl Atlas {
             ("Lower Body", 52),
             ("Accessory", 53),
             ("Status", 54),
+            ("Party", 55),
+            ("Analyze", 56),
+            ("Difficulty", 241),
             ("Quest", 59),
             ("Main", 59),
             ("Challenge", 62),
@@ -774,6 +777,7 @@ impl Atlas {
             (false, "Quest") => [144, 187],
             (false, "Challenge") => [148, 191],
             (false, "StreetPass") => [255, 256],
+            (false, "Difficulty") => [243, 244],
             (false, "Register") => return self.command_icon(label, battle, bank, id),
             _ => [id + 86, id + 129],
         };
