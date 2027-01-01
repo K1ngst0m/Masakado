@@ -38,6 +38,14 @@ struct Status {
 }
 
 impl Status {
+    /// The title takes some twenty seconds to come.
+    fn starting() -> Self {
+        Self {
+            doing: "Starting up",
+            area: None,
+        }
+    }
+
     /// Menus, dialogue and transitions keep the previous status.
     fn follow(&self, view: &View) -> Self {
         let mut next = self.clone();
@@ -76,7 +84,11 @@ impl Presence {
     pub fn from_env() -> Option<Self> {
         let id = std::env::var("MASAKADO_DISCORD_APP_ID").ok()?;
         let id = id.trim();
-        (!id.is_empty()).then(|| Self::start(id.to_owned(), TIMING, ipc::open))
+        (!id.is_empty()).then(|| {
+            let mut presence = Self::start(id.to_owned(), TIMING, ipc::open);
+            presence.set(Status::starting());
+            presence
+        })
     }
 
     fn start(
@@ -193,6 +205,14 @@ mod tests {
             levels: None,
         });
         assert_eq!((title.doing, title.area), ("At the title screen", None));
+    }
+
+    #[test]
+    fn there_is_a_status_until_the_title_is_up() {
+        let starting = Status::starting();
+        assert!(!starting.doing.is_empty());
+        assert_eq!(starting.follow(&View::Hidden), starting);
+        assert_eq!(starting.follow(&View::Actions(Vec::new())), starting);
     }
 
     #[test]
