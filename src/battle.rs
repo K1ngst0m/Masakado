@@ -809,14 +809,24 @@ impl Battle {
         }
         // The dialogue strip persists between negotiations and partner
         // lines. Hide text is valid even during an OK-only handoff.
-        if let Some(r) = ptr(m, 0x43da2c) {
-            if m.plain_read32(r + 0x498) == Some(0x003b0006) {
-                if let Some(View::Actions(keys)) = crate::game::read_actions(m, true) {
-                    return Some(View::Actions(keys));
-                }
+        if crate::ui::talking(m) {
+            if let Some(View::Actions(keys)) = crate::game::read_actions(m, true) {
+                return Some(View::Actions(keys));
             }
         }
         Self::panel(m, q, mode).map(View::Battle)
+    }
+
+    /// The party as a demon talks, and whether it was just hit or healed.
+    pub(crate) fn toll(m: &Memory) -> Option<(Self, bool)> {
+        let hud = ptr(m, 0x439ca8)?;
+        let q = hud + 0x54a0;
+        if ptr(m, q)? != ptr(m, 0x435d90)? || !crate::ui::talking(m) {
+            return None;
+        }
+        let b = Self::panel(m, q, m.plain_read32(q + 8)?)?;
+        let hits = crate::damage::Feedback::read(hud, |a| m.plain_read32(a));
+        Some((b, hits.iter().any(|hit| hit.amount != 0)))
     }
 
     pub(crate) fn enemy_grid(m: &Memory, q: u32, mode: u32) -> Option<crate::targets::Targets> {
@@ -1041,8 +1051,45 @@ fn partner_flash(fx: u32, hp: u16, read: impl Fn(u32) -> Option<u32>) -> u8 {
     }
 }
 
+/// What a hit took from a member, as their gauges show it: all of it for a
+/// while, then less and less.
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub struct Drain {
+    /// The HP and MP from before.
+    before: [u16; 2],
+    /// How much of it is still there, in tenths.
+    tenths: u8,
+}
+
+impl Drain {
+    fn read(fx: u32, read: impl Fn(u32) -> Option<u32>) -> [Self; 4] {
+        let half = |at: u32| {
+            let word = read(at & !3).unwrap_or(0);
+            (word >> (8 * (at & 2))) as u16
+        };
+        let active = read(fx).unwrap_or(0).to_le_bytes();
+        std::array::from_fn(|slot| {
+            let i = slot as u32;
+            match read(fx + 0x34 + 4 * i) {
+                Some(step @ 1..=19) if active[slot] == 1 => Self {
+                    before: [0x11a, 0x124].map(|at| half(fx + at + 2 * i)),
+                    tenths: 20 - step.max(10) as u8,
+                },
+                _ => Self::default(),
+            }
+        })
+    }
+
+    /// How far gauge `n` still reaches with so much left, if any further.
+    pub fn reach(self, n: usize, now: u16) -> Option<u16> {
+        let lost = self.before[n].checked_sub(now).filter(|lost| *lost > 0)?;
+        Some(now + (u32::from(lost) * u32::from(self.tenths) / 10) as u16)
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq)]
 pub struct Effects {
+    pub drains: [Drain; 4],
     pub partner_flash: u8,
     pub smirks: [crate::smirk::Frame; 4],
     pub damage: [crate::damage::Feedback; 8],
@@ -1103,6 +1150,7 @@ impl FeedbackQueue {
             }
             self.slots = slots;
             let now = Effects {
+                drains: Drain::read(base + 0x54a0 + 0x77c, |a| m.plain_read32(a)),
                 partner_flash: b.partner.as_ref().map_or(0, |p| {
                     partner_flash(base + 0x54a0 + 0x77c, p.hp, |a| m.plain_read32(a))
                 }),
@@ -1131,6 +1179,31 @@ impl FeedbackQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_a_hit_took_runs_out_of_the_gauges() {
+        let fx = 0x5c1c;
+        let at = |step| {
+            move |a: u32| match a - fx {
+                0 => Some(0x0100),
+                0x38 => Some(step),
+                // The HP of the second and the third, and the MP of the
+                // first and the second.
+                0x11c => Some(0x7d_0064),
+                0x124 => Some(0x19_003d),
+                _ => Some(0),
+            }
+        };
+        let [first, hit, third, _] = Drain::read(fx, at(3));
+        assert_eq!([first, third], [Drain::default(); 2]);
+        assert_eq!((hit.before, hit.tenths), ([100, 25], 10));
+        assert_eq!(hit.reach(0, 80), Some(100));
+        assert_eq!(hit.reach(1, 25), None);
+        // A heal took nothing.
+        assert_eq!(hit.reach(0, 120), None);
+        assert_eq!(Drain::read(fx, at(15))[1].reach(0, 80), Some(90));
+        assert_eq!(Drain::read(fx, at(20))[1], Drain::default());
+    }
+
     #[test]
     fn a_move_shows_what_it_heals_and_takes() {
         let hud = 0x100;

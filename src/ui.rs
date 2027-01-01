@@ -42,6 +42,7 @@ pub(crate) use fade::{Kind, Sheet};
 pub(crate) use glass::{BAND, BAND_PICTURE};
 use hints::Slots;
 pub(crate) use scene::{growth_sheet, lesson_sheet, sheet, Region};
+pub(crate) use toll::{talking, Toll};
 mod crt;
 mod deck;
 mod difficulty;
@@ -61,6 +62,7 @@ mod whisper;
 pub(crate) use surface::{place, Canvas, Surface};
 mod swap;
 mod title;
+mod toll;
 mod topics;
 use crate::{
     controls::Intent,
@@ -155,6 +157,8 @@ pub struct Ui {
     app_flash: crate::motion::Flash<4>,
     history_flash: crate::motion::Flash<3>,
     entrance: entrance::Entrance,
+    /// How far away the cards are that come for a hit in a talk.
+    pub toll: Option<u16>,
     popups: popup::Popups,
     fade: fade::Fade,
     /// The picture before is to stay, as the game has begun to close the page.
@@ -307,6 +311,7 @@ impl Ui {
             app_flash: Default::default(),
             history_flash: Default::default(),
             entrance: Default::default(),
+            toll: None,
             popups: Default::default(),
             fade: Default::default(),
             kept: false,
@@ -779,7 +784,10 @@ impl Ui {
         };
         self.animation[0] |= self.actor_motion.advance(1, actor, frame);
         self.animation[0] |= self.resize_cards(view, frame);
-        self.animation[0] |= self.entrance.sample(view, m, frame);
+        self.animation[0] |= match self.toll {
+            Some(way) => self.entrance.place(way),
+            None => self.entrance.sample(view, m, frame),
+        };
         let away = self.effects_tail > 0 || self.entrance.offscreen();
         let portraits = self.skills_on_portraits;
         self.animation[0] |= self.deck.sample(view, away, portraits, frame);

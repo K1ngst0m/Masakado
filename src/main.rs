@@ -325,6 +325,8 @@ fn play_session(
     let mut town_return = town::Return::default();
     let mut closing = camp::Closing::default();
     let mut journal = quest::Journal::default();
+    let mut toll = ui::Toll::default();
+    let mut party: Option<game::View> = None;
     let mut leveled = ui::Farewell::default();
     let mut camp_seen = None;
     let mut completed = scene.start;
@@ -599,14 +601,18 @@ fn play_session(
             layout = layout_for(&view, &s.memory);
             if !o.console {
                 s.gpu.omit_sprites(camp::omitted(&s.memory));
+                let shown = toll.sample(&view, &s.memory, frame);
+                ui.toll = shown.as_ref().map(|(_, way)| *way);
+                party = shown.map(|(view, _)| view);
                 ui.inspect(
                     frame,
                     &view,
                     desktop.as_ref().is_some_and(|d| d.inspect),
                     input.buttons,
                 );
+                let view = party.as_ref().unwrap_or(&view);
                 if let Some(title) = s.title.as_ref() {
-                    ui.prepare(title, &view, &s.memory, frame)
+                    ui.prepare(title, view, &s.memory, frame)
                 }
             }
         }
@@ -666,12 +672,13 @@ fn play_session(
         {
             let peek = desktop.as_ref().is_some_and(|d| d.peek);
             if !peek && !o.console {
-                ui.impact_frame(&view, &mut s);
+                let view = party.as_ref().unwrap_or(&view);
+                ui.impact_frame(view, &mut s);
                 if let Some(d) = &desktop {
                     ui.density(d.density(layout));
                 }
                 ui.update(
-                    &view,
+                    view,
                     frame,
                     desktop.as_ref().and_then(|d| d.gamepad()).or_else(|| {
                         developer_env("TEST_GAMEPAD").map(|_| desktop::Legends::default())

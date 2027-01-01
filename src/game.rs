@@ -170,6 +170,11 @@ pub(crate) fn speech(m: &Memory) -> Option<[bool; 2]> {
     Some([matches!(phase, 1 | 4) && !hidden, over])
 }
 
+/// Whether there is no speech box at all.
+pub(crate) fn unspoken(m: &Memory) -> bool {
+    dialogue_window(m).is_none_or(|(phase, _)| phase == 0)
+}
+
 pub(crate) fn entry_prompt(m: &Memory) -> bool {
     dialogue_window(m) == Some((1, false))
 }

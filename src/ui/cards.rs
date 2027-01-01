@@ -578,8 +578,10 @@ impl Ui {
         // so only the actor we just commanded qualifies.
         let commander = fx.commander;
         let on_cards = self.skills_on_portraits;
+        // As a demon talks the lower screen just has the cards.
+        let toll = self.toll.is_some();
         let playing = |b: &Battle| {
-            b.mode == 30
+            toll || b.mode == 30
                 || (b.mode != 4
                     && ordered_actor(b).is_some_and(|a| {
                         // Only the plain menus, or the move we just chose. The
@@ -620,7 +622,9 @@ impl Ui {
         // few frames, or nothing shows them while we wait. Our own move needs
         // just long enough for the guest's cards to grow back to full length
         // and get their turn numbers, or its flash starts late and pops in.
-        let wait = if open {
+        let wait = if toll {
+            0
+        } else if open {
             // Its cards are still settling just after it opens.
             6
         } else if matches!(view, View::Battle(b) if b.mode == 30) {
@@ -1000,7 +1004,13 @@ impl Ui {
                     1.,
                 );
             }
-            if let Some(([from, to], colors)) = preview(value, max, self.changes[slot][n]) {
+            // What a move would change, or what a hit has just taken.
+            let taken = self.feedback.visible.drains[slot].reach(n, value);
+            let part = match taken {
+                Some(reach) => preview(reach, max, i32::from(value) - i32::from(reach)),
+                None => preview(value, max, self.changes[slot][n]),
+            };
+            if let Some(([from, to], colors)) = part {
                 for (row, color) in colors.into_iter().enumerate() {
                     fill(
                         p,
@@ -1149,6 +1159,8 @@ impl Ui {
             self.worn[slot].clone()
         };
         let (h, order) = worn.as_ref().map_or((h, order), |(h, order)| (h, *order));
+        let drain = self.feedback.visible.drains[slot];
+        let drains = [(0, h.hp), (1, h.mp)].map(|(n, now)| drain.reach(n, now));
         // Drawing a card is slow, and effects repaint the row every frame
         // without changing what's on it.
         let key = format!(
@@ -1156,7 +1168,7 @@ impl Ui {
             (
                 (h, species, order, target, subdued, height, full),
                 (self.shake[slot], self.turn_now, self.menu_shade),
-                self.changes[slot],
+                (self.changes[slot], drains),
                 self.feedback.visible.smirks[slot],
                 h.tint(self.conditions.visible),
                 (self.card_pixels.width(), wide),

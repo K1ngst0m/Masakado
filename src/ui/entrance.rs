@@ -8,6 +8,8 @@ pub(super) struct Entrance {
     history: [[u16; 4]; 4],
     visible: [u16; 4],
     initialized: bool,
+    /// They come up from under the screen, all at once.
+    rises: bool,
 }
 
 impl Entrance {
@@ -52,12 +54,21 @@ impl Entrance {
         old != self.visible
     }
 
+    /// Where they are as they come and go for a hit in a talk.
+    pub(super) fn place(&mut self, way: u16) -> bool {
+        let to = [way; 4];
+        self.history.fill(to);
+        self.initialized = true;
+        self.rises = true;
+        std::mem::replace(&mut self.visible, to) != to
+    }
+
     pub(super) fn offscreen(&self) -> bool {
         self.visible == [320; 4]
     }
 
     pub(super) fn arriving(&self, slot: usize) -> bool {
-        self.visible[slot] != 0
+        self.visible[slot] != 0 && !self.rises
     }
 
     // Some card is still away from its place.
@@ -73,6 +84,9 @@ impl Entrance {
     ) {
         if self.visible == [0; 4] {
             return;
+        }
+        if self.rises {
+            return sink(canvas, formation, self.visible[0]);
         }
         let [left, top, width, height] = formation.bounds(0, 0).map(|x| x as usize);
         let step = formation.bounds(1, 0)[0] as usize - left;
@@ -110,6 +124,21 @@ impl Entrance {
     }
 }
 
+/// Move all there is down by that part of the way out of the screen.
+fn sink(canvas: &mut impl Surface, formation: cards::Formation, way: u16) {
+    let partner = formation.partner_y.unwrap_or(i32::MAX);
+    // The light round a card reaches over it.
+    let top = formation.bounds(0, 0)[1].min(partner) - 24;
+    let (canvas, grid) = canvas.parts();
+    let stride = canvas.width() as usize * 4;
+    let full = (720 - top) as f32 * grid.zoom;
+    let data = canvas.data_mut();
+    let down = (full * f32::from(way) / 320.).round() as usize * stride;
+    let down = down.min(data.len());
+    data.copy_within(..data.len() - down, down);
+    data[..down].fill(0);
+}
+
 fn shift(line: &mut [u8], x: usize, width: usize, dx: usize, edge: usize) {
     if dx == 0 {
         return;
@@ -137,6 +166,29 @@ mod tests {
         assert_eq!(e.visible, [265, 320, 320, 320]);
         assert!(e.advance(6, None));
         assert!(!e.advance(7, Some([0; 4])));
+    }
+
+    #[test]
+    fn for_a_hit_in_a_talk_they_come_up_from_below() {
+        let mut e = Entrance::default();
+        let formation = cards::Formation::new(708, false);
+        let [x, top, _, height] = formation.bounds(2, 0);
+        let at = |y: i32| ((y * 1280 + x) * 4) as usize;
+        assert!(e.place(160));
+        assert!(e.sliding() && !e.arriving(2));
+        let mut canvas = Pixmap::new(1280, 720).unwrap();
+        canvas.data_mut()[at(top)..][..4].fill(255);
+        canvas.data_mut()[at(top + height - 1)..][..4].fill(255);
+        e.apply(&mut canvas, formation, false);
+        let down = (720 - top + 25) / 2;
+        assert_eq!(canvas.data()[at(top)], 0);
+        assert_eq!(canvas.data()[at(top + down)], 255);
+        assert_eq!(canvas.data().iter().filter(|v| **v != 0).count(), 4);
+        assert!(e.place(0) && !e.sliding() && !e.place(0));
+        // The next fight opens as ever.
+        e.advance(0, None);
+        e.advance(1, Some([320; 4]));
+        assert!(e.arriving(2));
     }
 
     #[test]
