@@ -582,6 +582,13 @@ pub struct Lesson {
     pub blocked: u8,
 }
 
+/// What a whisper is at while the first one of a game is explained. USA keeps
+/// the bit once that has been seen.
+pub const INSTRUCTIONS: u32 = 20;
+fn instructed(m: &Memory, s: u32) -> Option<bool> {
+    Some(m.plain_read32(s + 0xba24)? & 1 << 6 != 0)
+}
+
 impl Lesson {
     pub fn inspectable(&self) -> bool {
         self.stage == 13 && self.phase == 4 && self.answers.is_none()
@@ -735,7 +742,7 @@ pub fn lesson(m: &Memory) -> Option<View> {
             }
         }
         (offered, Vec::new(), m.plain_read32(h + 0x4f4)? as usize, 0)
-    } else if matches!(phase, 0 | 1 | 20) {
+    } else if matches!(phase, 0 | 1 | INSTRUCTIONS) {
         // The tutorial draws both columns before either cursor exists.
         // USA 0x29ad98 counts Flynn's app flags 119..122.
         let open = 4 + ((half(m, s + 0x982c)? >> 7) & 15).count_ones();
@@ -805,6 +812,12 @@ pub fn lesson(m: &Memory) -> Option<View> {
         )],
         Some(View::Actions(keys)) => keys,
         _ => Vec::new(),
+    };
+    // The lists would show for a moment before they are explained.
+    let (phase, keys) = if stage == 17 && phase <= 1 && !instructed(m, s)? {
+        (INSTRUCTIONS, Vec::new())
+    } else {
+        (phase, keys)
     };
     let focus = match (stage, phase) {
         (13 | 14, _) if pending => None,

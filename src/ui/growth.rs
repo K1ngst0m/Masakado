@@ -1,5 +1,5 @@
 use super::*;
-use crate::pages::Lesson;
+use crate::pages::{Lesson, INSTRUCTIONS};
 
 /// The page of a demon's new level, which the game still shows for some ticks
 /// after it is done with it. Until then the stats and skills stay in place.
@@ -47,8 +47,6 @@ impl Farewell {
 /// The slots each list of a whisper has, and where the lists end.
 const WHISPERED: usize = 8;
 const COLUMNS_END: i32 = 87 + 38 * WHISPERED as i32;
-/// What a whisper is at while the first one of a game is explained.
-const INSTRUCTIONS: u32 = 20;
 
 /// Where the answers after a whisper begin.
 const ANSWERS: i32 = 560;
