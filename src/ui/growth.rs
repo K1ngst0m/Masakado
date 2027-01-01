@@ -1,247 +1,64 @@
 use super::*;
-use crate::pages::Lesson;
+use crate::pages::{Lesson, INSTRUCTIONS};
 
-// Match the four display ticks between IV's results update and scanout.
-// Only the counter is delayed. The action strip always belongs to this tick.
+/// The page of a demon's new level, which the game still shows for some ticks
+/// after it is done with it. Until then the stats and skills stay in place.
 #[derive(Default)]
-pub(super) struct Award {
-    queue: Option<[u32; 4]>,
-    visible: u32,
+pub struct Farewell {
+    page: Option<View>,
+    since: Option<u64>,
 }
-impl Award {
-    pub(super) fn sample(&mut self, view: &View, frame: u64) -> bool {
-        let View::AppAward(points, _) = view else {
-            self.queue = None;
-            return false;
-        };
-        let row = self.queue.get_or_insert([*points; 4]);
-        let next = std::mem::replace(&mut row[frame as usize % 4], *points);
-        std::mem::replace(&mut self.visible, next) != next
+
+impl Farewell {
+    /// Ticks after which the view is taken as it is.
+    const LATEST: u64 = 40;
+
+    pub fn settle(&mut self, view: &mut View, tick: u64) {
+        self.step(view, bars::shown(), tick);
+    }
+
+    fn step(&mut self, view: &mut View, shown: bool, tick: u64) {
+        if let View::Lesson(v) = view {
+            self.since = None;
+            self.page = (v.stage == 11).then(|| {
+                let (keys, answers) = (Vec::new(), None);
+                View::Lesson(Lesson {
+                    keys,
+                    answers,
+                    ..v.clone()
+                })
+            });
+            return;
+        }
+        let since = *self.since.get_or_insert(tick);
+        match &self.page {
+            Some(page)
+                if shown
+                    && tick.saturating_sub(since) <= Self::LATEST
+                    && matches!(view, View::Hidden | View::Actions(_)) =>
+            {
+                *view = page.clone();
+            }
+            _ => self.page = None,
+        }
     }
 }
 
-#[test]
-fn award_follows_the_results_counter_and_resets_after_exit() {
-    let mut award = Award::default();
-    for frame in 0..=8 {
-        award.sample(
-            &View::AppAward(if frame < 3 { 76 } else { 77 }, vec![]),
-            frame,
-        );
-        assert_eq!(award.visible, if frame < 7 { 76 } else { 77 });
-    }
-    award.sample(&View::Hidden, 9);
-    award.sample(&View::AppAward(86, vec![]), 10);
-    assert_eq!(award.visible, 86);
-}
+/// The slots each list of a whisper has, and where the lists end.
+const WHISPERED: usize = 8;
+const COLUMNS_END: i32 = 87 + 38 * WHISPERED as i32;
+
+/// Where the answers after a whisper begin.
+const ANSWERS: i32 = 560;
 
 impl Ui {
-    fn result_label(&mut self, index: u16, b: Box2, fallback: &str, color: u32) {
+    pub(super) fn result_label(&mut self, index: u16, b: Box2, fallback: &str, color: u32) {
         if !self
             .art
             .sprite(&mut self.canvas, "levelupresult", 0, index, b, 1.)
         {
             self.iv_text(b, color, fallback, 0.5);
         }
-    }
-
-    pub(super) fn app_award(&mut self, keys: &[Action]) {
-        let x = 508;
-        let h = self.viewport[1];
-        let y = (720 - h) / 2 + h * 20 / 240 - 19;
-        self.rect([x, y, 304, 39], 0xffa400, 255);
-        self.result_label(198, [x + 12, y + 4, 236, 32], "App Points", 0);
-        self.rect([x + 204, y + 2, 98, 35], 0xffffff, 255);
-        self.iv_number(
-            [x + 208, y + 7, 85, 24],
-            0,
-            &self.award.visible.to_string(),
-            1.,
-        );
-        self.actions(keys);
-    }
-
-    pub(super) fn review(
-        &mut self,
-        v: &crate::pages::Level,
-        answers: Option<&(Vec<String>, usize)>,
-    ) {
-        let band @ [_, y, w, h] = self.review_band();
-        let side = w - 256;
-        self.rect(band, 0, 255);
-        for (i, label) in ["St", "Dx", "Ma", "Ag", "Lu"].into_iter().enumerate() {
-            let top = y + i as i32 * h / 5;
-            let bottom = y + (i as i32 + 1) * h / 5;
-            let cy = (top + bottom) / 2;
-            let changed = v.new[i] != v.old[i];
-            let color = if changed { 0xb2ff40 } else { 0x222222 };
-            if !changed {
-                self.rect([0, top, side, bottom - top - 2], 0xffffff, 233);
-            }
-            self.result_label(
-                if changed { 170 } else { 158 } + i as u16,
-                [14, cy - 14, 28, 28],
-                label,
-                color,
-            );
-            self.iv_number([62, cy - 12, 72, 24], color, &v.old[i].to_string(), 1.);
-            self.result_label(
-                if changed { 163 } else { 164 },
-                [151, cy - 8, 14, 16],
-                ">",
-                color,
-            );
-            self.iv_number([186, cy - 12, 72, 24], color, &v.new[i].to_string(), 1.);
-            if changed {
-                self.iv_name(
-                    [side - 117, cy - 11, 88, 22],
-                    color,
-                    &format!("+{}", v.new[i].saturating_sub(v.old[i])),
-                    1.,
-                );
-            }
-        }
-        self.rect([side + 2, y, 254, 42], 0xffa400, 255);
-        self.result_label(133, [side + 7, y + 10, 137, 22], "Remaining", 0);
-        self.iv_number(
-            [side + 150, y + 9, 94, 24],
-            0,
-            &format!("{} / {}", v.left, v.total),
-            0.5,
-        );
-        if let Some((rows, row)) = answers {
-            let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
-            self.answer_rows(&labels, *row, [side + 20, y + 53, 228, (h - 65) / 2], false);
-        } else {
-            for (j, label) in ["HP", "MP"].into_iter().enumerate() {
-                let base = y + 42 + (2 * j as i32 + 1) * (h - 42) / 4;
-                self.rect([side + 2, base - 20, 72, 40], 0x8cdd19, 255);
-                self.result_label(143 + j as u16, [side + 10, base - 14, 52, 28], label, 0);
-                self.iv_number(
-                    [side + 80, base - 12, 68, 24],
-                    0xffffff,
-                    &v.old[5 + j].to_string(),
-                    1.,
-                );
-                self.result_label(163, [side + 154, base - 8, 14, 16], ">", LIME);
-                self.iv_number(
-                    [side + 171, base - 12, 76, 24],
-                    LIME,
-                    &v.new[5 + j].to_string(),
-                    1.,
-                );
-            }
-        }
-        self.actions(&v.keys);
-    }
-    pub(super) fn level(&mut self, v: &crate::pages::Level) {
-        let width = self.growth_width();
-        let center = width / 2;
-        self.rect([0, 216, width, 504], 0, 255);
-        self.rect([0, 216, width, 36], 0xffa400, 255);
-        self.result_label(133, [center - 180, 222, 188, 24], "Remaining", 0);
-        self.iv_number(
-            [center + 40, 222, 100, 24],
-            0,
-            &format!("{} / {}", v.left, v.total),
-            0.5,
-        );
-        self.art
-            .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 252, width, 420], 1.);
-        for (j, label) in ["HP", "MP"].into_iter().enumerate() {
-            let y = 256 + 39 * j as i32;
-            self.rect([0, y, width, 36], 0, 218);
-            self.rect([0, y, center - 94, 36], 0x8cdd19, 230);
-            self.result_label(143 + j as u16, [center - 178, y + 4, 52, 28], label, 0);
-            self.iv_number(
-                [center - 85, y + 6, 86, 24],
-                0xffffff,
-                &v.old[j + 5].to_string(),
-                1.,
-            );
-            self.result_label(163, [center + 9, y + 10, 14, 16], ">", LIME);
-            self.iv_number(
-                [center + 74, y + 6, 82, 24],
-                0xaaff42,
-                &v.new[j + 5].to_string(),
-                1.,
-            );
-        }
-        // Draw the raised row last so the entire painted edge belongs to it.
-        for j in (0..5).filter(|i| *i != v.row).chain([v.row]) {
-            let selected = j == v.row;
-            let grow = if selected {
-                (self.motion.lift(j) * 4.).round() as i32
-            } else {
-                0
-            };
-            let cy = 368 + 53 * j as i32;
-            let area = [0, cy - 24 - grow, width, 48 + 2 * grow];
-            let changed = v.old[j] != v.new[j];
-            let color = if selected { 0xb2ff40 } else { 0x222222 };
-            if selected {
-                self.rect([0, area[1] - 2, width, area[3] + 4], 0x8fdf29, 255);
-                self.rect(area, 0, 255);
-            } else {
-                self.rect(area, 0xffffff, 205);
-            }
-            self.result_label(
-                if selected { 170 } else { 158 } + j as u16,
-                [center - 166, cy - 16, 32, 32],
-                ["St", "Dx", "Ma", "Ag", "Lu"][j],
-                color,
-            );
-            self.iv_number(
-                [center - 85, cy - 12, 86, 24],
-                if selected { 0xffffff } else { color },
-                &v.old[j].to_string(),
-                1.,
-            );
-            self.result_label(
-                if changed || selected { 163 } else { 164 },
-                [center + 9, cy - 8, 14, 16],
-                ">",
-                color,
-            );
-            self.iv_number(
-                [center + 79, cy - 12, 70, 24],
-                if changed && !selected {
-                    0x326700
-                } else {
-                    color
-                },
-                &v.new[j].to_string(),
-                0.5,
-            );
-            if let Some(gain) = v.new[j].checked_sub(v.old[j]).filter(|&n| n > 0) {
-                self.iv_name(
-                    [width - 100, cy - 11, 74, 22],
-                    if selected { color } else { 0x326700 },
-                    &format!("+{gain}"),
-                    1.,
-                );
-            }
-            self.hits.push((area, Intent::Stat(j, Pad::empty())));
-            for (x, dir, index) in [
-                (center + 52, Pad::LEFT, 279),
-                (center + 178, Pad::RIGHT, 278),
-            ] {
-                self.result_label(
-                    if selected { index } else { index | 0x8000 },
-                    [x - 6, cy - 12, 12, 24],
-                    if dir == Pad::LEFT { "<" } else { ">" },
-                    color,
-                );
-                self.hits
-                    .push(([x - 30, area[1], 60, area[3]], Intent::Stat(j, dir)));
-            }
-        }
-        self.art
-            .sprite(&mut self.canvas, "common", 0, 0, [0, 612, width, 60], 1.);
-        for (i, line) in v.help.iter().enumerate() {
-            self.iv_text([10, 614 + 28 * i as i32, width - 20, 27], 0, line, 0.);
-        }
-        self.actions_at(&v.keys, width - 5, 676);
     }
 }
 
@@ -251,131 +68,174 @@ impl Ui {
             self.whisper(v);
             return;
         }
-        let sheet = scene::growth_sheet(&self.previous);
-        // Before the reveal the teacher speaks over a centred bust.
-        // Anchor a single list outside the nameplate on the right. The
-        // preceding stat sheet has a shallower two-column space instead.
-        let [x, y, width, height] = if sheet {
-            self.lesson_band()
-        } else {
-            let width = self.skill_column_width(116);
-            [1262 - width, 31, width, 423]
-        };
-        let foot = y + height - 60;
-        let left = if sheet { 254 } else { width };
-        let band = if sheet { y + 108 } else { foot - 86 };
-        if !sheet {
-            self.mido_header(x, y, width, "Skills", &v.teacher);
+        if scene::growth_sheet(&self.previous) {
+            self.level_skills(v);
+            return;
         }
-        self.rect([x, band, left, 26], 0xffa400, 255);
-        self.iv_name([x, band + 2, left, 22], 0, "Learnable Skills", 0.5);
-        self.silver_paper([x, band + 26, left, foot - band - 26]);
-        for (j, kind) in v.future.iter().enumerate() {
-            let column = (j % 4) as i32;
-            let row = (j / 4) as i32;
-            let a = x + 8 + (left - 10) * column / 4;
-            let b = band + 30 + row * 24;
-            if let Some(icon) = kind {
-                self.art
-                    .sprite(&mut self.canvas, "icon", 1, *icon, [a, b, 22, 22], 1.);
-            }
-            self.iv_text([a + 24, b, 19, 22], 0, "?", 0.5);
-        }
-        if v.future.is_empty() {
-            self.iv_name([x + 14, band + 33, left - 28, 22], 0, "None", 0.);
-        }
-        let (start, top, w, h, rows) = if sheet {
-            (x + left, y, width - left, foot - y, 4)
-        } else {
-            (x, y + 36, width, band - y - 36, 8)
-        };
-        self.silver_paper([start, top, w, h]);
-        let count = (v.capacity.max(v.offered.len()).div_ceil(rows) * rows).min(8);
-        let cell = (w - 12) / (count / rows) as i32;
-        let step = (h - 8) / rows as i32;
-        for i in 0..count {
-            let b = [
-                start + 6 + (i / rows) as i32 * cell,
-                top + 4 + (i % rows) as i32 * step,
-                cell,
-                step,
-            ];
-            if i >= v.capacity {
-                self.rect(b, 0, 132);
-            }
-            self.rect([b[0], b[1] + b[3] - 1, b[2], 1], 0, 120);
-            if let Some(e) = v.offered.get(i) {
-                self.inherit_skill(e, b, i == v.source, v.learning && i + 1 == v.offered.len());
-                if v.inspectable() {
-                    self.hits.push((b, Intent::Move(i)));
-                }
+        // Before the reveal the teacher speaks over a centred bust. The list
+        // is where a whisper has it, so it stays in place if one follows.
+        let width = self.skill_column_width(116);
+        let x = 1262 - width;
+        let side @ [from, wide] = self.whisper_side([x, width]);
+        self.whisper_sheet(side, v.capacity, 38);
+        self.iv_text([x + 15, 47, width - 110, 27], 0xffffff, &v.teacher, 0.);
+        self.iv_text([x + width - 86, 47, 74, 27], 0xffa000, "Skills", 1.);
+        let rows = v.offered.len().min(8);
+        for i in (0..rows).filter(|i| *i != v.source).chain([v.source]) {
+            let Some(e) = v.offered.get(i).filter(|_| i < rows) else {
+                continue;
+            };
+            let on = i == v.source;
+            let color = match (v.learning && i + 1 == v.offered.len(), on) {
+                (true, true) => LIME,
+                (true, false) => 0x177711,
+                (_, true) => 0xffffff,
+                _ => 0,
+            };
+            let y = 82 + 38 * i as i32;
+            self.column_row(e, [x, y, width, 38], on, color, true);
+            if v.inspectable() {
+                self.hits.push(([from, y, wide, 38], Intent::Move(i)));
             }
         }
-        self.lesson_help(x, foot, width, &v.help);
+        let foot = self.skills_to_come([x, 91 + 38 * 8, width], &v.future);
+        let help = v.help.each_ref().map(String::as_str);
+        self.help_box([from, foot, wide, 61]);
+        self.column_lines([x, foot, width, 61], &help);
         self.actions_at(&v.keys, 896, 8);
         if let Some((rows, selected)) = &v.answers {
             self.choice(rows, *selected, None, false);
         }
     }
 
-    fn lesson_help(&mut self, x: i32, y: i32, w: i32, lines: &[String; 2]) {
-        self.rect([x, y, w, 60], 0xdcdcdc, 245);
-        self.art
-            .sprite(&mut self.canvas, "common", 0, 0, [x, y, w, 60], 1.);
-        for (i, line) in lines.iter().enumerate() {
-            self.iv_text([x + 7, y + 3 + 27 * i as i32, w - 14, 26], 0, line, 0.);
+    /// The skills below the stats of a demon whose level went up, like the
+    /// sheet of its Status page.
+    fn level_skills(&mut self, v: &Lesson) {
+        let area @ [x, y, width, height] = scene::lesson_sheet(self.viewport[1]);
+        let (title, band, paper, help) = (28, 25, 42, 61);
+        let list = y + title;
+        let next = y + height - help - paper - band;
+        self.page(area);
+        self.rect([x, y, width, title], 0, 255);
+        self.iv_title([x, y + 3, width, 22], 0xffa000, "SKILLS");
+        self.glass([x, list, width, next - list]);
+        // One column, or two for those with room for more than four.
+        let columns = v.capacity.max(v.offered.len()).div_ceil(4).clamp(1, 2);
+        let cell = (width - 12) / columns as i32;
+        let step = (next - list - 4) / 4;
+        let row = |i: usize| {
+            let (column, line) = ((i / 4) as i32, (i % 4) as i32);
+            [x + 6 + column * cell, list + 2 + line * step, cell, step]
+        };
+        for column in 0..columns {
+            let [x, y, w, _] = row(4 * column);
+            self.rules([x + 4, y, w - 8], step, 4);
+        }
+        for i in v.capacity..4 * columns {
+            let [x, y, w, h] = row(i);
+            self.rect([x + 4, y + 2, w - 8, h - 4], 0, 132);
+        }
+        let last = v.offered.len();
+        for on in [false, true] {
+            for (i, e) in v.offered.iter().enumerate().take(4 * columns) {
+                if (i == v.source) != on {
+                    continue;
+                }
+                let [x, y, w, h] = row(i);
+                let color = match (v.learning && i + 1 == last, on) {
+                    (true, true) => LIME,
+                    (true, false) => 0x177711,
+                    (_, true) => 0xffffff,
+                    _ => 0,
+                };
+                let lift = if on { 2 } else { 0 };
+                let b = [x, y - lift, w, h + 2 * lift];
+                if on {
+                    self.lit_bar(b);
+                }
+                self.sheet_row(e, b, on, color);
+            }
+        }
+        self.rect([x, next, width, band], 0xffa400, 255);
+        self.iv_title([x, next + 2, width, 22], 0, "Learnable Skills");
+        let under = next + band;
+        self.art.sprite(
+            &mut self.canvas,
+            "common",
+            0,
+            0,
+            [x, under, width, paper],
+            1.,
+        );
+        if v.future.is_empty() {
+            self.iv_name([x + 16, under + 10, width - 32, 22], 0, "None", 0.);
+        }
+        for (i, icon) in v.future.iter().enumerate() {
+            let x = x + 9 + 64 * i as i32;
+            if let Some(icon) = icon {
+                self.art.sprite(
+                    &mut self.canvas,
+                    "icon",
+                    1,
+                    *icon,
+                    [x, under + 7, 28, 28],
+                    1.,
+                );
+            }
+            self.iv_text([x + 31, under + 7, 24, 28], 0, "?", 0.5);
+        }
+        let foot = under + paper;
+        self.help_box([x, foot, width, help]);
+        for (i, line) in v.help.iter().enumerate() {
+            let y = foot + 5 + 26 * i as i32;
+            self.iv_text([x + 9, y, width - 18, 26], 0x201e20, line, 0.);
+        }
+        self.actions_at(&v.keys, 896, 8);
+        if let Some((rows, selected)) = &v.answers {
+            self.choice(rows, *selected, None, false);
         }
     }
 
     fn whisper(&mut self, v: &Lesson) {
-        let width = self.skill_column_width(120);
-        // The first lesson puts a full-width tutorial over the skill lists.
-        if v.phase != 20 {
-            self.whisper_columns(v, width);
+        // The first lesson has its instructions right across the screen.
+        if v.phase != INSTRUCTIONS {
+            self.whisper_columns(v);
         }
-        self.actions_at(&v.keys, 1262, 0);
+        self.actions_at(&v.keys, 1262, 2);
         if let Some((answers, at)) = &v.answers {
-            // Reuse the pupil's help area during the question. The centre
-            // belongs to the speaking demon, including short busts.
             if answers.len() > 2 {
                 return self.choice(answers, *at, None, false);
             }
-            let x = 23;
-            let w = width - 10;
-            let step = 42;
-            self.silver_paper([18, 391, width, step * answers.len() as i32 + 10]);
-            for (i, label) in answers.iter().enumerate() {
-                let y = 396 + i as i32 * step;
-                let b = [x, y, w, step];
-                let on = i == *at;
-                if on {
-                    self.rect(b, 0, 255);
-                    self.result_label(278, [x + 15, y + step / 2 - 11, 11, 22], ">", LIME);
-                }
-                self.iv_text(
-                    [x + 33, y + 6, w - 41, 30],
-                    if on { 0xb3ff34 } else { 0 },
-                    label,
-                    0.,
-                );
-                self.hits.push((b, Intent::Choice(i)));
-            }
         }
+        self.whisper_answers(v.answers.as_ref(), COLUMNS_END + 4, 13);
     }
 
-    fn whisper_columns(&mut self, v: &Lesson, width: i32) {
+    /// Both inventories, on either side of the teacher.
+    fn whisper_columns(&mut self, v: &Lesson) {
         let modal = v.answers.is_some();
+        // Napaea leans over the left column. Leave room for her
+        // temple throughout the lesson, including the raised cursor.
+        let width = self.skill_column_width(120);
         let teacher_width = self.skill_column_width(116);
-        self.rect([18, 7, width, 35], 0, 249);
+        // Every slot there can be, as on the lower screen.
+        let rows = WHISPERED;
+        let end = COLUMNS_END;
+        // The scene shows through them, and they come from the sides of the
+        // screen where it ends there.
+        let left = self.whisper_side([18, width]);
+        self.rect([left[0], 0, left[1] - 34, 38], 0, 255);
+        self.whisper_sheet(left, v.staged.len(), 38);
+        let right = self.whisper_side([1262 - teacher_width, teacher_width]);
+        self.whisper_sheet(right, v.capacity, 38);
         if let Some(slot) = v.staged.get(v.dest).filter(|_| v.phase == 3 && !modal) {
             let label = if slot.id.is_some() {
                 format!("Replace {}", slot.name)
             } else {
                 "Empty slot".to_owned()
             };
-            self.iv_text([28, 11, width - 20, 27], GOLD, &label, 0.);
+            self.iv_text([33, 8, width - 72, 26], GOLD, &label, 0.);
         } else {
-            self.result_label(208, [26, 12, 220, 24], "Select skill", GOLD);
+            self.result_label(208, [30, 8, 206, 22], "Select skill", GOLD);
         }
         for (right, x, width, name, entries, cap, pick) in [
             (
@@ -398,58 +258,177 @@ impl Ui {
             ),
         ] {
             let active = !modal && v.phase == if right { 2 } else { 3 };
-            self.rect([x, 42, width, 35], 0xffa000, 255);
-            let mut name_width = width - 20;
+            let mut name_width = width - 24;
             if !right && !entries.is_empty() {
                 // Count the staged slots, including a pending new skill.
                 // The cursor can leave a free slot and replace an existing one.
                 let used = entries.iter().filter(|e| e.id.is_some()).count();
                 let count = format!("{used}/{cap}");
-                self.iv_number([x + width - 60, 47, 50, 24], 0, &count, 1.);
-                name_width -= 58;
+                self.iv_number([x + width - 74, 48, 50, 24], 0xffffff, &count, 1.);
+                name_width -= 70;
             }
-            self.iv_text([x + 10, 44, name_width, 30], 0, name, 0.);
-            self.silver_paper([x, 77, width, 314]);
-            for i in (0..8).filter(|i| *i != pick).chain([pick]) {
-                let y = 82 + 38 * i as i32;
+            self.iv_text([x + 15, 47, name_width - 3, 27], 0xffffff, name, 0.);
+            if right {
+                self.whispering_head([x - 2, 37]);
+            }
+            for i in (0..rows).filter(|i| *i != pick).chain([pick]) {
                 let bit = 1u8 << i;
                 let focus = i == pick && active;
-                let lifted = if focus {
-                    (self.motion.lift(i) * 4.).round() as i32
-                } else {
-                    0
-                };
-                let b = [
-                    x + 6 - lifted,
-                    y - lifted,
-                    width - 12 + 2 * lifted,
-                    38 + 2 * lifted,
-                ];
-                if i >= cap {
-                    self.rect(b, 0, 136);
-                }
-                self.rect([x + 6, y + 37, width - 12, 1], 0, 151);
+                let b = [x, 82 + 38 * i as i32, width, 38];
                 let Some(e) = entries.get(i) else {
                     if i < cap {
-                        self.iv_text([x + 25, y + 6, 75, 25], 0, "---", 0.);
+                        self.iv_text([x + 48, b[1] + 9, 75, 24], 0, "---", 0.);
                     }
                     continue;
                 };
-                if right && i == v.source && matches!(v.phase, 3 | 4) {
-                    self.rect(b, 0x91d520, 245);
+                if right && i == v.source && v.phase == 3 {
+                    let [from, wide] = self.whisper_side([x, width]);
+                    self.rect([from, b[1] + 2, wide, 36], 0x91d520, 255);
                 }
                 let learned = !right && (v.changed | v.boosted) & bit != 0;
-                self.inherit_skill(e, b, focus, learned);
-                if right && v.blocked & bit != 0 {
-                    self.rect(b, if focus { 0 } else { 0x999999 }, 106);
+                // Those he has already, or cannot learn, have a gray name.
+                let useless = right && v.blocked & bit != 0;
+                let color = match (learned, focus) {
+                    _ if useless && focus => 0x626064,
+                    _ if useless => 0x747274,
+                    (true, true) => 0x6eff00,
+                    (true, false) => 0x168400,
+                    (false, true) => 0xffffff,
+                    _ => 0,
+                };
+                if right || !self.whispered_row(i, e, b, color) {
+                    self.column_row(e, b, focus, color, true);
                 }
                 if active {
-                    self.hits.push((b, Intent::Move(i)));
+                    let [from, wide] = self.whisper_side([x, width]);
+                    self.hits.push(([from, b[1], wide, 38], Intent::Move(i)));
                 }
             }
             if active && v.help.iter().any(|s| !s.is_empty()) {
-                self.lesson_help(x, 391, width, &v.help);
+                let help = v.help.each_ref().map(String::as_str);
+                let [from, wide] = self.whisper_side([x, width]);
+                self.help_box([from, end, wide, 61]);
+                self.column_lines([x, end, width, 61], &help);
             }
+        }
+    }
+
+    /// Where the paper of a column begins, and how wide it is.
+    pub(super) fn whisper_side(&self, [x, w]: [i32; 2]) -> [i32; 2] {
+        match self.viewport[0] > 1280 {
+            true => [x, w],
+            _ if x < 640 => [0, x + w],
+            _ => [x, 1280 - x],
+        }
+    }
+
+    /// What a demon may learn later on, below its skills, and where that ends.
+    /// That is above the speech, even with two lines of them.
+    pub(super) fn skills_to_come(
+        &mut self,
+        [x, y, width]: [i32; 3],
+        future: &[Option<u16>],
+    ) -> i32 {
+        let [from, wide] = self.whisper_side([x, width]);
+        let lines = future.len().div_ceil(4).max(1) as i32;
+        let (band, line) = (28, if lines > 1 { 26 } else { 32 });
+        let foot = y + band + line * lines + 2;
+        self.glass([from, y + band, wide, foot - y - band]);
+        self.skill_band([x, y, width], "Learnable Skills");
+        if future.is_empty() {
+            self.iv_text([x + 48, foot - 28, 75, 24], 0, "None", 0.);
+        }
+        self.to_come([x + 5, y + band + 1, width - 5, line], future, 4);
+        foot
+    }
+
+    /// A plate inside such a column, with what follows it.
+    pub(super) fn skill_band(&mut self, [x, y, width]: [i32; 3], title: &str) {
+        let [from, wide] = self.whisper_side([x, width]);
+        self.rect([from, y, wide, 28], 0, 255);
+        self.iv_text([x + 15, y + 3, width - 30, 24], 0xffa000, title, 0.);
+    }
+
+    /// What a list is on: the plate with its name, and its paper. Slots that
+    /// are not open yet only darken the scene.
+    pub(super) fn whisper_sheet(&mut self, [x, width]: [i32; 2], open: usize, step: i32) {
+        const ROWS: i32 = 8;
+        let open = (open as i32).min(ROWS);
+        self.glass([x, 78, width, 4 + step * open]);
+        self.rect([x, 42, width, 36], 0, 255);
+        let (locked, end) = (82 + step * open, 91 + step * ROWS);
+        self.rect([x, locked, width, end - locked], 0, 138);
+        self.rules([x, 82, width], step, open);
+        for i in open + 1..ROWS {
+            self.rect([x, 81 + step * i, width, 2], 0xffffff, 60);
+        }
+    }
+
+    /// The answers at the end are below the lists, right above the speech, on
+    /// paper between two black lines as on the lower screen. It goes all across
+    /// the screen, or as far as the lists do. Like there it
+    /// comes from the right, has its words once it is there, and goes on to
+    /// the left.
+    pub(super) fn whisper_answers(
+        &mut self,
+        live: Option<&(Vec<String>, usize)>,
+        y: i32,
+        paper: i32,
+    ) {
+        const STEP: i32 = 36;
+        const EDGE: i32 = 3;
+        let open = live.is_some();
+        let full = if open {
+            popup::Popups::ASK
+        } else {
+            popup::Popups::ASKED
+        };
+        let level = self.popups.ask.level(open, full);
+        let last = self.popups.asked.clone();
+        let Some((answers, at)) = live.or(last.as_ref()).filter(|_| level > 0) else {
+            return;
+        };
+        let [left, _] = self.whisper_side([18, 0]);
+        let wide = 1280 - 2 * left;
+        let tall = STEP * answers.len() as i32 + 2 * paper;
+        let row = |i: usize| [left, y + paper + STEP * i as i32, wide, STEP];
+        let (way, shown) = if open {
+            (rail::to_go(level.into()) * 4., level as f32 / 16.)
+        } else {
+            // Its words go first.
+            ((level as f32 / 8. - 1.).min(0.) * 1280., 1.)
+        };
+        let there = open && level == full;
+        self.popup(
+            [0, y, 1280, tall],
+            way,
+            |_| shown,
+            |ui| {
+                ui.glass([left, y + EDGE, wide, tall - 2 * EDGE]);
+                for y in [y, y + tall - EDGE] {
+                    ui.rect([left, y, wide, EDGE], 0, 255);
+                }
+                ui.rect(row(*at), 0, 255);
+                for (i, label) in answers.iter().enumerate().filter(|_| there) {
+                    let [_, y, ..] = row(i);
+                    let ink = if i == *at { destinations::GREEN } else { 0 };
+                    ui.iv_text(
+                        [ANSWERS, y + 5, left + wide - 16 - ANSWERS, 30],
+                        ink,
+                        label,
+                        0.,
+                    );
+                }
+            },
+        );
+        if there {
+            let [_, y, ..] = row(*at);
+            let home = [ANSWERS - 48, y + STEP / 2 - 12, 12, 24];
+            self.arrow(home, destinations::Motion::Sways);
+        }
+        if there {
+            let rows = (0..answers.len()).map(|i| (row(i), Intent::Choice(i)));
+            self.hits.extend(rows);
         }
     }
 }
@@ -459,8 +438,9 @@ mod tests {
     use crate::controls::Controls;
     use zakuro_core::services::hid::InputState;
     #[test]
-    fn allocation_only_accepts_live_answers_and_keeps_them_left_of_flynn() {
-        let stats = crate::pages::Level {
+    fn allocation_only_accepts_live_answers_and_keeps_them_below_his_face() {
+        let mut stats = crate::pages::Level {
+            asks: false,
             help: Default::default(),
             keys: vec![],
             row: 4,
@@ -471,58 +451,33 @@ mod tests {
         };
         for aspect in [1.6, 16. / 9., 21. / 9.] {
             let mut ui = Ui::new(None, aspect).unwrap();
-            let [_, y, w, h] = ui.review_band();
-            let x = (w - 100) as f32 / 1280.;
-            let first = (x, (y + 80) as f32 / 720.);
-            let second = (x, (y + h - 38) as f32 / 720.);
-            ui.allot_age = 40;
+            // Right above the question, on the right.
+            let end =
+                (180. * ui.viewport[1] as f32 / 240. - (ui.viewport[1] - 720) as f32 / 2.) - 14.;
+            let [yes, no] = [end - 75., end - 25.].map(|y| (0.9, y / 720.));
+            // A message leaves the game's own page as it is.
+            stats.asks = false;
             ui.update(&View::Allot(stats.clone(), None), 1, None);
-            assert_eq!(ui.hit(first, false), None);
-            assert_eq!(ui.hit(second, false), None);
+            assert!(ui.canvas.data().iter().all(|v| *v == 0));
+            assert_eq!([yes, no].map(|at| ui.hit(at, false)), [None; 2]);
+            stats.asks = true;
             let view = View::Allot(stats.clone(), Some((vec!["Yes".into(), "No".into()], 0)));
-            ui.update(&view, 2, None);
-            assert_eq!(ui.hit(first, false), Some(Intent::Choice(0)));
-            assert_eq!(ui.hit(second, false), Some(Intent::Choice(1)));
-            assert_eq!(ui.hit((0.9, 0.17), false), None);
+            ui.update(&View::Allot(stats.clone(), None), 2, None);
+            assert_eq!([yes, no].map(|at| ui.hit(at, false)), [None; 2]);
+            ui.update(&view, 3, None);
+            assert_eq!(ui.hit(yes, false), Some(Intent::Choice(0)));
+            assert_eq!(ui.hit(no, false), Some(Intent::Choice(1)));
+            assert_eq!(ui.hit((0.2, 0.5), false), None);
             let mut input = InputState::default();
-            Controls::default().apply(&view, &mut input, ui.hit(second, false));
+            Controls::default().apply(&view, &mut input, ui.hit(no, false));
             assert_eq!(input.buttons, Pad::DOWN);
         }
     }
     #[test]
-    fn level_header_preserves_both_weapon_ratings_above_the_editable_rows() {
-        let page = View::Level(crate::pages::Level {
-            help: Default::default(),
-            keys: vec![],
-            row: 0,
-            left: 0,
-            total: 5,
-            old: [7, 7, 78, 14, 14, 187, 102],
-            new: [12, 7, 78, 14, 14, 194, 105],
-        });
-        for aspect in [1.6, 5. / 3., 16. / 9., 21. / 9.] {
-            let mut ui = Ui::new(None, aspect).unwrap();
-            ui.update(&page, 1, None);
-            let regions = ui.regions();
-            let mut last = 0;
-            for x in [8, 112] {
-                let [left, y, w, h] = regions
-                    .iter()
-                    .find(|r| r.source == [x, 200, 100, 16])
-                    .unwrap()
-                    .dest;
-                assert!(left > 0 && left + w <= ui.growth_width());
-                assert!(y >= last && y + h <= 216);
-                assert_eq!(w * 16, h * 100);
-                last = y + h;
-            }
-        }
-    }
-
-    #[test]
     fn stat_arrow_moves_before_edit_and_never_confirms() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut v = crate::pages::Level {
+            asks: false,
             help: Default::default(),
             keys: vec![],
             row: 0,
@@ -533,11 +488,14 @@ mod tests {
         };
         let mut ctl = Controls::default();
         let start = View::Level(v.clone());
-        ui.update(&start, 1, None);
+        for tick in 1..=20 {
+            ui.step_allot(&start);
+            ui.update(&start, tick, None);
+        }
         let hit = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
-        assert_eq!(hit(510., 277.), None);
-        assert_eq!(hit(510., 311.), None);
-        let add = hit(510., 421.);
+        assert_eq!(hit(720., 423.), None);
+        assert_eq!(hit(186., 300.), None);
+        let add = hit(186., 423.);
         assert_eq!(add, Some(Intent::Stat(1, Pad::RIGHT)));
         let mut input = InputState::default();
         ctl.apply(&start, &mut input, add);
@@ -553,16 +511,19 @@ mod tests {
         }
         v.left = 0;
         let same = View::Level(v.clone());
-        for intent in [add, hit(386., 421.), hit(172., 421.)] {
+        let (less, name) = (hit(102., 423.), hit(32., 423.));
+        assert_eq!(less, Some(Intent::Stat(1, Pad::LEFT)));
+        assert_eq!(name, Some(Intent::Stat(1, Pad::empty())));
+        for intent in [add, less, name] {
             input = InputState::default();
             ctl.apply(&same, &mut input, intent);
             assert!(input.buttons.is_empty());
         }
         v.new[1] += 1;
-        ctl.apply(&View::Level(v), &mut input, hit(386., 421.));
+        ctl.apply(&View::Level(v), &mut input, less);
         assert_eq!(input.buttons, Pad::LEFT);
-        ui.update(&View::Actions(vec![Action(Pad::A, "OK")]), 2, None);
-        assert!(ui.hit((510. / 1280., 421. / 720.), false).is_none());
+        ui.update(&View::Actions(vec![Action(Pad::A, "OK")]), 21, None);
+        assert!(ui.hit((186. / 1280., 423. / 720.), false).is_none());
     }
 
     fn sample() -> Lesson {
@@ -592,6 +553,31 @@ mod tests {
             boosted: 8,
             blocked: 2,
         }
+    }
+
+    #[test]
+    fn the_level_page_stays_while_the_game_still_shows_it() {
+        let mut v = sample();
+        (v.stage, v.phase) = (11, 1);
+        let page = View::Lesson(v);
+        let mut leaving = Farewell::default();
+        let mut step = |view: &View, shown, tick| {
+            let mut view = view.clone();
+            leaving.step(&mut view, shown, tick);
+            view
+        };
+        assert_eq!(step(&page, true, 1), page);
+        assert_eq!(step(&View::Hidden, true, 2), page);
+        assert_eq!(step(&View::Hidden, true, 3), page);
+        assert_eq!(step(&View::Hidden, false, 4), View::Hidden);
+        // It does not come back, and never outlasts its time.
+        assert_eq!(step(&View::Hidden, true, 5), View::Hidden);
+        step(&page, true, 6);
+        assert_eq!(step(&View::Hidden, true, 7), page);
+        assert_eq!(step(&View::Hidden, true, 60), View::Hidden);
+        // Anything else that can be used is not kept waiting.
+        step(&page, true, 61);
+        assert_eq!(step(&View::ResultNext, true, 62), View::ResultNext);
     }
 
     #[test]
@@ -652,10 +638,217 @@ mod tests {
             assert_eq!(hit(360., 251.), None);
             assert_eq!(hit(105., 297.), None);
             assert_eq!(hit(570., 342.), None);
-            assert_eq!(hit(100., 415.), (phase == 100).then_some(Intent::Choice(0)));
-            assert_eq!(hit(100., 463.), (phase == 100).then_some(Intent::Choice(1)));
-            assert_eq!(hit(100., 490.), None);
+            // The answers are between the lists, right above the speech.
+            for x in [5., 640., 1275.] {
+                assert_eq!(hit(x, 425.), (phase == 100).then_some(Intent::Choice(0)));
+                assert_eq!(hit(x, 462.), (phase == 100).then_some(Intent::Choice(1)));
+                assert_eq!(hit(x, 392.), None);
+                assert_eq!(hit(x, 490.), None);
+            }
             assert_eq!(hit(825., 342.), None);
+        }
+    }
+
+    #[test]
+    fn the_answers_after_a_whisper_come_from_the_right_and_leave_to_the_left() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let mut v = sample();
+        let mut step = |v: &Lesson, tick| {
+            let page = View::Lesson(v.clone());
+            ui.animation[0] |= ui.popups.sample(&page, tick);
+            ui.update(&page, tick, None);
+            // How far the bar of the chosen one reaches, and its answers.
+            let zoom = ui.canvas.zoom;
+            let y = (410. * zoom) as u32;
+            let dark = |x: &u32| {
+                let p = ui.layer().pixel((*x as f32 * zoom) as u32, y).unwrap();
+                p.alpha() == 255 && p.red() == 0
+            };
+            let bar: Vec<_> = (0..1280).filter(dark).collect();
+            let row = |h: &&(Box2, Intent)| matches!(h.1, Intent::Choice(_));
+            (
+                bar.first().copied().zip(bar.last().copied()),
+                ui.hits.iter().filter(row).count(),
+            )
+        };
+        step(&v, 1);
+        assert_eq!(step(&v, 2), (None, 0));
+        v.answers = Some((vec!["Yes".into(), "No".into()], 0));
+        // Three steps of delay, and then those of the lower screen.
+        for tick in 3..=6 {
+            assert_eq!(step(&v, tick), (None, 0), "{tick}");
+        }
+        for tick in 7..23 {
+            step(&v, tick);
+        }
+        assert_eq!(step(&v, 24), (Some((20, 1279)), 0));
+        assert_eq!(step(&v, 26), (Some((0, 1279)), 2));
+        // It can no longer be used while it goes.
+        v.answers = None;
+        assert_eq!(step(&v, 27), (Some((0, 1279)), 0));
+        assert_eq!(step(&v, 31), (Some((0, 959)), 0));
+        assert_eq!(step(&v, 37), (None, 0));
+    }
+
+    #[test]
+    fn a_whisper_lets_the_scene_through_and_leaves_the_teacher_free() {
+        for (aspect, wide) in [(16. / 9., false), (21. / 9., true)] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let mut v = sample();
+            v.phase = 99;
+            v.answers = Some((vec!["Yes".into(), "No".into()], 0));
+            for tick in 1..60 {
+                let page = View::Lesson(v.clone());
+                ui.animation[0] |= ui.popups.sample(&page, tick);
+                ui.update(&page, tick, None);
+            }
+            let alpha = |x: i32, y: i32| {
+                let [x, y, ..] = ui.canvas.place([x, y, 1, 1]).map(|v| v as u32);
+                ui.canvas.pixel(x, y).unwrap().alpha()
+            };
+            let paper = 200..230;
+            // The lists go on to the sides, where those are of the screen.
+            assert!([60, 1200].iter().all(|x| paper.contains(&alpha(*x, 80))));
+            for x in [1, 1278] {
+                assert_eq!(paper.contains(&alpha(x, 80)), !wide);
+            }
+            // Nothing is on the teacher. The plates with the names are as wide
+            // as the paper below them, down to it.
+            let (left, right) = (
+                18 + ui.skill_column_width(120),
+                1262 - ui.skill_column_width(116),
+            );
+            assert!(paper.contains(&alpha(left - 2, 80)));
+            assert!((left..right).all(|x| alpha(x, 80) == 0 && alpha(x, 300) == 0));
+            assert_eq!([alpha(left - 2, 50), alpha(left - 2, 76)], [255, 255]);
+            assert_eq!([alpha(right + 1, 50), alpha(right + 1, 76)], [255, 255]);
+            // The answers have the same paper, up to the lines around it.
+            let [from, to] = if wide { [18, 1261] } else { [0, 1279] };
+            for x in [from, 640, to] {
+                assert!(paper.contains(&alpha(x, 460)));
+                assert_eq!(alpha(x, 396), 255);
+            }
+            if wide {
+                assert_eq!([alpha(from - 1, 460), alpha(to + 1, 460)], [0, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_lies_over_the_instructions_of_the_first_whisper() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let mut v = sample();
+        v.keys.clear();
+        let mut clear = |phase, tick| {
+            v.phase = phase;
+            ui.update(&View::Lesson(v.clone()), tick, None);
+            let [x, y, ..] = ui.canvas.place([60, 200, 1, 1]).map(|v| v as u32);
+            ui.canvas.pixel(x, y).unwrap().alpha() == 0
+        };
+        assert!(!clear(1, 1));
+        assert!(clear(INSTRUCTIONS, 2));
+        assert!(!clear(2, 3));
+    }
+
+    #[test]
+    fn a_lesson_has_its_list_where_a_whisper_has_it() {
+        for (aspect, wide) in [(1.6, false), (16. / 9., false), (21. / 9., true)] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let mut v = sample();
+            (v.stage, v.phase, v.source) = (12, 0, 1);
+            v.help = ["Weak fire attack".into(), "Target: 1 enemy".into()];
+            for future in [0, 4, 8] {
+                v.future = vec![Some(1); future];
+                ui.update(&View::Lesson(v.clone()), 1 + future as u64, None);
+                let alpha = |x: i32, y: i32| {
+                    let [x, y, ..] = ui.canvas.place([x, y, 1, 1]).map(|v| v as u32);
+                    ui.canvas.pixel(x, y).unwrap().alpha()
+                };
+                let paper = 200..230;
+                let left = 1262 - ui.skill_column_width(116);
+                // The scene shows through it, and it goes on to the side.
+                for x in [left + 2, 1200] {
+                    assert!(paper.contains(&alpha(x, 80)), "{}", alpha(x, 80));
+                    // So do the slots that are not open yet.
+                    assert!((130..150).contains(&alpha(x, 250)), "{}", alpha(x, 250));
+                }
+                assert_eq!(paper.contains(&alpha(1278, 80)), !wide);
+                // Nothing is on the teacher, and nothing below the speech.
+                assert!((0..left - 28).all(|x| alpha(x, 140) == 0));
+                assert!((0..1280).all(|x| alpha(x, 541) == 0));
+                // All of the chosen row comes out.
+                assert_eq!([alpha(left - 4, 138), alpha(1258, 138)], [255; 2]);
+                assert_eq!([alpha(left - 4, 180), alpha(left - 4, 90)], [0; 2]);
+            }
+        }
+    }
+    #[test]
+    fn all_of_the_chosen_row_comes_out_in_both_lists_of_a_whisper() {
+        for (aspect, wide) in [(16. / 9., false), (21. / 9., true)] {
+            for (phase, slot) in [(2, 0), (3, 1)] {
+                let mut ui = Ui::new(None, aspect).unwrap();
+                let mut v = sample();
+                (v.phase, v.source, v.dest) = (phase, 0, 1);
+                ui.update(&View::Lesson(v), 1, None);
+                // Above the words of the row, where its bar is plain black,
+                // and the paper of the one that follows it.
+                let top = 82 + 38 * slot;
+                let pixel = |x: i32, y: i32| {
+                    let [x, y, ..] = ui.canvas.place([x, y, 1, 1]).map(|v| v as u32);
+                    ui.canvas.pixel(x, y).unwrap()
+                };
+                let bar = |x: &i32| {
+                    let p = pixel(*x, top - 6);
+                    p.alpha() == 255 && p.red() == 0
+                };
+                let half = if phase == 2 { 640..1280 } else { 0..640 };
+                let black: Vec<_> = half.clone().filter(bar).collect();
+                let paper: Vec<_> = half
+                    .filter(|x| pixel(*x, 82 + 38 * 3 + 8).red() > 200)
+                    .collect();
+                let [from, to] = [black[0], black[black.len() - 1]];
+                let [left, right] = [paper[0], paper[paper.len() - 1]];
+                // From one end of the paper to the other, and over its edge
+                // on the side of the teacher.
+                if phase == 2 {
+                    assert_eq!([from, to], [left - 19, right]);
+                } else {
+                    assert_eq!([from, to], [left, right + 19]);
+                }
+                let sides = if wide { [18, 1261] } else { [0, 1279] };
+                assert!(sides.contains(&if phase == 2 { to } else { from }));
+                // It can be clicked wherever it is paper.
+                let hits: Vec<_> = ui
+                    .hits
+                    .iter()
+                    .filter(|h| h.1 == Intent::Move(slot as usize))
+                    .collect();
+                assert_eq!([hits[0].0[0], hits[0].0[2]], [left, right + 1 - left]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_whisper_shows_every_slot_there_can_be() {
+        for (capacity, slots) in [(4, 4), (6, 5), (8, 8)] {
+            let mut ui = Ui::new(None, 16. / 9.).unwrap();
+            let mut v = sample();
+            v.capacity = capacity;
+            v.staged.resize(slots, v.offered[0].clone());
+            v.dest = 0;
+            ui.update(&View::Lesson(v), 1, None);
+            let zoom = ui.canvas.zoom;
+            let locked = |x: f32, slot: usize| {
+                // Only dark there, and nothing of the light paper.
+                let y = 82. + 38. * slot as f32 + 8.;
+                let p = ui.layer().pixel((x * zoom) as u32, (y * zoom) as u32);
+                let p = p.unwrap();
+                p.red() == 0 && (100..200).contains(&p.alpha())
+            };
+            for slot in 0..8 {
+                assert_eq!(locked(28., slot), slot >= slots, "{slot}");
+                assert_eq!(locked(1250., slot), slot >= capacity, "{slot}");
+            }
         }
     }
 

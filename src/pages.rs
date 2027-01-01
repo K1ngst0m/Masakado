@@ -225,6 +225,8 @@ pub fn files(m: &Memory) -> Option<View> {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
+    /// Whether all points are given out, and they are to be confirmed.
+    pub asks: bool,
     pub help: [String; 2],
     pub keys: Vec<crate::game::Action>,
     pub row: usize,
@@ -314,7 +316,7 @@ pub fn level(m: &Memory) -> Option<View> {
             return Some(question);
         }
     }
-    if !matches!(phase, 2..=4) {
+    if !matches!(phase, 2..=5) {
         return None;
     }
     let root = ptr(m, 0x43da2c)?;
@@ -332,6 +334,7 @@ pub fn level(m: &Memory) -> Option<View> {
     let old = allot_values(|offset| half(m, record + 0x16 + offset))?;
     let new = allot_values(|offset| half(m, p + 0xa2 + offset))?;
     let stats = Level {
+        asks: phase == 4,
         keys,
         help,
         row,
@@ -340,9 +343,9 @@ pub fn level(m: &Memory) -> Option<View> {
         old,
         new,
     };
-    if phase == 2 {
-        // The lower screen already shows Remaining and both vitals while
-        // Flynn is speaking. No stat or arrow is actionable until phase 3.
+    if matches!(phase, 2 | 5) {
+        // The game has a page of its own for this, before the points are
+        // given out and as that page slides away again.
         Some(View::Allot(stats, None))
     } else if phase == 4 {
         // The same question waits for Next before the answer cursor is live.
@@ -435,6 +438,14 @@ pub(crate) fn unit(m: &Memory, s: u32, index: u8) -> Option<Hero> {
     }
 }
 
+/// The species of Flynn, and of the demons with him or in stock.
+pub(crate) fn owned(m: &Memory) -> impl Iterator<Item = u16> + '_ {
+    let stock = ptr(m, 0x43e2ac)
+        .into_iter()
+        .flat_map(move |s| (0..24).filter_map(move |i| unit(m, s, i)));
+    Hero::read(m).into_iter().chain(stock).map(|h| h.species)
+}
+
 pub(crate) fn party(m: &Memory) -> Option<Vec<(usize, Hero)>> {
     let mut members = vec![(0, Hero::read(m)?)];
     let s = ptr(m, 0x43e2ac)?;
@@ -458,6 +469,11 @@ pub struct Apps {
     pub help: [String; 2],
     pub sort: Option<usize>,
     pub mode: u32,
+    /// Whether the speech box on the upper screen is open, without its own
+    /// way in and out.
+    pub speaking: bool,
+    /// Whether it carries the tag that points to the lower screen.
+    pub tagged: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct App {
@@ -469,7 +485,8 @@ pub struct App {
 pub fn apps(m: &Memory) -> Option<View> {
     let u = ptr(m, 0x43dc88)?;
     let mode = m.plain_read32(u + 8)?;
-    if !matches!(mode, 3..=7) {
+    // At 0 the list is there and begins to come in.
+    if !matches!(mode, 0 | 3..=7) {
         return None;
     }
     let root = ptr(m, 0x43da2c)?;
@@ -520,7 +537,13 @@ pub fn apps(m: &Memory) -> Option<View> {
     } else {
         None
     };
-    let help = [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?];
+    let help = if mode == 0 {
+        Default::default() // It still has that of the menu.
+    } else {
+        [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?]
+    };
+    let speech = crate::game::speech(m).filter(|_| matches!(mode, 4 | 7));
+    let [open, over] = speech.unwrap_or_default();
     Some(View::Apps(Apps {
         confirm,
         points,
@@ -531,6 +554,8 @@ pub fn apps(m: &Memory) -> Option<View> {
         help,
         sort,
         mode,
+        speaking: open,
+        tagged: mode == 4 && over,
     }))
 }
 
@@ -555,6 +580,13 @@ pub struct Lesson {
     pub boosted: u8,
     /// Right-side rows unavailable for transfer. Still inspectable.
     pub blocked: u8,
+}
+
+/// What a whisper is at while the first one of a game is explained. USA keeps
+/// the bit once that has been seen.
+pub const INSTRUCTIONS: u32 = 20;
+fn instructed(m: &Memory, s: u32) -> Option<bool> {
+    Some(m.plain_read32(s + 0xba24)? & 1 << 6 != 0)
 }
 
 impl Lesson {
@@ -647,6 +679,22 @@ fn lesson_marks(
     Some((changed, boosted, blocked))
 }
 
+/// The name of the demon whose level went up, and how many skills it can have.
+pub(crate) fn learner(m: &Memory, l: u32) -> Option<(String, usize)> {
+    let stock = byte(m, reward(m, l)?)?;
+    if stock >= 24 {
+        return None;
+    }
+    let s = ptr(m, 0x43e2ac)?;
+    let id = u32::from(half(m, s + 0x604 * u32::from(stock) + 0x162)?);
+    let (names, n) = table(m, 1, 1, 32)?;
+    if id == 0 || id >= n {
+        return None;
+    }
+    let capacity = 4 + (byte(m, s + 0x982d)? & 0x78).count_ones() as usize;
+    Some((string(m, names + id * 32, 32)?, capacity))
+}
+
 pub fn lesson(m: &Memory) -> Option<View> {
     let l = ptr(m, 0x44dc20)?;
     let stage = m.plain_read32(l + 0x352c)?;
@@ -662,13 +710,8 @@ pub fn lesson(m: &Memory) -> Option<View> {
     let s = ptr(m, 0x43e2ac)?;
     let p = s + 0x604 * u32::from(stock);
     let id = u32::from(half(m, p + 0x162)?);
-    let (names, n) = table(m, 1, 1, 32)?;
-    if id == 0 || id >= n {
-        return None;
-    }
-    let teacher = string(m, names + id * 32, 32)?;
+    let (teacher, capacity) = learner(m, l)?;
     let pupil = Hero::read(m)?.name;
-    let capacity = 4 + (byte(m, s + 0x982d)? & 0x78).count_ones() as usize;
     let mut future = Vec::new();
     let mut learning = false;
     let mut pending = false;
@@ -699,7 +742,7 @@ pub fn lesson(m: &Memory) -> Option<View> {
             }
         }
         (offered, Vec::new(), m.plain_read32(h + 0x4f4)? as usize, 0)
-    } else if matches!(phase, 0 | 1 | 20) {
+    } else if matches!(phase, 0 | 1 | INSTRUCTIONS) {
         // The tutorial draws both columns before either cursor exists.
         // USA 0x29ad98 counts Flynn's app flags 119..122.
         let open = 4 + ((half(m, s + 0x982c)? >> 7) & 15).count_ones();
@@ -752,7 +795,13 @@ pub fn lesson(m: &Memory) -> Option<View> {
             }
         }
     }
-    let answers = match crate::game::choices(m) {
+    // The strip with those after a whisper takes its time to come in.
+    let answers = if stage == 17 {
+        crate::game::sliding_choices(m)
+    } else {
+        crate::game::choices(m)
+    };
+    let answers = match answers {
         Some(View::Choice { rows, row, .. }) => Some((rows, row)),
         _ => None,
     };
@@ -763,6 +812,12 @@ pub fn lesson(m: &Memory) -> Option<View> {
         )],
         Some(View::Actions(keys)) => keys,
         _ => Vec::new(),
+    };
+    // The lists would show for a moment before they are explained.
+    let (phase, keys) = if stage == 17 && phase <= 1 && !instructed(m, s)? {
+        (INSTRUCTIONS, Vec::new())
+    } else {
+        (phase, keys)
     };
     let focus = match (stage, phase) {
         (13 | 14, _) if pending => None,

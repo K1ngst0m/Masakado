@@ -1,5 +1,9 @@
-//! Title and Sound share the same silver backdrop under the original logo.
+//! Title and Sound lie under the original logo.
 use super::*;
+
+/// As light as the picture behind the help.
+pub(super) const BAND: u32 = 0xe4e4e4;
+
 impl Ui {
     pub(super) fn title_menu(
         &mut self,
@@ -56,7 +60,8 @@ impl Ui {
                 }
             }
         } else {
-            self.silver_paper([0, 566, 1280, 88]);
+            // As light as the help below, from one side to the other.
+            self.rect([0, 566, 1280, 88], BAND, 255);
             for (i, label) in rows.iter().enumerate() {
                 let x = 38 + i as i32 * 301;
                 let on = row == i;
@@ -82,7 +87,52 @@ impl Ui {
         }
         self.art
             .sprite(&mut self.canvas, "common", 0, 0, [0, 654, 1280, 66], 1.);
+        if self.panel.full.is_some() {
+            // Its lower edge would cross the band, which goes on below.
+            self.rect([0, 714, 1280, 6], BAND, 255);
+        }
         self.iv_text([40, 671, 1200, 30], 0, help, 0.5);
         self.actions_at(&[Action(Pad::A, "OK"), Action(Pad::B, "Back")], 1230, 8);
+    }
+}
+
+#[test]
+fn the_title_rows_lie_on_one_plain_band() {
+    let mut ui = Ui::new(None, 5. / 3.).unwrap();
+    let view = View::Title {
+        row: 1,
+        rows: ["New Game", "Load Game", "Audio Settings", "Add-On Content"]
+            .map(String::from)
+            .into(),
+        help: String::new(),
+        audio: false,
+        levels: None,
+    };
+    ui.update(&view, 1, None);
+    for (x, y) in [(0, 566), (1279, 566), (0, 653), (1279, 653), (640, 568)] {
+        let p = ui.canvas.pixel(x, y).unwrap();
+        assert_eq!(
+            [p.red(), p.green(), p.blue(), p.alpha()],
+            [228, 228, 228, 255]
+        );
+    }
+    for (aspect, zoom) in [(5. / 3., 1.), (5. / 3., 1.875), (1.6, 1.5), (16. / 9., 1.)] {
+        let mut ui = Ui::new(None, aspect).unwrap();
+        ui.density(zoom);
+        ui.update(&view, 1, None);
+        let shown = ui.layer();
+        let (w, h) = (shown.width(), shown.height());
+        let (_, full) = extent(aspect);
+        assert!(h.abs_diff((full as f32 * zoom) as u32) <= 2, "{aspect}");
+        if h == ui.canvas.height() {
+            continue;
+        }
+        for y in (h + ui.canvas.height()) / 2..h {
+            for x in [0, w / 2, w - 1] {
+                assert_eq!(shown.pixel(x, y).unwrap().red(), 228, "{aspect} {x} {y}");
+            }
+        }
+        // The scene shows above the rows.
+        assert_eq!(shown.pixel(w / 2, 9).unwrap().alpha(), 0);
     }
 }

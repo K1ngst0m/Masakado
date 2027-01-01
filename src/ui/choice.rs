@@ -1,6 +1,7 @@
 //! Choice lists and IV's currency and inventory panels.
 use super::*;
 use crate::game::Balance;
+use zakuro_gpu::ImmediateTransform;
 const BALANCE_WIDTH: i32 = 384;
 const LEFT: i32 = 38;
 
@@ -43,23 +44,45 @@ thread_local! {
     // The caption background starts a contiguous run through the last
     // name glyph. Other pages reuse both font atlases at the same depths.
     static CAPTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // What the page on show does with the rest of the upper screen.
+    static PAGE: std::cell::Cell<Option<(f32, ImmediateTransform)>> =
+        const { std::cell::Cell::new(None) };
     static NEGOTIATOR: std::cell::Cell<Option<Negotiator>> = const { std::cell::Cell::new(None) };
     static SPEAKERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static LIT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
-pub(crate) fn observe_dialogue(
+pub(crate) fn set_page(page: Option<(f32, ImmediateTransform)>) {
+    PAGE.set(page);
+}
+
+/// For everything the game draws on its upper screen. The speech box comes
+/// first, whatever the page, or it would change width from one to the next.
+pub(crate) fn upper_screen(
     aspect: f32,
     regs: &[u32],
     vs: &zakuro_gpu::shader::ShaderUnit,
     vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
 ) {
-    use zakuro_common::memory_map::FCRAM_PADDR;
-    use zakuro_gpu::registers::{
-        REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
-    };
+    if fit_caption(aspect, regs, vs, vertices) {
+        return;
+    }
+    super::combat::join_ribbon(vertices);
+    if let Some((factor, page)) = PAGE.get() {
+        page(factor, regs, vs, vertices);
+    }
+}
+
+/// Keeps the speech box and its text in their proportions.
+fn fit_caption(
+    aspect: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) -> bool {
+    use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
     let caption = CAPTION.replace(false);
     if vertices.len() != 4 {
-        return;
+        return false;
     }
     let [x, y, z, _] = vertices[0][0];
     let [right, bottom, ..] = vertices[3][0];
@@ -67,12 +90,23 @@ pub(crate) fn observe_dialogue(
     let depth = z * 256.;
     let frame =
         sheet == 0x0200_0080 && depth == 245. && [x, y, right, bottom] == [-190., -43., 189., 42.];
+    // A shop's Macca comes right after the text, from the same sheet. It is
+    // at the top, where no part of the box is.
+    let above = vs.float_uniforms[1][3] == 1. && y < 120.;
     let follows = caption
+        && !above
         && matches!(
             (sheet, depth),
-            (0x0200_0080, 245. | 237. | 235. | 205.) | (0x0080_0200, 0.)
+            // The third has the pictures of the buttons.
+            (0x0200_0080, 245. | 237. | 235. | 230. | 205.)
+                | (0x0080_0200, 0.)
+                | (0x0080_0040, 245.)
         );
-    if (frame || follows) && vs.float_uniforms[1][0] == -0.005 {
+    // It grows, shrinks and slides by its matrix. The lower screen has a
+    // scale of its own.
+    let upper = matches!(vs.float_uniforms[1], [scale, 0., 0., _]
+        if scale < 0. && (frame || (scale + 0.00625).abs() > 1e-6));
+    if (frame || follows) && upper {
         CAPTION.set(true);
         if aspect != crate::projection::BASE {
             ::mido::sprites::scale_about(
@@ -82,8 +116,26 @@ pub(crate) fn observe_dialogue(
                 [crate::projection::BASE / aspect, 1.],
             );
         }
+        return true;
+    }
+    false
+}
+
+pub(crate) fn observe_dialogue(
+    _: f32,
+    regs: &[u32],
+    vs: &zakuro_gpu::shader::ShaderUnit,
+    vertices: &mut [[zakuro_gpu::shader::Vec4; 16]],
+) {
+    use zakuro_common::memory_map::FCRAM_PADDR;
+    use zakuro_gpu::registers::{
+        REG_TEXTURE0_ADDRESS, REG_TEXTURE0_DIMENSIONS, REG_TEXTURE0_FORMAT,
+    };
+    if vertices.len() != 4 {
         return;
     }
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
     // In the bar IV puts both busts in perspective. The speaker uses
     // full vertex colour while the listener is darkened to 127/255.
     let m = vs.float_uniforms[1];
@@ -252,6 +304,17 @@ impl Ui {
         let Some(balance) = balance else {
             return 81;
         };
+        let mut below = 0;
+        let left = self.speakers.reply_left == Some(true);
+        let x = if left { LEFT } else { 1258 - BALANCE_WIDTH };
+        let area = [x, 79, BALANCE_WIDTH, 100];
+        self.enter_page(popup::Kind::Answers, area, |ui| {
+            below = ui.balance_box(balance);
+        });
+        below
+    }
+
+    fn balance_box(&mut self, balance: &Balance) -> i32 {
         let x = if self.speakers.reply_left == Some(true) {
             LEFT
         } else {
@@ -355,28 +418,25 @@ impl Ui {
         let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
         self.answer_rows(&labels, row, [x, y, WIDTH, step], false);
         let bottom = y + step * n + 6;
+        // Its help comes with the cursor, and the key once all is there.
+        let kind = popup::Kind::Answers;
+        let coming = self.popups.opened(kind) < kind.full();
         if let crate::game::ChoiceHelp::Facility(lines) = help {
-            if lines.iter().any(|line| !line.is_empty()) {
-                self.art.sprite(
-                    &mut self.canvas,
-                    "common",
-                    0,
-                    0,
-                    [x - 4, bottom, WIDTH + 8, 76],
-                    1.,
-                );
-                let top = if lines[1].is_empty() { 26 } else { 9 };
-                for (i, line) in lines.iter().enumerate() {
-                    self.iv_text(
-                        [x + 10, bottom + top + i as i32 * 32, WIDTH - 20, 30],
-                        INK,
-                        line,
-                        0.,
-                    );
-                }
+            if coming || lines.iter().any(|line| !line.is_empty()) {
+                let area = [x - 4, bottom, WIDTH + 8, 76];
+                self.enter_page(popup::Kind::Answers, area, |ui| {
+                    ui.art.sprite(&mut ui.canvas, "common", 0, 0, area, 1.);
+                    let top = if lines[1].is_empty() { 26 } else { 9 };
+                    for (i, line) in lines.iter().enumerate() {
+                        let line_top = bottom + top + i as i32 * 32;
+                        ui.iv_text([x + 10, line_top, WIDTH - 20, 30], INK, line, 0.);
+                    }
+                });
             }
         }
-        self.actions_at(keys, RIGHT + 4, bottom + 80);
+        if !coming {
+            self.actions_at(keys, RIGHT + 4, bottom + 80);
+        }
     }
 
     pub(super) fn choice(
@@ -472,19 +532,6 @@ impl Ui {
         let labels = rows.iter().map(|s| vec![s.as_str()]).collect::<Vec<_>>();
         self.answer_rows(&labels, row, [x, y, w, step], false);
     }
-    pub(super) fn skill_answers(&mut self, rows: &[String], row: usize) {
-        // The right side also holds the proposed skill, beginning at y=305.
-        // Leave space for the raised cursor beside a right-facing portrait.
-        let w = 200;
-        let labels: Vec<_> = rows.iter().map(|s| self.wrap(s, 34., w - 56)).collect();
-        let lines = labels.iter().map(Vec::len).max().unwrap_or(1) as i32;
-        let step = (lines * 32 + 12).max(56);
-        if step * rows.len() as i32 <= 210 {
-            self.answer_rows(&labels, row, [1258 - w, 81, w, step], false);
-        } else {
-            self.choice(rows, row, None, false);
-        }
-    }
     pub(super) fn answer_rows(
         &mut self,
         labels: &[Vec<&str>],
@@ -531,7 +578,10 @@ impl Ui {
                         self.rect([x + 18 - extra + k, mid - 12 + k, 1, 25 - 2 * k], LIME, 255);
                     }
                 } else {
-                    self.arrow([x + 18 - extra, mid - 12, 12, 24]);
+                    self.arrow(
+                        [x + 18 - extra, mid - 12, 12, 24],
+                        destinations::Motion::Sways,
+                    );
                 }
             }
             let line_h = step / label.len() as i32;
@@ -558,6 +608,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_speech_box_is_as_wide_with_a_shops_menu_and_pages() {
+        use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+        let mut vs = zakuro_gpu::shader::ShaderUnit::new();
+        vs.float_uniforms[0] = [0., -1. / 120., 0., 1.];
+        vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        vs.float_uniforms[3] = [0., 0., 0., 1.];
+        type Hook =
+            fn(f32, &[u32], &zakuro_gpu::shader::ShaderUnit, &mut [[zakuro_gpu::shader::Vec4; 16]]);
+        let run = |hook: Option<Hook>| {
+            set_page(hook.map(|hook| (16. / 9., hook)));
+            [
+                (0x0200_0080, 245., [-190., -43., 189., 42.]),
+                (0x0200_0080, 230., [362., 225., 397., 238.]),
+                (0x0080_0200, 0., [84., 168., 92., 184.]),
+                // The Macca box, which stays with its number.
+                (0x0200_0080, 245., [260., 2., 310., 20.]),
+            ]
+            .map(|(sheet, depth, [x, y, r, b])| {
+                let mut regs = [0; 256];
+                regs[REG_TEXTURE0_DIMENSIONS] = sheet;
+                let mut v = [[[0.; 4]; 16]; 4];
+                v[0][0] = [x, y, depth / 256., 1.];
+                v[3][0] = [r, b, depth / 256., 1.];
+                upper_screen(16. / 9., &regs, &vs, &mut v);
+                [v[0][0][0], v[3][0][0]]
+            })
+        };
+        let talk = run(None);
+        assert!((talk[2][0] - (200. - 116. * 15. / 16.)).abs() < 0.001);
+        assert_eq!(talk[3], [260., 310.]);
+        let hooks: [Hook; 5] = [
+            observe_dialogue,
+            crate::projection::outfit::<false>,
+            crate::projection::profile::<false>,
+            crate::projection::profile::<true>,
+            crate::projection::lesson,
+        ];
+        for hook in hooks {
+            // Where the Macca box goes is up to the page.
+            assert_eq!(run(Some(hook))[..3], talk[..3]);
+        }
+        set_page(None);
+    }
+
+    #[test]
+    fn the_speech_box_keeps_its_width_while_it_opens() {
+        use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
+        let mut regs = [0; 256];
+        regs[REG_TEXTURE0_DIMENSIONS] = 0x0200_0080;
+        let mut vs = zakuro_gpu::shader::ShaderUnit::new();
+        vs.float_uniforms[0] = [0., -1. / 120., 0., 1.];
+        vs.float_uniforms[3] = [0., 0., 0., 1.];
+        set_page(None);
+        for step in 1..=8 {
+            vs.float_uniforms[1] = [-0.000625 * step as f32, 0., 0., 0.];
+            let mut v = [[[0.; 4]; 16]; 4];
+            v[0][0] = [-190., -43., 245. / 256., 1.];
+            v[3][0] = [189., 42., 245. / 256., 1.];
+            upper_screen(16. / 9., &regs, &vs, &mut v);
+            assert!((v[0][0][0] + 190. * 15. / 16.).abs() < 0.001, "{step}");
+            assert!((v[3][0][0] - 189. * 15. / 16.).abs() < 0.001, "{step}");
+        }
+    }
+
+    #[test]
     fn caption_fit_stops_before_the_next_pages_text() {
         use zakuro_gpu::registers::REG_TEXTURE0_DIMENSIONS;
         let mut vs = zakuro_gpu::shader::ShaderUnit::new();
@@ -570,12 +685,20 @@ mod tests {
             let mut v = [[[0.; 4]; 16]; 4];
             v[0][0] = [x, y, depth / 256., 1.];
             v[3][0] = [r, b, depth / 256., 1.];
-            observe_dialogue(21. / 9., &regs, &vs, &mut v);
+            upper_screen(21. / 9., &regs, &vs, &mut v);
             v[0][0][0]
         };
         let glyph = || draw(0x0080_0200, 0., 84., 0., 92., 16.);
         assert_eq!(glyph(), 84.);
         assert!((draw(0x0200_0080, 245., -190., -43., 189., 42.) + 190. * 5. / 7.).abs() < 0.001);
+        assert!((glyph() - 60.).abs() < 0.001);
+        // The stamp of a question comes between the box and its text.
+        let stamp = draw(0x0200_0080, 230., 362., 225., 397., 238.);
+        assert!((stamp - 362. * 5. / 7.).abs() < 0.001);
+        assert!((glyph() - 60.).abs() < 0.001);
+        // A button can stand in the middle of a line.
+        let button = draw(0x0080_0040, 245., 83., 192., 95., 204.);
+        assert!((button - 83. * 5. / 7.).abs() < 0.001);
         assert!((glyph() - 60.).abs() < 0.001);
         draw(0x0100_0100, 17., 0., 0., 10., 10.);
         assert_eq!(glyph(), 84.);
@@ -636,6 +759,7 @@ mod tests {
             let mut ui = Ui::new(None, aspect).unwrap();
             for row in [0, 1, 2, 3, 0] {
                 let v = View::Choice {
+                    opening: false,
                     battle: false,
                     elevator: None,
                     held: Some(Balance::OnScene),
@@ -668,6 +792,7 @@ mod tests {
         let hit = |ui: &Ui, x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
         for row in [0, 1, 2, 0] {
             let page = View::Choice {
+                opening: false,
                 battle: false,
                 elevator: None,
                 held: None,
@@ -695,6 +820,7 @@ mod tests {
         for aspect in [1.6, 16. / 9.] {
             let mut ui = Ui::new(None, aspect).unwrap();
             let v = View::Choice {
+                opening: false,
                 battle: false,
                 elevator: Some("Reverse Hills - B7F".into()),
                 held: None,
@@ -724,6 +850,7 @@ mod tests {
         for aspect in [1.6, 16. / 9., 21. / 9.] {
             let mut ui = Ui::new(None, aspect).unwrap();
             let v = View::Choice {
+                opening: false,
                 battle: false,
                 elevator: None,
                 held: None,
@@ -788,6 +915,7 @@ mod tests {
             }
         };
         let view = View::Choice {
+            opening: false,
             battle: false,
             held: None,
             elevator: None,
@@ -834,6 +962,7 @@ mod tests {
         quad[0][0] = [59., -1., 105. / 256., 1.];
         quad[3][0] = [571., 511., 105. / 256., 1.];
         let view = View::Choice {
+            opening: false,
             battle: true,
             elevator: None,
             held: Some(Balance::Item {

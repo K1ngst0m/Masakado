@@ -6,6 +6,7 @@ use crate::{
     stock::Stock,
 };
 use zakuro_core::memory::Memory;
+use zakuro_gpu::Omission;
 
 mod skills;
 use skills::{field_skill, skill_window};
@@ -26,107 +27,295 @@ pub struct Camp {
     pub macca: u32,
     pub keys: Vec<Action>,
 }
-// The section records the previous task, even after Skill has closed.
-// The active rail at +98 changes back to 1 before the next selection.
-// Root and Equip can both have five or seven entries, with Equip selected.
-fn command_section(rail: u8, section: u32) -> u32 {
-    if rail == 1 {
-        0
+/// The label and the figures of the macca the game shows as Camp opens. Other things on
+/// their sheets lie elsewhere.
+const LABEL: Omission = Omission {
+    picture: 0xa66c_6dd4_5468_379e,
+    rows: [1., 20.5],
+};
+const FIGURES: Omission = Omission {
+    picture: 0x8dfe_fdfb_5d0c_c864,
+    rows: [1., 20.5],
+};
+
+/// The game puts the upper half of a page away well before Camp is ready to
+/// follow it. The page stays whole until then.
+#[derive(Default)]
+pub struct Closing {
+    page: Option<View>,
+    since: Option<u64>,
+}
+
+impl Closing {
+    /// Ticks after which the view is taken as it is.
+    const LATEST: u64 = 40;
+
+    /// Whether the picture before is to stay on show.
+    pub fn settle(&mut self, view: &mut View, m: &Memory, tick: u64) -> bool {
+        let camp = ptr(m, 0x43da90);
+        let modes = camp.and_then(|c| Some([m.plain_read32(c + 0x18)?, m.plain_read32(c + 0x20)?]));
+        // Mido has no commands to wait for. There Status slides out.
+        let slides = ptr(m, 0x43dd68).is_some();
+        self.step(view, modes, slides, tick)
+    }
+
+    fn step(&mut self, view: &mut View, modes: Option<[u32; 2]>, slides: bool, tick: u64) -> bool {
+        // On the way back (5, 1, 2) to the commands of Camp (6). Status first
+        // loses its keys, as it also does from one tab to another.
+        let leaving = match modes {
+            Some([1 | 2 | 5, 6]) => true,
+            Some([20, 6]) => {
+                self.page.is_some()
+                    && matches!(view, View::Status(s) if s.tag == "status_transition" && s.turn.is_none())
+            }
+            _ => false,
+        };
+        if leaving {
+            if let Some(page) = &self.page {
+                let since = *self.since.get_or_insert(tick);
+                let age = tick.saturating_sub(since);
+                if age <= Self::LATEST {
+                    if let (true, View::Status(sheet)) = (slides, page) {
+                        *view = View::RosterExit {
+                            sheet: sheet.clone(),
+                            age: age as u8,
+                        };
+                        return false;
+                    }
+                    *view = page.clone();
+                    return true;
+                }
+            }
+        }
+        self.since = None;
+        self.page = match view {
+            View::Skills(s) if !s.keys.is_empty() => Some(view.clone()),
+            View::Shop(s) if s.equipment && !s.keys.is_empty() => Some(view.clone()),
+            View::Status(s) if modes.is_some() && !s.keys.is_empty() => Some(view.clone()),
+            _ => None,
+        };
+        false
+    }
+}
+
+/// How much of a page goes when another of the menu follows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parting {
+    Whole,
+    /// The list of items has the heading of its command.
+    BelowHeading,
+}
+
+/// Whether the page on show is on its way out. The game begins that with the
+/// button, long before the page that follows is there.
+pub fn parting(view: &View, m: &Memory) -> Option<Parting> {
+    let c = ptr(m, 0x43da90)?;
+    let phase = |task| m.plain_read32(ptr(m, task)? + 4);
+    let modes = [0x18, 0x20, 0x24].map(|at| m.plain_read32(c + at).unwrap_or_default());
+    let apps = ptr(m, 0x43dc88).and_then(|u| m.plain_read32(u + 8));
+    if matches!(view, View::Status(s) if matches!(s.content, crate::status::Content::Roster { .. }))
+    {
+        let grid = m.plain_read32(ptr(m, 0x43dcf0)? + 0x1c)?;
+        let tab = byte(m, ptr(m, 0x44e190)? + 0x3fc)?;
+        return folds(modes, grid, tab).then_some(Parting::Whole);
+    }
+    leaves(view, modes, phase(0x43dd50), apps)
+}
+
+/// Status, Summon and Delete put their cards away (21, 23) before the menu
+/// hears of it. From one tab to another they do as well.
+fn folds([mode, next, _]: [u32; 3], grid: u32, tab: u8) -> bool {
+    match mode {
+        20 | 24 | 25 => tab == 0 && matches!(grid, 21 | 23),
+        1 | 2 | 5 => next == 6,
+        _ => false,
+    }
+}
+
+fn leaves(
+    view: &View,
+    [mode, next, last]: [u32; 3],
+    journal: Option<u32>,
+    apps: Option<u32>,
+) -> Option<Parting> {
+    // 4 goes on from the commands, and 5, 1, 2 back to them. By way of 3
+    // only the row of commands changes.
+    let slides = matches!(mode, 1 | 2 | 4 | 5) && last != 3;
+    let items = |mode| matches!(mode, 10 | 12 | 13);
+    let goes = match view {
+        View::Camp(v) if v.targeting() || v.stock.sort.is_some() => false,
+        // Status, Summon, Mido, Apps, both journals, and the two of files.
+        View::Camp(_) => slides || matches!(mode, 18 | 22 | 27 | 28 | 34..=36 | 46 | 47),
+        // 11 and 15 have whom it is used on, and that may not be read yet.
+        View::Inventory(v) => v.sort.is_none() && (slides && !items(next) || mode == 11),
+        // All and Have are two tabs of a page.
+        View::Skills(v) => v.sort.is_none() && (slides && !matches!(next, 14 | 21) || mode == 15),
+        View::Shop(v) => v.equipment && v.menu.is_none() && slides && next != 26,
+        View::PlayLog(_) => slides && next != 44,
+        View::Difficulty(_) => slides && next != 43,
+        View::Challenges(v) => {
+            v.sort.is_none() && (slides || matches!((mode, journal), (35 | 36, Some(0 | 3))))
+        }
+        View::Apps(v) => slides || mode == 34 && !v.speaking && apps == Some(7),
+        _ => false,
+    };
+    let list = match view {
+        View::Camp(_) => items(next),
+        View::Inventory(_) => next == 6,
+        _ => false,
+    };
+    goes.then_some(if list {
+        Parting::BelowHeading
     } else {
-        section
+        Parting::Whole
+    })
+}
+
+/// Whether the page on show has only begun to come in.
+pub fn arriving(view: &View, m: &Memory) -> bool {
+    let mode = ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18));
+    match view {
+        View::Inventory(_) | View::Skills(_) | View::Shop(_) => mode == Some(4),
+        View::Challenges(_) => ptr(m, 0x43dd50).and_then(|q| m.plain_read32(q + 4)) == Some(1),
+        View::Apps(v) => v.mode == 0,
+        _ => false,
     }
 }
 
-// The parent is a row of the root. Equip is the fourth, but the third until
-// Stock unlocks. Stock has that row later, with two commands.
-fn equip_parent(parent: u32, count: u32) -> bool {
-    parent == 3 || (parent, count) == (2, 5)
+/// Sprites the upper screen goes without. Our menu has macca of its own, and
+/// with the game's there would be two.
+pub fn omitted(m: &Memory) -> &'static [Omission] {
+    const MACCA: &[Omission] = &[LABEL, FIGURES];
+    if open(m) {
+        MACCA
+    } else {
+        &[]
+    }
 }
 
-fn rail_commands(
-    rail: u8,
-    section: u32,
-    parent: u32,
-    count: u32,
-) -> Option<(&'static str, &'static [&'static str])> {
-    // Status and Quest can both have two rows under parent 4.
-    // The rail survives returning from Party even as the section changes.
-    if rail == 6 && count == 2 {
-        return Some(("Status", &["Party", "Analyze"]));
-    }
-    commands(command_section(rail, section), parent, count)
+pub fn open(m: &Memory) -> bool {
+    ptr(m, 0x43da90).is_some()
+}
+
+/// The menu the row of commands belongs to. It is the same number wherever the
+/// root has it, which depends on what is unlocked.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq)]
+enum Rail {
+    Camp = 1,
+    Item = 3,
+    Stock,
+    Equip,
+    Status,
+    Quest,
+    Burroughs = 9,
 }
 
 fn commands(
-    section: u32,
-    parent: u32,
+    rail: u8,
     count: u32,
-) -> Option<(&'static str, &'static [&'static str])> {
-    // Closing Stock Sort leaves its task number in the section field
-    // until another command is opened. The cursor is already on the root.
-    let section = if section == 42 { 0 } else { section };
-    Some(match (section, parent, count) {
-        (0 | 3 | 5 | 20, _, 8) => (
+    [streetpass, difficulty]: [bool; 2],
+) -> Option<(&'static str, Vec<&'static str>)> {
+    const ROOT: [&str; 8] = [
+        "Skill",
+        "Item",
+        "Stock",
+        "Equip",
+        "Status",
+        "Quest",
+        "Mido",
+        "Burroughs",
+    ];
+    let without = |gone: &[&str]| {
+        let mut all = ROOT.to_vec();
+        all.retain(|name| !gone.contains(name));
+        all
+    };
+    let (name, list) = match rail {
+        r if r == Rail::Camp as u8 => (
             "Camp",
-            &[
-                "Skill",
-                "Item",
-                "Stock",
-                "Equip",
-                "Status",
-                "Quest",
-                "Mido",
-                "Burroughs",
-            ],
+            // Quest unlocks before Stock, and Mido after both.
+            match count {
+                8 => ROOT.to_vec(),
+                7 => without(&["Mido"]),
+                6 => without(&["Mido", "Stock"]),
+                _ => without(&["Mido", "Stock", "Quest"]),
+            },
         ),
-        (0 | 20, _, 7) | (3, 1 | 2 | 4..=6, 7) => (
-            "Camp",
-            &[
-                "Skill",
-                "Item",
-                "Stock",
-                "Equip",
-                "Status",
-                "Quest",
-                "Burroughs",
-            ],
-        ),
-        // Quest unlocks before Stock.
-        (0, _, 6) => (
-            "Camp",
-            &["Skill", "Item", "Equip", "Status", "Quest", "Burroughs"],
-        ),
-        (0, _, 5) => ("Camp", &["Skill", "Item", "Equip", "Status", "Burroughs"]),
-        (3 | 5, 2 | 3, 5) => (
+        r if r == Rail::Item as u8 => ("Item", vec!["Expendable", "Relic", "Valuable"]),
+        r if r == Rail::Stock as u8 => ("Stock", vec!["Summon", "Delete"]),
+        r if r == Rail::Equip as u8 => (
             "Equip",
-            &["Sword", "Head", "Upper Body", "Lower Body", "Accessory"],
+            match count {
+                7 => crate::shop::GEAR.to_vec(),
+                _ => vec!["Sword", "Head", "Upper Body", "Lower Body", "Accessory"],
+            },
         ),
-        (3 | 5, 3, 7) => ("Equip", &crate::shop::GEAR),
-        (3 | 5, 4 | 5, 2) => ("Quest", &["Main", "Challenge"]),
-        (3 | 5, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
-        (3 | 20 | 24 | 25, 2, 2) => ("Stock", &["Summon", "Delete"]),
-        // The section is the preceding task. App and StreetPass return
-        // directly to the selected row, without reopening the root.
-        (3 | 5 | 34 | 52, 7, 6) => (
-            "Burroughs",
-            &[
-                "Save",
-                "Load",
-                "App",
-                "StreetPass",
-                "Difficulty",
-                "Play Log",
-            ],
-        ),
-        (3 | 5 | 34 | 52, 7, 5) => (
-            "Burroughs",
-            &["Save", "Load", "App", "StreetPass", "Play Log"],
-        ),
-        (3 | 5 | 34, 5..=7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
-        (3 | 5, 4..=7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
+        // It opens the cards at once until the app for Analyze is there.
+        r if r == Rail::Status as u8 => ("Status", vec!["Party", "Analyze"]),
+        r if r == Rail::Quest as u8 => ("Quest", vec!["Main", "Challenge"]),
+        r if r == Rail::Burroughs as u8 => {
+            let mut list = vec!["Save", "Load", "App"];
+            if streetpass {
+                list.push("StreetPass");
+            }
+            if difficulty {
+                list.push("Difficulty");
+            }
+            list.push("Play Log");
+            if list.len() as u32 == count + 1 {
+                // There are no apps yet.
+                list.remove(2);
+            }
+            ("Burroughs", list)
+        }
         _ => return None,
-    })
+    };
+    (list.len() as u32 == count).then_some((name, list))
 }
+
+/// Two commands of Burroughs that not every save has.
+fn unlocked(m: &Memory, s: u32) -> Option<[bool; 2]> {
+    let flag = |at: u32, bit: u32| Some(m.plain_read32(s + at)? >> bit & 1 != 0);
+    Some([flag(0xba30, 4)?, flag(0xba4c, 22)?])
+}
+
+/// Fellow or Prentice, from Burroughs. It is there once Flynn has died twice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Difficulty {
+    pub row: usize,
+    pub help: [String; 2],
+    pub keys: Vec<Action>,
+}
+
+impl Difficulty {
+    pub const LABELS: [&str; 2] = ["Fellow", "Prentice"];
+
+    pub fn read(m: &Memory) -> Option<View> {
+        let c = ptr(m, 0x43da90)?;
+        if m.plain_read32(c + 0x18)? != 43 {
+            return None;
+        }
+        // While it asks whether to change it, the question has the screen.
+        let p = ptr(m, 0x43dc58)?;
+        let row = m.plain_read32(p + 0x80)? as usize;
+        let phase = m.plain_read32(p + 0x64)?;
+        if phase > 1 || row >= Self::LABELS.len() {
+            return None;
+        }
+        let root = ptr(m, 0x43da2c)?;
+        let keys = match crate::game::read_actions(m, true) {
+            Some(View::Actions(keys)) if phase == 1 => keys,
+            _ => Vec::new(),
+        };
+        Some(View::Difficulty(Self {
+            row,
+            help: [0x4d0, 0x510].map(|at| string(m, root + at, 64).unwrap_or_default()),
+            keys,
+        }))
+    }
+}
+
 // The guest rejects A without opening a list when this bank is empty.
 // The list cursor and its count are only refreshed after a successful open.
 const RELIC_QTY: u32 = 0x9fe0;
@@ -136,16 +325,14 @@ fn relics_empty(mut read: impl FnMut(u32) -> Option<u32>) -> bool {
     (0..RELIC_CAPACITY / 2).all(|i| read(RELIC_QTY + 4 * i) == Some(0))
 }
 
-// The difficulty selector lives entirely on the touch screen. Phase 2
-// keeps the old cursor but moves confirmation to the upper screen.
-pub fn difficulty_picker(m: &Memory) -> bool {
-    ptr(m, 0x43da90).and_then(|c| m.plain_read32(c + 0x18)) == Some(43)
-        && ptr(m, 0x43dc58).and_then(|d| m.plain_read32(d + 0x64)) == Some(1)
-}
-
 impl Camp {
     pub fn empty_relic_selected(&self) -> bool {
         self.relics_empty && self.labels.get(self.row).is_some_and(|s| s == "Relic")
+    }
+
+    /// Whom to use it on, while that page comes in after the list.
+    pub fn target_opening(&self) -> bool {
+        self.targeting() && self.stock.phase == 0
     }
 
     pub fn targeting(&self) -> bool {
@@ -160,9 +347,9 @@ impl Camp {
         match self.parent {
             "Burroughs" => ("burroughs", self.row),
             "Quest" => ("camp_quest", self.row),
-            "Status" => ("camp_status", self.row),
             "Item" => ("camp_item", self.row),
             "Equip" => ("camp_equip", self.row),
+            "Status" => ("camp_status", self.row),
             "Stock" => ("camp_stock", self.row),
             "Summon" => ("summon", selected),
             "Use item" => ("recipient", selected),
@@ -177,7 +364,8 @@ impl Camp {
         // Reading the whole word loses the command rail on its second row.
         let parent_id = u32::from(byte(m, c + 0x9c)?);
         let section = m.plain_read32(c + 0x24)?;
-        let equip = equip_parent(parent_id, m.plain_read32(c + 0x6c)?);
+        let rail = byte(m, c + 0x98)?;
+        let equip = rail == Rail::Equip as u8;
         let root = ptr(m, 0x43da2c)?;
         // Returning from Have, the old All/Back strip outlives the sheet.
         if (mode, section) == (4, 21) && m.plain_read32(c + 0x20)? == 14 {
@@ -188,6 +376,17 @@ impl Camp {
             gear.tag = "equipment_transition";
             gear.keys.clear();
             return Some(View::Shop(gear));
+        }
+        // A list is in place as soon as its page begins to come in.
+        // That goes for the way back from whom it is used on, too.
+        if mode == 4 && matches!(section, 6 | 11 | 15) {
+            return match m.plain_read32(c + 0x20)? {
+                10 | 12 | 13 if parent_id == 1 => {
+                    Inventory::read(m, c, ptr(m, 0x43e2ac)?).map(View::Inventory)
+                }
+                14 => Skills::read(m, c, ptr(m, 0x43e2ac)?, root, mode).map(View::Skills),
+                _ => None,
+            };
         }
         if !matches!(
             mode,
@@ -214,15 +413,19 @@ impl Camp {
         let s = ptr(m, 0x43e2ac)?;
         let g = ptr(m, 0x43dcf0)?;
         let stock = Stock::read(g, s, ptr(m, 0x43dd24), mode, |a| m.plain_read32(a))?;
-        if mode == 6 && stock.phase == 0 && section != 5 {
+        // The lower screen has the menu by now, as it opens and on the way
+        // back from a page of it or from the apps.
+        let entering = section == 0 && strip == 1;
+        if mode == 6 && stock.phase == 0 && !matches!(section, 5 | 34) && !entering {
             return None;
         }
         let (parent, labels, row) = match (mode, section) {
-            (6, section) | (42, section @ 6) => {
-                let rail = byte(m, c + 0x98)?;
+            (6, _) | (42, 6) => {
+                // Sort is opened from the root.
+                let rail = if mode == 42 { Rail::Camp as u8 } else { rail };
                 let count = m.plain_read32(c + 0x6c)?;
-                let (name, labels) =
-                    rail_commands(if mode == 42 { 1 } else { rail }, section, parent_id, count)?;
+                let (name, labels) = commands(rail, count, unlocked(m, s)?)?;
+
                 let row = m.plain_read32(c + 0x7c)? as usize;
                 if row >= labels.len() {
                     return None;
@@ -256,28 +459,25 @@ impl Camp {
         }
         if mode == 15 && stock.sort.is_none() {
             let (start, row, _, _) = skill_window(|offset| m.plain_read32(c + offset))?;
-            let FieldSkill { caster, entry, .. } = field_skill(m, c, s, start + row)?;
-            let desc = crate::battle::skill_help(m, entry.id?).unwrap_or_default();
-            help = format!(
-                "{}    {}    {}\n{}",
-                caster.name,
-                entry.name,
-                entry.detail,
-                desc.replace('\n', "    ")
-            );
+            // What it does, then whom it reaches, as on the lower screen.
+            let FieldSkill { entry, .. } = field_skill(m, c, s, start + row)?;
+            help = crate::battle::skill_help(m, entry.id?).unwrap_or_default();
         }
         if help.is_empty() && mode == 6 && section != 42 {
             return None;
         }
-        let keys =
-            if matches!(stock.phase, 0 | 19 | 20) || matches!(mode, 11 | 15 | 42) && strip != 2 {
-                Vec::new()
-            } else {
-                match crate::game::read_actions(m, mode == 6) {
-                    Some(View::Actions(a)) => a,
-                    _ => Vec::new(),
-                }
-            };
+        // Those to use it on have theirs from the start.
+        let opening = matches!(mode, 11 | 15) && stock.phase == 0;
+        let keys = if !opening
+            && (matches!(stock.phase, 0 | 19 | 20) || matches!(mode, 11 | 15 | 42) && strip != 2)
+        {
+            Vec::new()
+        } else {
+            match crate::game::read_actions(m, mode == 6 || opening) {
+                Some(View::Actions(a)) => a,
+                _ => Vec::new(),
+            }
+        };
         let mut reserves = Vec::with_capacity(stock.capacity);
         for id in &stock.order {
             reserves.push(id.and_then(|i| unit(m, s, i)));
@@ -329,6 +529,121 @@ impl Camp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_goes_when_the_game_leaves_it() {
+        use crate::ui::camp::tests as fixtures;
+        let menu = View::Camp(fixtures::menu_fixture());
+        let goes = |view: &View, modes| leaves(view, modes, None, None);
+        let whole = Some(Parting::Whole);
+        // At rest, between rows of commands, and with a box over it.
+        assert_eq!(goes(&menu, [6, 6, 6]), None);
+        assert_eq!(goes(&menu, [3, 6, 6]), None);
+        assert_eq!(goes(&menu, [5, 6, 3]), None);
+        // Items keep the heading of the menu.
+        assert_eq!(goes(&menu, [4, 14, 6]), whole);
+        assert_eq!(goes(&menu, [4, 10, 6]), Some(Parting::BelowHeading));
+        for mode in [18, 22, 28, 34, 35, 36, 46, 47] {
+            assert_eq!(goes(&menu, [mode, 6, 6]), whole, "{mode}");
+        }
+        let items = View::Inventory(fixtures::inventory_fixture());
+        assert_eq!(goes(&items, [5, 6, 10]), Some(Parting::BelowHeading));
+        // On to whom it is used on, and from there the list comes in again.
+        assert_eq!(goes(&items, [5, 11, 10]), whole);
+        assert_eq!(goes(&items, [11, 11, 5]), whole);
+        for modes in [[10, 10, 6], [5, 12, 10], [40, 10, 10], [4, 10, 11]] {
+            assert_eq!(goes(&items, modes), None, "{modes:?}");
+        }
+        let skills = View::Skills(Default::default());
+        assert_eq!(goes(&skills, [5, 6, 14]), whole);
+        assert_eq!(goes(&skills, [5, 21, 14]), None);
+        assert_eq!(goes(&skills, [15, 15, 5]), whole);
+        assert_eq!(goes(&skills, [4, 14, 15]), None);
+    }
+    #[test]
+    fn a_page_stays_whole_until_camp_is_back() {
+        let page = |keys: usize| {
+            View::Skills(Skills {
+                keys: vec![Action(zakuro_core::services::hid::PadState::B, "Back"); keys],
+                ..Default::default()
+            })
+        };
+        let mut c = Closing::default();
+        let mut at = |modes, mut view: View, tick| {
+            let kept = c.step(&mut view, modes, false, tick);
+            (kept, view)
+        };
+        assert_eq!(at(Some([14, 14]), page(1), 1), (false, page(1)));
+        // Its keys go first, and then the page.
+        for (tick, mode) in [(2, 5), (3, 5), (4, 1), (5, 2)] {
+            assert_eq!(at(Some([mode, 6]), page(0), tick), (true, page(1)));
+        }
+        assert_eq!(at(Some([2, 6]), View::Hidden, 6), (true, page(1)));
+        assert_eq!(at(Some([6, 6]), View::Hidden, 7), (false, View::Hidden));
+        // Nothing is kept on the way in, on to another page, or for too long.
+        assert_eq!(at(Some([4, 14]), View::Hidden, 8), (false, View::Hidden));
+        assert_eq!(at(Some([14, 14]), page(1), 9), (false, page(1)));
+        assert_eq!(at(Some([4, 21]), page(0), 10), (false, page(0)));
+        assert_eq!(at(Some([14, 14]), page(1), 11), (false, page(1)));
+        assert_eq!(at(Some([5, 6]), page(0), 12), (true, page(1)));
+        assert_eq!(at(Some([5, 6]), page(0), 53), (false, page(0)));
+        assert_eq!(at(None, View::Hidden, 54), (false, View::Hidden));
+    }
+    #[test]
+    fn a_tab_of_status_is_not_taken_for_the_way_back() {
+        use crate::status::{Content, Status, Turn};
+        let page = |tag, turn: Option<Turn>| {
+            View::Status(Status {
+                tag,
+                name: "Flynn".into(),
+                keys: match tag {
+                    "status" => vec![Action(zakuro_core::services::hid::PadState::R, "Skill")],
+                    _ => vec![],
+                },
+                help: Default::default(),
+                row: 0,
+                content: Content::Equipment(vec![]),
+                turn,
+            })
+        };
+        let turn = Turn {
+            tab: 1,
+            back: false,
+            to: None,
+        };
+        let mut c = Closing::default();
+        let at = Some([20, 6]);
+        assert!(!c.step(&mut page("status", None), at, false, 1));
+        let mut leaving = page("status_transition", None);
+        assert!(c.step(&mut leaving, at, false, 2));
+        assert!(leaving == page("status", None));
+        assert!(!c.step(&mut page("status", None), at, false, 3));
+        let mut turning = page("status_transition", Some(turn));
+        assert!(!c.step(&mut turning, at, false, 4));
+        assert!(matches!(turning, View::Status(s) if s.turn.is_some()));
+        // Back at Mido it goes a tick at a time, and nothing stays on show.
+        c.step(&mut page("status", None), at, true, 10);
+        for (tick, mode) in [(11, 20), (12, 20), (21, 2)] {
+            let mut view = page("status_transition", None);
+            assert!(!c.step(&mut view, Some([mode, 6]), true, tick));
+            assert!(matches!(view, View::RosterExit { sheet, age }
+                if sheet.plain() && u64::from(age) == tick - 11));
+        }
+    }
+    #[test]
+    fn the_stock_begins_to_leave_with_its_cards() {
+        for mode in [20, 24, 25] {
+            let at = [mode, 6, mode - 2];
+            // It opens (0), waits for a button (8), and is sorted (15).
+            for grid in [0, 4, 8, 15] {
+                assert!(!folds(at, grid, 0));
+            }
+            assert!(folds(at, 21, 0) && folds(at, 23, 0));
+            // The profile takes the place of the cards.
+            assert!(!folds(at, 21, 5));
+            assert!(folds([2, 6, mode], 1, 0));
+        }
+        assert!(!folds([6, 6, 24], 1, 0));
+    }
     #[test]
     fn empty_relic_hint_requires_the_entire_quantity_bank() {
         assert!(relics_empty(|offset| (0x9fe0..0xa170)
@@ -384,90 +699,74 @@ mod tests {
         assert!(!group.accepts(true, false, 0));
     }
 
-    #[test]
-    fn sort_return_uses_the_unlocked_camp_rail_even_with_a_stale_parent() {
-        for count in [5, 7, 8] {
-            assert_eq!(commands(42, 3, count), commands(0, 0, count));
-        }
+    const BOTH: [bool; 2] = [true; 2];
+
+    fn names(rail: Rail, count: u32, more: [bool; 2]) -> Vec<&'static str> {
+        commands(rail as u8, count, more).unwrap().1
     }
 
     #[test]
-    fn root_rail_wins_over_a_closed_skill_or_equip_task() {
-        for section in [3, 5] {
-            for count in [5, 7, 8] {
-                for cursor in 0..count {
-                    assert_eq!(
-                        commands(command_section(1, section), cursor, count),
-                        commands(0, 0, count)
-                    );
-                }
-            }
-            for count in [5, 7] {
-                assert_eq!(
-                    commands(command_section(5, section), 3, count).unwrap().0,
-                    "Equip"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn equip_opens_from_the_short_root_before_stock_unlocks() {
-        let root = commands(0, 2, 5).unwrap().1;
-        assert_eq!(root[2], "Equip");
-        for section in [3, 5] {
-            assert_eq!(commands(section, 2, 5).unwrap().0, "Equip");
-            assert_eq!(commands(section, 2, 5), commands(section, 3, 5));
-            assert_eq!(commands(command_section(1, section), 2, 5).unwrap().1, root);
-        }
-        assert!(equip_parent(2, 5));
-        for count in [5, 7] {
-            assert!(equip_parent(3, count));
-        }
-        // The same row is Stock in the longer roots.
-        for count in [2, 7, 8] {
-            assert!(!equip_parent(2, count));
-        }
-        assert_eq!(commands(3, 2, 2).unwrap().0, "Stock");
-    }
-
-    #[test]
-    fn quest_unlocks_before_stock_and_moves_burroughs() {
-        let root = commands(0, 0, 6).unwrap().1;
+    fn the_root_grows_with_what_is_unlocked() {
+        let five = ["Skill", "Item", "Equip", "Status", "Burroughs"];
+        assert_eq!(names(Rail::Camp, 5, BOTH), five);
+        let six = ["Skill", "Item", "Equip", "Status", "Quest", "Burroughs"];
+        assert_eq!(names(Rail::Camp, 6, BOTH), six);
+        let seven = names(Rail::Camp, 7, BOTH);
         assert_eq!(
-            root,
-            ["Skill", "Item", "Equip", "Status", "Quest", "Burroughs"]
+            &seven[2..],
+            &["Stock", "Equip", "Status", "Quest", "Burroughs"]
         );
-        for section in [3, 5] {
-            // Each child opens from the row that its name has in this root.
-            for (row, count) in [(1, 3), (2, 5), (4, 2), (5, 3), (5, 4)] {
-                assert_eq!(commands(section, row, count).unwrap().0, root[row as usize]);
-            }
-            for cursor in 0..6 {
-                assert_eq!(
-                    commands(command_section(1, section), cursor, 6).unwrap().1,
-                    root
-                );
-            }
-        }
-        assert_eq!(commands(42, 5, 6).unwrap().1, root);
+        let eight = names(Rail::Camp, 8, BOTH);
+        assert_eq!(&eight[..6], &seven[..6]);
+        assert_eq!(&eight[6..], &["Mido", "Burroughs"]);
+        assert!(commands(Rail::Camp as u8, 4, BOTH).is_none());
+        assert!(commands(Rail::Camp as u8, 9, BOTH).is_none());
     }
 
     #[test]
-    fn equip_slots_and_return_to_camp() {
-        assert_eq!(commands(3, 3, 5).unwrap().1[1], "Head");
-        assert_eq!(commands(5, 3, 5).unwrap().0, "Equip");
-        assert_eq!(commands(3, 3, 8).unwrap().1[3], "Equip");
-        assert_eq!(commands(20, 4, 8).unwrap().1[4], "Status");
-        assert_eq!(commands(20, 2, 2).unwrap().1[1], "Delete");
-        assert_eq!(commands(25, 2, 2), commands(3, 2, 2));
+    fn equip_has_a_place_for_each_kind_of_gear() {
         for n in [5, 7] {
-            let labels = commands(3, 3, n).unwrap().1;
+            let labels = names(Rail::Equip, n, BOTH);
             for (&label, &slot) in labels.iter().zip(crate::shop::slots(n as usize).unwrap()) {
                 assert_eq!(label, crate::shop::GEAR[slot]);
             }
         }
     }
+
+    #[test]
+    fn status_and_quest_both_have_two_commands() {
+        assert_eq!(names(Rail::Status, 2, BOTH), ["Party", "Analyze"]);
+        assert_eq!(names(Rail::Quest, 2, BOTH), ["Main", "Challenge"]);
+        assert_eq!(names(Rail::Stock, 2, BOTH), ["Summon", "Delete"]);
+        // Mido has a page of his own.
+        assert!(commands(8, 4, BOTH).is_none());
+    }
+
+    #[test]
+    fn burroughs_shows_every_command_the_save_has() {
+        let list = |count, more| names(Rail::Burroughs, count, more);
+        assert_eq!(list(3, [false; 2]), ["Save", "Load", "Play Log"]);
+        assert_eq!(list(4, [false; 2]), ["Save", "Load", "App", "Play Log"]);
+        let five = ["Save", "Load", "App", "StreetPass", "Play Log"];
+        assert_eq!(list(5, [true, false]), five);
+        let five = ["Save", "Load", "App", "Difficulty", "Play Log"];
+        assert_eq!(list(5, [false, true]), five);
+        let six = [
+            "Save",
+            "Load",
+            "App",
+            "StreetPass",
+            "Difficulty",
+            "Play Log",
+        ];
+        assert_eq!(list(6, BOTH), six);
+        assert_eq!(
+            list(4, [false, true]),
+            ["Save", "Load", "Difficulty", "Play Log"]
+        );
+        assert!(commands(Rail::Burroughs as u8, 7, BOTH).is_none());
+    }
+
     #[test]
     fn equipment_shows_gun_coverage_and_ammo_attribute() {
         assert_eq!(gun_range(1, 0x11), Some(("All", "1".into())));
@@ -482,64 +781,6 @@ mod tests {
         assert_eq!(hit_range(0x11).as_deref(), Some("1"));
         assert_eq!(hit_range(0x31).as_deref(), Some("1~3"));
         assert_eq!(hit_range(0x13), None);
-    }
-    #[test]
-    fn mido_unlock_moves_burroughs_without_hiding_the_root() {
-        let before = commands(0, 0, 7).unwrap().1;
-        let after = commands(0, 0, 8).unwrap().1;
-        assert_eq!(before[6], "Burroughs");
-        assert_eq!(&after[6..], &["Mido", "Burroughs"]);
-        assert_eq!(commands(3, 6, 8).unwrap().1, after);
-        for row in [0, 7, 6] {
-            assert_eq!(commands(5, row, 8).unwrap().1, after);
-        }
-        assert_eq!(commands(3, 7, 4), commands(3, 6, 4));
-    }
-    #[test]
-    fn streetpass_moves_play_log_without_replacing_the_equipment_menu() {
-        for section in [3, 5, 34, 52] {
-            let (name, list) = commands(section, 7, 5).unwrap();
-            assert_eq!(name, "Burroughs");
-            assert_eq!(list, ["Save", "Load", "App", "StreetPass", "Play Log"]);
-        }
-        for section in [3, 5, 34] {
-            assert_eq!(commands(section, 7, 4).unwrap().1[3], "Play Log");
-        }
-    }
-    #[test]
-    fn unlocked_status_and_difficulty_survive_child_returns() {
-        for section in [3, 5, 20] {
-            assert_eq!(
-                rail_commands(6, section, 4, 2).unwrap().1,
-                ["Party", "Analyze"]
-            );
-        }
-        assert_eq!(rail_commands(7, 3, 4, 2).unwrap().0, "Quest");
-        for section in [3, 5] {
-            assert_eq!(
-                rail_commands(9, section, 7, 6).unwrap().1,
-                [
-                    "Save",
-                    "Load",
-                    "App",
-                    "StreetPass",
-                    "Difficulty",
-                    "Play Log"
-                ]
-            );
-            assert_eq!(rail_commands(1, section, 7, 6).unwrap().0, "Camp");
-        }
-    }
-
-    #[test]
-    fn parent_disambiguates_three_command_children() {
-        assert_eq!(commands(3, 3, 5).unwrap().0, "Equip");
-        assert_eq!(commands(5, 1, 3), commands(3, 1, 3));
-        assert_eq!(commands(5, 5, 2), commands(3, 5, 2));
-        assert_eq!(commands(3, 1, 3).unwrap().1[0], "Expendable");
-        assert_eq!(commands(3, 6, 3).unwrap().1[0], "Save");
-        assert_eq!(commands(3, 2, 2).unwrap().1[0], "Summon");
-        assert!(commands(3, 0, 3).is_none());
     }
 }
 
@@ -640,14 +881,14 @@ pub(crate) fn description(m: &Memory, id: u32, record: u32) -> Option<String> {
                             for (value, name) in [(0x17ce, "Resist"), (0x0832, "Weak")] {
                                 for (i, element) in names.iter().enumerate() {
                                     if half(m, record + 116 + 2 * i as u32)? == value {
-                                        effects.push(format!("{element} {name}"))
+                                        effects.push(format!("{element}:{name}"))
                                     }
                                 }
                             }
                             if effects.is_empty() {
                                 return None;
                             }
-                            out.push_str(&effects.join("    "));
+                            out.push_str(&effects.join(" "));
                         }
                         13 if id == 661 => out.push_str("None"),
                         code @ 2..=6 if (61..=830).contains(&id) => {
@@ -703,6 +944,7 @@ impl Inventory {
         let mode = m.plain_read32(c + 0x18)?;
         let kind = match mode {
             41 => m.plain_read32(c + 0x24)?,
+            4 => m.plain_read32(c + 0x20)?,
             11 => 10,
             _ => mode,
         };
@@ -769,9 +1011,6 @@ impl Inventory {
             let detail = format!("×{owned}");
             if i == row {
                 help = description(m, id, at).unwrap_or_else(|| name.clone());
-                if mode == 11 {
-                    help = format!("{name}   {detail}\n{}", help.replace('\n', "  "))
-                }
             }
             list.push(crate::battle::Entry {
                 rank: 0,
@@ -802,7 +1041,7 @@ impl Inventory {
             None
         };
         let keys = match crate::game::read_actions(m, sort.is_none()) {
-            Some(View::Actions(a)) => a,
+            Some(View::Actions(a)) if mode != 4 => a,
             _ => vec![],
         };
         Some(Self {
@@ -822,7 +1061,7 @@ impl Inventory {
 }
 
 // Keep the controller order, including repeated skills owned by different units.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Skills {
     /// Have uses the selected owner's learned order. Only All can cast.
     pub have: bool,
@@ -846,6 +1085,35 @@ pub struct FieldSkill {
     pub cost: u32,
     preview: bool,
     field: Option<(bool, u8)>,
+}
+#[cfg(test)]
+impl FieldSkill {
+    pub(crate) fn sample(species: u16, name: &str, icon: u16) -> Self {
+        Self {
+            caster: Hero {
+                species,
+                smirk: false,
+                ailments: 0,
+                unit: 1,
+                name: "Test".into(),
+                hp: 40,
+                max_hp: 100,
+                mp: 12,
+                max_mp: 24,
+                level: 12,
+            },
+            entry: crate::battle::Entry {
+                rank: 0,
+                name: name.into(),
+                icon: Some(icon),
+                detail: "5 MP".into(),
+                id: None,
+            },
+            cost: 5,
+            preview: false,
+            field: None,
+        }
+    }
 }
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Patients {

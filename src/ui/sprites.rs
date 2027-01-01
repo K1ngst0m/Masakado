@@ -10,13 +10,6 @@ pub(super) struct Placed<'a> {
 }
 
 impl Placed<'_> {
-    /// Whether any of it lands on the canvas rectangle `[x, y, w, h]`.
-    pub(super) fn touches(&self, [x, y, w, h]: [f32; 4]) -> bool {
-        let low = |a: usize| self.corners.iter().fold(f32::MAX, |n, c| n.min(c[a]));
-        let high = |a: usize| self.corners.iter().fold(f32::MIN, |n, c| n.max(c[a]));
-        low(0) < x + w && high(0) > x && low(1) < y + h && high(1) > y
-    }
-
     // The columns or rows it can reach of a picture `len` of them long.
     fn span(
         &self,
@@ -59,12 +52,20 @@ pub(super) fn paint_all(
         }
         return;
     }
-    let rows = height.div_ceil(threads).max(1);
+    // Only the rows they reach, or most threads would have nothing to do.
+    let spans = placed.iter().map(|p| p.span(1, origin, unit, height));
+    let spans = spans.filter(|s| !s.is_empty());
+    let Some(reach) = spans.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)) else {
+        return;
+    };
+    let rows = reach.len().div_ceil(threads).max(1);
+    let pixels = &mut pixels[reach.start * width * 4..reach.end * width * 4];
     std::thread::scope(|scope| {
         for (n, band) in pixels.chunks_mut(rows * width * 4).enumerate() {
+            let first = reach.start + n * rows;
             scope.spawn(move || {
                 for p in placed {
-                    paint(band, width, origin, unit, n * rows, p);
+                    paint(band, width, origin, unit, first, p);
                 }
             });
         }
@@ -356,6 +357,7 @@ mod tests {
                 for (width, len, origin, unit) in [
                     (1280, 1280 * 720 * 4, [0., 0.], [1., 1.]),
                     (154, 154 * 256 * 4, [363., 525.], [110. / 154., 183. / 256.]),
+                    (308, 308 * 512 * 4, [363., 525.], [110. / 308., 183. / 512.]),
                 ] {
                     let mut now = ground[..len].to_vec();
                     let mut before = now.clone();

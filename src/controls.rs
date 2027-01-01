@@ -291,7 +291,7 @@ impl Controls {
         }
         let page = (
             match view {
-                View::Mido(v) if v.tag == "fusion_recommended" => "mido",
+                View::Mido(v) => v.lobby().unwrap_or(v.tag),
                 _ => view.tag().0,
             },
             match view {
@@ -511,14 +511,16 @@ impl Controls {
             }
             // Open a recommendation from the rail for inspection. Only
             // a subsequent click on the sheet can accept the recipe.
-            (View::Mido(v), Intent::Preview(to))
-                if matches!(v.tag, "mido" | "fusion_recommended") && to < v.results.len() =>
-            {
+            (View::Mido(v), Intent::Preview(to)) if v.lobby().is_some() && to < v.results.len() => {
                 let from = if v.horizontal { v.results.len() } else { v.row };
                 if from == to {
                     return;
                 }
                 (from, to)
+            }
+            // The menu is below the recommendations. Down to it first.
+            (View::Mido(v), Intent::Camp(_)) if v.tag == "fusion_recommended" => {
+                (v.row, v.results.len())
             }
             (View::Mido(v), Intent::Camp(to))
                 if v.horizontal && (v.start..v.start + v.rows.len()).contains(&to) =>
@@ -607,6 +609,11 @@ impl Controls {
             {
                 (c.row, to)
             }
+            (View::Difficulty(v), Intent::Camp(to))
+                if !v.keys.is_empty() && to < crate::camp::Difficulty::LABELS.len() =>
+            {
+                (v.row, to)
+            }
             (View::Battle(b), Intent::Battle(to)) if b.mode == 1 && to < b.commands.len() => {
                 (b.row, to)
             }
@@ -639,6 +646,7 @@ impl Controls {
             (View::Allot(_, Some((rows, row))), Intent::Choice(to)) if to < rows.len() => {
                 (*row, to)
             }
+            (View::Choice { opening: true, .. }, Intent::Choice(_)) => return,
             (View::Choice { row, .. }, Intent::Choice(to)) => (*row, to),
             (
                 View::Title {
@@ -667,6 +675,7 @@ impl Controls {
                         Pad::UP
                     }
                 }
+                Intent::Camp(_) if matches!(view, View::Mido(v) if !v.horizontal) => Pad::DOWN,
                 Intent::History(_) if from / 4 != to / 4 => {
                     if from < to {
                         Pad::DOWN
@@ -763,6 +772,7 @@ mod tests {
         let mut c = Controls::default();
         let page = |row| {
             View::Status(crate::status::Status {
+                turn: None,
                 tag: "enemy_status",
                 row,
                 name: "???".into(),
@@ -793,6 +803,7 @@ mod tests {
         let mut c = Controls::default();
         let demon = crate::mido::Demon {
             stock: false,
+            fallen: false,
             id: 292,
             name: "Nozuchi".into(),
             race: "Snake".into(),
@@ -812,14 +823,15 @@ mod tests {
         let mut ui = crate::ui::Ui::new(None, 1.6).unwrap();
         let lobby = View::Mido(v.clone());
         ui.update(&lobby, 1, None);
-        let click = ui.hit((1060. / 1280., 125. / 720.), false);
+        let click = ui.hit((1060. / 1280., 155. / 720.), false);
         assert_eq!(click, Some(Intent::Preview(1)));
         let mut input = InputState::default();
         c.apply(&lobby, &mut input, click);
         assert_eq!(input.buttons, Pad::UP);
         v.tag = "fusion_recommended";
         v.horizontal = false;
-        v.rows.truncate(3);
+        v.menu = std::mem::take(&mut v.rows);
+        v.rows = vec!["Nozuchi".into(); 3];
         for row in [2, 1] {
             v.row = row;
             for _ in 0..9 {
@@ -831,10 +843,60 @@ mod tests {
         }
         let sheet = View::Mido(v);
         ui.update(&sheet, 25, None);
-        let click = ui.hit((220. / 1280., 444. / 720.), false);
+        // The menu below it is one more step down, never a confirmation.
+        let menu = ui.hit((215. / 1280., 545. / 720.), false);
+        assert_eq!(menu, Some(Intent::Camp(1)));
+        let mut way = Controls::default();
+        let mut down = InputState::default();
+        way.apply(&sheet, &mut down, menu);
+        assert_eq!(down.buttons, Pad::DOWN);
+        // And along it to the one that was clicked.
+        let pressed: Vec<_> = (0..16)
+            .map(|_| {
+                let mut input = InputState::default();
+                way.apply(&lobby, &mut input, None);
+                input.buttons
+            })
+            .skip(8)
+            .filter(|b| !b.is_empty())
+            .collect();
+        assert!(!pressed.is_empty() && pressed.iter().all(|&b| b == Pad::RIGHT));
+        let click = ui.hit((220. / 1280., 370. / 720.), false);
         assert_eq!(click, Some(Intent::Move(1)));
         c.apply(&sheet, &mut input, click);
         assert_eq!(input.buttons, Pad::A);
+
+        // The same goes for the two menus after it, with two buttons each.
+        for (tag, menu) in [
+            ("fusion_method", ["Search", "Special"]),
+            ("compendium_method", ["View", "Register"]),
+        ] {
+            let View::Mido(mut v) = lobby.clone() else {
+                unreachable!()
+            };
+            v.tag = tag;
+            v.rows = menu.map(String::from).to_vec();
+            let small = View::Mido(v.clone());
+            ui.update(&small, 26, None);
+            let click = ui.hit((1060. / 1280., 155. / 720.), false);
+            assert_eq!(click, Some(Intent::Preview(1)));
+            let mut way = Controls::default();
+            let mut input = InputState::default();
+            way.apply(&small, &mut input, click);
+            assert_eq!(input.buttons, Pad::UP);
+            v.tag = "fusion_recommended";
+            v.horizontal = false;
+            v.row = 1;
+            v.menu = std::mem::replace(&mut v.rows, vec!["Nozuchi".into(); 3]);
+            assert_eq!(v.lobby(), Some(tag));
+            let sheet = View::Mido(v);
+            ui.update(&sheet, 27, None);
+            let at = |x: f32| ui.hit((x / 1280., 545. / 720.), false);
+            assert_eq!(at(215.), Some(Intent::Camp(0)));
+            assert_eq!(at(305.), Some(Intent::Camp(1)));
+            // There is nothing where the other menu has more.
+            assert_eq!([at(125.), at(395.)], [None; 2]);
+        }
     }
 
     #[test]
@@ -919,6 +981,7 @@ mod tests {
         c.apply(&View::ResultNext, &mut i, Some(Intent::Key(Pad::A)));
         assert_eq!(i.buttons, Pad::A);
         let choice = View::Choice {
+            opening: false,
             battle: false,
             elevator: None,
             held: None,
@@ -931,6 +994,25 @@ mod tests {
             i = InputState::default();
             c.apply(&choice, &mut i, None);
             assert!(i.buttons.is_empty());
+        }
+    }
+    #[test]
+    fn an_answer_box_takes_no_click_until_it_is_there() {
+        for opening in [true, false] {
+            let view = View::Choice {
+                opening,
+                battle: false,
+                elevator: None,
+                held: None,
+                help: Default::default(),
+                keys: Vec::new(),
+                rows: vec!["Yes".into(), "No".into()],
+                row: 0,
+            };
+            let mut c = Controls::default();
+            let mut i = InputState::default();
+            c.apply(&view, &mut i, Some(Intent::Choice(1)));
+            assert_eq!(i.buttons.is_empty(), opening);
         }
     }
     #[test]

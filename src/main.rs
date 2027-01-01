@@ -12,6 +12,7 @@ mod damage;
 mod desktop;
 #[path = "../engine/adapters/display.rs"]
 mod display;
+mod exits;
 mod game;
 #[path = "../engine/adapters/hid.rs"]
 mod hid;
@@ -150,7 +151,7 @@ fn play_session(
     let creator = desktop.as_ref().map(|d| d.canvas.texture_creator());
     let mut pictures = desktop::Pictures::default();
     let mut layer = None;
-    let mut overlay = None;
+    let mut overlay = desktop::Overlay::default();
     ::mido::support::stage("load game and content");
     let mut replay = o.replay.as_deref().map(Replay::open).transpose()?;
     let clock = hid::clock(replay.as_ref(), o.clock, o.record.is_some());
@@ -285,6 +286,7 @@ fn play_session(
     ui.map_see_through(o.prefs.map_see_through, o.prefs.map_always_see_through);
     ui.battle_ui(o.prefs.modern_battle_ui);
     ui.crt_speed(o.prefs.crt_speed);
+    ui.town_list(o.prefs.town_list);
     ui.undub = o.prefs.mods.japanese;
     ui.bindings(o.prefs.bindings);
     let mut view = game::View::read(&s.memory);
@@ -297,7 +299,6 @@ fn play_session(
     let mut camera = controls::Camera::default();
     let mut orbit = ::mido::camera::Camera::new();
     let mut mapper = mapper::Mapper::default();
-    let mut difficulty_picker = false;
     let mut last_audio = None;
     let mut metrics = ::mido::metrics::Trace::open(
         &o.data,
@@ -321,6 +322,13 @@ fn play_session(
     };
     let mut layout = layout_for(&view, &s.memory);
     let mut restart = None;
+    let mut town_return = town::Return::default();
+    let mut closing = camp::Closing::default();
+    let mut journal = quest::Journal::default();
+    let mut toll = ui::Toll::default();
+    let mut party: Option<game::View> = None;
+    let mut leveled = ui::Farewell::default();
+    let mut camp_seen = None;
     let mut completed = scene.start;
     let mut faults = Vec::new();
     let mut after_name = false;
@@ -349,13 +357,7 @@ fn play_session(
             }
             let field = replay.is_none() && !o.console && controls::Camera::field(&view);
             let minimap = field && matches!(&view, game::View::Field(c, _) if c.local_minimap());
-            let Some(mut i) = d.poll(
-                layout,
-                field,
-                controls::Camera::attack(&view),
-                minimap,
-                difficulty_picker,
-            )?
+            let Some(mut i) = d.poll(layout, field, controls::Camera::attack(&view), minimap)?
             else {
                 break;
             };
@@ -391,7 +393,13 @@ fn play_session(
                             d.after_restore()?;
                             pictures = Default::default();
                             layer = None;
-                            overlay = None;
+                            overlay = Default::default();
+                            town_return = Default::default();
+                            closing = Default::default();
+                            journal = Default::default();
+                            leveled = Default::default();
+                            camp_seen = None;
+                            ui.kept = false;
                             view = game::View::read(&s.memory);
                             file_menu = None;
                             controls = Default::default();
@@ -465,9 +473,7 @@ fn play_session(
         };
         let mut input = replay.as_mut().map(|r| r.input(frame - 1)).unwrap_or(live);
         if !o.raw && !o.console {
-            let device = desktop
-                .as_ref()
-                .filter(|d| !d.peek && !difficulty_picker && replay.is_none());
+            let device = desktop.as_ref().filter(|d| !d.peek && replay.is_none());
             let pointer = device.and_then(|d| d.pointer).map(|(x, y)| {
                 (
                     0.5 + (x - 0.5) * (layout / projection::WIDE).max(1.),
@@ -507,7 +513,9 @@ fn play_session(
             }
         }
         if !o.console {
-            s.gpu.immediate_transform = match &view {
+            ui.watch_bars(&view);
+            s.gpu.fog_backdrop = chart::fog_backdrop(&view, s.gpu.fog_backdrop);
+            let page: Option<(f32, zakuro_gpu::ImmediateTransform)> = match &view {
                 game::View::Battle(_) => Some((ui.action_label_y(), ui::observe_battle)),
                 // The first battle caption arrives while the outgoing placement
                 // grid is still on screen. Move it before the party returns.
@@ -517,14 +525,19 @@ fn play_session(
                         ui::observe_battle(y, regs, vs, vertices);
                     }))
                 }
+                game::View::RosterExit { sheet, .. } if sheet.plain() => {
+                    Some((o.aspect, projection::profile::<false>))
+                }
                 game::View::RosterExit { .. } => Some((o.aspect, projection::sheet_footer)),
                 game::View::Field(..) => Some((o.aspect, ui::observe_field)),
                 game::View::Hidden | game::View::Actions(_) | game::View::Choice { .. } => {
                     Some((o.aspect, ui::observe_dialogue))
                 }
-                game::View::Shop(v) if v.fitting || v.equipment => {
-                    Some((o.aspect, projection::outfit))
-                }
+                game::View::Mido(v) if v.topics() => Some((o.aspect, ui::observe_dialogue)),
+                game::View::Shop(v) if v.equipment => Some((o.aspect, projection::outfit::<true>)),
+                game::View::Shop(v) if v.fitting => Some((o.aspect, projection::outfit::<false>)),
+                game::View::Level(_) | game::View::Allot(..) => Some((o.aspect, projection::level)),
+                view if ui::growth_sheet(view) => Some((o.aspect, projection::lesson)),
                 game::View::Book(_) => Some((o.aspect, projection::profile::<true>)),
                 _ if ui::sheet(&view)
                     || matches!(&view, game::View::Mido(v) if v.tag == "fusion_open") =>
@@ -533,11 +546,20 @@ fn play_session(
                 }
                 _ => None,
             };
+            // The speech box can be on any of them.
             let aspect = if matches!(view, game::View::Title { .. }) {
                 projection::BASE
             } else {
                 o.aspect
             };
+            ui::set_page(page);
+            // A page that scales the box itself needs it as the game has it.
+            let speech = if ui::scales_speech(&view) {
+                projection::BASE
+            } else {
+                aspect
+            };
+            s.gpu.immediate_transform = Some((speech, ui::upper_screen));
             s.recompiled.as_mut().unwrap().plugin_state().unwrap().0[0] =
                 u64::from(aspect.to_bits());
         }
@@ -560,26 +582,37 @@ fn play_session(
             if let Some(session) = awards {
                 session.tick(&view, &s.memory);
             }
+            town_return.settle(&mut view, &s.memory, frame);
+            ui.kept = closing.settle(&mut view, &s.memory, frame);
+            ui.glide = journal.settle(&mut view, &s.memory);
+            ui.parting = camp::parting(&view, &s.memory);
+            ui.arriving = camp::arriving(&view, &s.memory);
+            leveled.settle(&mut view, frame);
+            if camp::open(&s.memory) {
+                camp_seen = Some(frame);
+            }
             if let Some(d) = desktop.as_mut().filter(|_| replay.is_none() && !o.console) {
                 d.naming(matches!(view, game::View::Name { phase: 2, .. }));
             }
             mapper.sync(&mut view);
-            difficulty_picker = !o.console
-                && matches!(view, game::View::Actions(_))
-                && camp::difficulty_picker(&s.memory);
             if let Some(p) = &mut presence {
                 p.update(&view);
             }
             layout = layout_for(&view, &s.memory);
             if !o.console {
+                s.gpu.omit_sprites(camp::omitted(&s.memory));
+                let shown = toll.sample(&view, &s.memory, frame);
+                ui.toll = shown.as_ref().map(|(_, way)| *way);
+                party = shown.map(|(view, _)| view);
                 ui.inspect(
                     frame,
                     &view,
                     desktop.as_ref().is_some_and(|d| d.inspect),
                     input.buttons,
                 );
+                let view = party.as_ref().unwrap_or(&view);
                 if let Some(title) = s.title.as_ref() {
-                    ui.prepare(title, &view, &s.memory, frame)
+                    ui.prepare(title, view, &s.memory, frame)
                 }
             }
         }
@@ -637,14 +670,15 @@ fn play_session(
             .as_mut()
             .map_or(!o.console && dump, |d| d.draw_frame(started, dump))
         {
-            let peek = difficulty_picker || desktop.as_ref().is_some_and(|d| d.peek);
+            let peek = desktop.as_ref().is_some_and(|d| d.peek);
             if !peek && !o.console {
-                ui.impact_frame(&view, &mut s);
+                let view = party.as_ref().unwrap_or(&view);
+                ui.impact_frame(view, &mut s);
                 if let Some(d) = &desktop {
                     ui.density(d.density(layout));
                 }
                 ui.update(
-                    &view,
+                    view,
                     frame,
                     desktop.as_ref().and_then(|d| d.gamepad()).or_else(|| {
                         developer_env("TEST_GAMEPAD").map(|_| desktop::Legends::default())
@@ -653,7 +687,9 @@ fn play_session(
             }
             ui_us = audio_end.elapsed().as_micros();
             let aspect = layout;
-            let native = (!peek && !o.console && view != game::View::Hidden).then_some(&ui);
+            // The game takes a moment to bring the scene back after Camp.
+            let melt = camp_seen.filter(|seen| frame - seen < 60).map(|_| frame);
+            let native = (!peek && !o.console && !ui.blank()).then_some(&ui);
             if dump && !o.console {
                 if let Some(d) = desktop.as_mut() {
                     d.capture = Some(capture.join(format!("screen-{frame}.ppm")))
@@ -664,14 +700,14 @@ fn play_session(
                     Some(d) => {
                         let creator = creator.as_ref().unwrap();
                         let shown =
-                            d.compose(&mut s, creator, &mut pictures, native, aspect, false)?;
+                            d.compose(&mut s, creator, &mut pictures, native, aspect, melt, false)?;
                         if shown && d.sample_due() && s.gpu.next_sample() {
                             // The additional presentation shares a guest tick with
                             // the preceding frame. Capture it separately for motion QA.
                             if dump && developer_env("DUMP_EXTRA").is_some() {
                                 d.capture = Some(capture.join(format!("extra-{frame}.ppm")));
                             }
-                            d.compose(&mut s, creator, &mut pictures, native, aspect, true)?;
+                            d.compose(&mut s, creator, &mut pictures, native, aspect, melt, true)?;
                         }
                         shown
                     }
@@ -704,7 +740,8 @@ fn play_session(
                         creator.as_ref().unwrap(),
                         &mut layer,
                         &mut overlay,
-                        &mut pictures.sharp,
+                        [&mut pictures.held, &mut pictures.cover],
+                        &mut pictures.glass,
                         native,
                         &picture.0,
                         picture.1,

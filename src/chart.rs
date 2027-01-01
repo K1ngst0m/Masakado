@@ -35,6 +35,20 @@ pub struct Chart {
     pub markers: Vec<(u16, [i32; 4], [u8; 4])>,
     cells: BTreeSet<(u8, i32, i32)>,
 }
+const NARAKU: u32 = 10;
+/// How much of the fog the stone around the hole has taken on.
+const PASSAGE_FOG: f32 = 0.52;
+/// Naraku's stairs between the strata are open at the back of the model. The
+/// game clears to black, so the hole shows as a black square. Clear to the
+/// passage's fog there, and keep doing so while someone talks.
+pub fn fog_backdrop(view: &crate::game::View, share: f32) -> f32 {
+    use crate::game::View;
+    match view {
+        View::Field(c, _) if c.atlas == NARAKU => PASSAGE_FOG,
+        View::Hidden | View::Actions(_) | View::Choice { .. } => share,
+        _ => 0.,
+    }
+}
 fn number(m: &Memory, at: u32) -> Option<i32> {
     let n = f32::from_bits(m.plain_read32(at)?);
     (n.is_finite() && n.abs() < 32768.).then(|| n.round() as i32)
@@ -538,7 +552,7 @@ impl Terrain {
                             } else {
                                 let a = u16::from(alpha);
                                 for pixel in block {
-                                    for j in 0..3 {
+                                    for j in 0..4 {
                                         pixel[j] = ((u16::from(color[j]) * a
                                             + u16::from(pixel[j]) * (255 - a)
                                             + 127)
@@ -592,6 +606,44 @@ fn overlay(dst: &mut [u8; 4], src: [u8; 4], tint: [u8; 4]) {
     dst[3] = (alpha + (u32::from(dst[3]) * (255 - alpha) + 127) / 255) as u8;
 }
 
+/// A made-up floor and a map of it.
+#[cfg(test)]
+pub(crate) fn sample() -> (Terrain, Chart) {
+    let mut pixels = Pixmap::new(192, 144).unwrap();
+    for (i, p) in pixels.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 192, i / 192);
+        p.copy_from_slice(&[(x * 5) as u8, (y * 7) as u8, (x ^ y) as u8, 255]);
+    }
+    let terrain = Terrain {
+        id: 13,
+        texture: Some(SheetImage { pixels, scale: 1 }),
+    };
+    let tile = |display, tint| Tile {
+        origin: None,
+        display,
+        tint,
+        uv: [0, 0, 192, 144],
+    };
+    let chart = Chart {
+        atlas: 13,
+        title: "Naraku 1st Stratum".into(),
+        failed: false,
+        viewed: None,
+        category: 81,
+        player: Some([160, 120]),
+        floor: 1,
+        buttons: [true; 4],
+        pressed: [0; 4],
+        zoomed_out: false,
+        open: false,
+        heading: 0,
+        tiles: vec![tile([70, 60], [255; 4]), tile([120, 90], [0, 255, 0, 128])],
+        markers: vec![(7001, [130, 100, 12, 12], [255; 4])],
+        cells: BTreeSet::new(),
+    };
+    (terrain, chart)
+}
+
 #[derive(Clone, Copy)]
 pub struct Pane {
     pub center: [i32; 2],
@@ -609,6 +661,15 @@ impl Pane {
         half: [160, 102],
         scale: 3,
     };
+    /// The same on a canvas so many times as fine.
+    pub fn finer(self, times: i32) -> Self {
+        Self {
+            center: self.center.map(|v| v * times),
+            scale: self.scale * times,
+            ..self
+        }
+    }
+
     // Clip in map coordinates so a partially visible staircase keeps its
     // original scale and never writes into the title bar or the button rail.
     pub fn glyph(self, out: &mut Pixmap, image: &Pixmap, [x, y, w, h]: [i32; 4], tint: [u8; 4]) {
@@ -654,6 +715,21 @@ pub(crate) fn facing(heading: i32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Both strata share the map sheet, so one rule covers their stairs.
+    #[test]
+    fn only_naraku_clears_to_its_fog() {
+        use crate::game::View;
+        let field = |atlas| {
+            let (_, mut chart) = sample();
+            chart.atlas = atlas;
+            View::Field(chart, vec![])
+        };
+        assert_eq!(fog_backdrop(&field(NARAKU), 0.), PASSAGE_FOG);
+        assert_eq!(fog_backdrop(&field(13), PASSAGE_FOG), 0.);
+        assert_eq!(fog_backdrop(&View::Hidden, PASSAGE_FOG), PASSAGE_FOG);
+        assert_eq!(fog_backdrop(&View::Hidden, 0.), 0.);
+    }
+
     #[test]
     fn failed_analysis_tracks_the_current_world_even_when_tiles_are_loaded() {
         for area in [25, 30, 102] {

@@ -11,6 +11,86 @@ pub struct QuestRow {
     pub status: &'static str,
     pub done: bool,
 }
+/// Where the game has its own page, when that came over a scene and not from
+/// Camp. The count is of its steps, each of two ticks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Stage {
+    #[default]
+    Away,
+    Comes(u32),
+    Rests,
+    Goes(u32),
+}
+
+impl Stage {
+    fn read(m: &Memory) -> Self {
+        if crate::camp::open(m) {
+            return Self::Away;
+        }
+        let at = |a| m.plain_read32(ptr(m, 0x43dd50)? + a);
+        let step = at(0x10).unwrap_or_default();
+        match at(4) {
+            None => Self::Away,
+            // So it also is before the first step, still without a list.
+            Some(0) if at(0x67c) == Some(0) && at(0x618) == Some(0) => Self::Away,
+            Some(0) => Self::Goes(6),
+            Some(1) => Self::Comes(step),
+            // Something is given. It goes right after.
+            Some(13) => Self::Goes(1),
+            Some(3) => Self::Goes(step),
+            Some(_) => Self::Rests,
+        }
+    }
+
+    /// How far to the right the page is, of the width of the screen.
+    fn shift(self) -> f32 {
+        // As measured on the upper screen, 400 wide.
+        const COMES: [f32; 9] = [298., 298., 243., 193., 148., 108., 73., 43., 18.];
+        let from_left = match self {
+            Self::Away | Self::Rests => 0.,
+            Self::Comes(step) => COMES.get(step as usize).copied().unwrap_or(0.),
+            // It is some wider than the screen.
+            Self::Goes(step) => (22. - 80. * step.saturating_sub(2) as f32).min(0.),
+        };
+        from_left / 400.
+    }
+}
+
+/// In the tavern the page slides over the scene, in from the right and out to
+/// the left. Ours goes along, and covers it all the way.
+#[derive(Default)]
+pub struct Journal {
+    page: Option<View>,
+    /// The screen can show what the memory had a tick ago.
+    shown: Stage,
+}
+
+impl Journal {
+    /// Keeps the page until that of the game is gone. Where it is, if there.
+    pub fn settle(&mut self, view: &mut View, m: &Memory) -> Option<f32> {
+        self.step(view, Stage::read(m))
+    }
+
+    fn step(&mut self, view: &mut View, now: Stage) -> Option<f32> {
+        let shown = std::mem::replace(&mut self.shown, now);
+        let goes = |stage: &Stage| matches!(stage, Stage::Goes(_));
+        if (shown, now) == (Stage::Away, Stage::Away) {
+            self.page = None;
+            return None;
+        }
+        match view {
+            View::Challenges(_) => self.page = Some(view.clone()),
+            View::Actions(_) | View::Hidden if [shown, now].iter().any(goes) => {
+                *view = self.page.clone()?;
+            }
+            _ => return None,
+        }
+        // The screen may be as far as the memory. Cover the page either way.
+        let comes = matches!(now, Stage::Comes(_));
+        Some(if comes { now } else { shown }.shift())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sheet {
     pub client: String,
@@ -165,7 +245,7 @@ fn reward(m: &Memory, at: u32, repeat: bool) -> Option<String> {
     let qty = half(m, r + 4)?;
     match half(m, r)? {
         3 => Some(format!("{qty} Macca")),
-        1 => Some(format!("{} ×{qty}", item_name(m, id)?)),
+        1 => Some(format!("{} x{qty}", item_name(m, id)?)),
         4 => {
             // Sets are zero-based indices, including Recovery Set A.
             let (p, n) = table(m, 28, 1, 80)?;
@@ -184,6 +264,13 @@ impl Challenges {
         let root = ptr(m, 0x43da2c)?;
         let phase = m.plain_read32(q + 4)?;
         let switching = matches!(phase, 4 | 5);
+        // Over the menu the list is there as soon as it begins to come in.
+        let opening = phase == 1
+            && match ptr(m, 0x43da90) {
+                Some(c) => matches!(m.plain_read32(c + 0x18), Some(35 | 36)),
+                // The story popup is of a main quest.
+                None => m.plain_read32(q + 0x10)? > 1 && m.plain_read32(q + 0x5c4)? != 1,
+            };
         // The story popup retains a populated list cursor while Info and
         // Note slide. The return phase distinguishes it from the camp list.
         if switching && m.plain_read32(q + 0xc)? == 29 {
@@ -191,6 +278,7 @@ impl Challenges {
         }
         let sort = match phase {
             2 | 4 | 5 => None,
+            1 if opening => None,
             30 => {
                 let z = ptr(m, 0x43dd24)?;
                 let i = m.plain_read32(z + 0x7a8)?;
@@ -250,7 +338,9 @@ impl Challenges {
                 // The type icon and unread tag coexist, even on the quest
                 // just accepted. NEW is cleared only after moving away.
                 new: flags & 32 != 0,
-                icon: if id >= 351 {
+                icon: if main {
+                    Some(32) // Its speech bubble, whatever the type.
+                } else if id >= 351 {
                     Some(50) // DL
                 } else {
                     crate::pages::byte(m, at + 6)
@@ -263,8 +353,8 @@ impl Challenges {
         }
         let (at, flags, delivery) = selected?;
         let keys = match read_actions(m, true) {
-            Some(View::Actions(keys)) if !switching => keys,
-            _ if switching => Vec::new(),
+            _ if switching || opening => Vec::new(),
+            Some(View::Actions(keys)) => keys,
             _ => return None,
         };
         let brief = m.plain_read32(q + 0x5c8)? == 1;
@@ -324,13 +414,65 @@ impl Challenges {
             total: n as usize,
             sort,
             keys,
-            help: [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?],
+            help: if opening {
+                Default::default() // It still has that of the menu.
+            } else {
+                [string(m, root + 0x4d0, 64)?, string(m, root + 0x510, 64)?]
+            },
         })
     }
 }
 #[cfg(test)]
 mod tests {
-    use super::{hunt_progress, status};
+    use super::*;
+
+    fn page() -> View {
+        View::Challenges(Challenges {
+            main: false,
+            switching: false,
+            rows: Vec::new(),
+            row: 0,
+            start: 0,
+            total: 0,
+            sort: None,
+            help: Default::default(),
+            keys: Vec::new(),
+            sheet: Sheet {
+                client: String::new(),
+                reward: String::new(),
+                half_stars: 0,
+                task: String::new(),
+                body: Vec::new(),
+                tally: String::new(),
+                brief: false,
+            },
+        })
+    }
+
+    #[test]
+    fn the_page_over_the_tavern_goes_along_with_that_of_the_game() {
+        use Stage::*;
+        let mut journal = Journal::default();
+        let mut step = |view: View, now| {
+            let mut view = view;
+            let at = journal.step(&mut view, now).map(|at| (at * 400.).round());
+            (at, view == page())
+        };
+        assert_eq!(step(View::Hidden, Comes(1)), (None, false));
+        assert_eq!(step(page(), Comes(2)), (Some(243.), true));
+        assert_eq!(step(page(), Comes(8)), (Some(18.), true));
+        assert_eq!(step(page(), Comes(9)), (Some(0.), true));
+        assert_eq!(step(page(), Rests), (Some(0.), true));
+        // It stays for as long as the other can be seen.
+        assert_eq!(step(View::Hidden, Goes(1)), (Some(0.), true));
+        assert_eq!(step(View::Hidden, Goes(5)), (Some(0.), true));
+        assert_eq!(step(View::Hidden, Goes(6)), (Some(-218.), true));
+        assert_eq!(step(View::Hidden, Away), (Some(-298.), true));
+        assert_eq!(step(View::Hidden, Away), (None, false));
+        // The popup of the story is not ours.
+        assert_eq!(step(View::Hidden, Goes(3)), (None, false));
+    }
+
     #[test]
     fn an_inactive_hunt_does_not_inherit_the_previous_tally() {
         assert_eq!(hunt_progress(210, 210, 3), 3);

@@ -3,6 +3,9 @@ use super::*;
 use crate::{battle::Battle, targets::Targets};
 const EDGE: i32 = 1230;
 const FOOT: i32 = 708;
+/// Where the commands and their help end, above the keys.
+const REST: i32 = FOOT - strip::ROOM;
+pub(super) const COMMANDS: i32 = REST - 181;
 
 /// The help box under `n` battle commands, as wide as the row at least.
 fn command_width(n: usize) -> i32 {
@@ -19,7 +22,7 @@ pub(super) fn command_left(n: usize) -> i32 {
 // Immediate draws run synchronously on the guest thread.
 thread_local! {
     static ACTION_LABEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static INFO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static INFO: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     static PLAYER_RIBBON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LEADER: std::cell::Cell<Leader> = const { std::cell::Cell::new(Leader::Idle) };
     static LEFT_PLATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -32,6 +35,29 @@ enum Leader {
     Idle,
     Tail,
     Text(f32),
+}
+
+/// The caps of a turn's ribbon reach two pixels into the title from both sides.
+/// All three are see-through while they come and go, so that shows as a dark
+/// line. The enemies can talk during theirs, so it is not always a battle page.
+pub(super) fn join_ribbon(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]]) {
+    if vertices.len() != 4 {
+        return;
+    }
+    let [x, y, z, _] = vertices[0][0];
+    let [right, bottom, ..] = vertices[3][0];
+    let (from, to) = match (x, right) {
+        (-24., 92.) => (92., 90.),
+        (308., 424.) => (308., 310.),
+        _ => return,
+    };
+    if z == 185. / 256. && y == 104. && bottom == 136. {
+        for vertex in vertices {
+            if vertex[0][0] == from {
+                vertex[0][0] = to;
+            }
+        }
+    }
 }
 
 pub fn observe_battle(
@@ -118,7 +144,7 @@ pub fn observe_battle(
         && y == 104.
         && bottom == 136.
         && PLAYER_RIBBON.get()
-        && matches!((x, right), (-24., 92.) | (90., 310.) | (308., 424.))
+        && matches!((x, right), (-24., 90.) | (90., 310.) | (310., 424.))
     {
         for vertex in vertices {
             if (0. ..400.).contains(&vertex[0][0]) {
@@ -136,7 +162,7 @@ pub fn observe_battle(
         && (220. ..=244.).contains(&y)
         && bottom - y == 16.
     {
-        INFO.set(true);
+        INFO.set(Some(y));
         return;
     }
     if regs[REG_TEXTURE_CONFIG] & 1 == 0 || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100 {
@@ -178,19 +204,33 @@ pub(super) struct Clearance {
     offset: i32,
     info: u8,
     info_lift: i32,
+    /// How many lines of the strip with a message there are, for this tick
+    /// and the next two: it is on the screen that long after it was drawn.
+    strip: [f32; 3],
+    /// It is drawn every other tick.
+    drawn: bool,
 }
 impl Clearance {
     pub(super) fn sample(&mut self, view: &View, height: i32) -> bool {
         LEADER.set(Leader::Idle);
         PLAYER_RIBBON.set(false);
         let plate = LEFT_PLATE.replace(false);
-        let info = INFO.replace(false);
+        let drawn = INFO.replace(None);
+        let info = drawn.is_some();
         let label = ACTION_LABEL.replace(false);
         let View::Battle(b) = view else {
             let changed = self.offset != 0 || self.info_lift != 0;
             *self = Self::default();
             return changed;
         };
+        let [_, next, last] = self.strip;
+        let lines = match drawn {
+            Some(y) => (240. - y).max(0.),
+            None if self.drawn => last,
+            None => 0.,
+        };
+        self.strip = [next, last, lines];
+        self.drawn = info;
         // B can stop Auto in the middle of an attack. Keep its label in
         // the same place until both original and interpolated draws finish.
         if b.auto || info || (label && self.auto_label > 0) {
@@ -225,6 +265,10 @@ impl Clearance {
     pub(super) fn info_lift(&self) -> i32 {
         self.info_lift
     }
+    /// Where the strip with a message begins now, or the screen ends.
+    pub(super) fn message_top(&self, height: i32) -> i32 {
+        720 - (height as f32 * self.strip[0] / 240.).ceil() as i32
+    }
     fn bottom(&self) -> i32 {
         FOOT - self.offset
     }
@@ -243,6 +287,13 @@ fn target_help(help: &str, show_effect: bool) -> Option<(&str, &str)> {
 }
 
 impl Ui {
+    /// A tick with the strip of a message on the screen.
+    #[cfg(test)]
+    pub(super) fn show_info(&mut self) {
+        self.clearance.info = 6;
+        self.clearance.strip = [20.; 3];
+        self.hints_changed |= self.clearance.advance(false, self.viewport[1]);
+    }
     pub(crate) fn action_label_y(&self) -> f32 {
         if self.clearance.auto_label > 0 {
             179.
@@ -264,7 +315,9 @@ impl Ui {
     }
     pub(super) fn target_strip(&mut self, targets: &Targets) {
         let y = 666 - self.clearance.info_lift();
-        let step = (650 / targets.cells() as i32).min(80);
+        // The keys are to the right, from 966 on.
+        let room = if targets.horde.is_some() { 324 } else { 436 };
+        let step = (room / targets.cells() as i32).min(80);
         let w = step - 12;
         let horde = targets.horde.is_some();
         let left = (642 - step * targets.cells() as i32 / 2).max(if horde { 632 } else { 518 });
@@ -419,78 +472,38 @@ impl Ui {
         // Effects already draws one column per party member on the top screen.
         if b.mode == 2 && !b.auto {
             self.effect_vitals(b);
-            self.actions(&b.keys);
+            self.leaving_deck();
+            // The effects go down to the foot of the screen.
+            self.strip([EDGE - 528, 4, 531], b);
             return;
         }
         if self.effects_tail > 0 || self.entrance.offscreen() {
+            self.no_strip();
             return;
         }
         let formation = cards::Formation::new(self.clearance.bottom(), b.partner.is_some())
             .full_length(self.skills_on_portraits);
         self.battle_cards(b, formation);
-        if let (Some(p), Some(y)) = (b.partner.as_ref().filter(|p| p.escort), formation.partner_y) {
-            self.escort_strip(p, 38, y);
-        } else if let (Some(p), Some(y)) = (&b.partner, formation.partner_y) {
-            let acting = b.partner_acting();
-            let eye = self.art.guest_key(p.id);
-            self.rect([38, y, 270, 30], 0, 235);
-            let left = if eye != 0
-                && self
-                    .art
-                    .eye_key(&mut self.canvas, eye, [40, y + 2, 52, 26], 1.)
-            {
-                96
-            } else {
-                44
-            };
-            let glow = self.feedback.visible.partner_flash;
-            if glow > 0 {
-                // Keep the critical HP warning against black at peak brightness.
-                let mut light = Paint {
-                    blend_mode: tiny_skia::BlendMode::Plus,
-                    ..Paint::default()
-                };
-                light.set_color_rgba8(255, 188, 20, glow * 17);
-                self.canvas.fill_rect(
-                    Rect::from_xywh(38., y as f32, 140., 30.).unwrap(),
-                    &light,
-                    Transform::identity(),
-                    None,
-                );
-            }
-            self.iv_name([left, y + 4, 178 - left, 22], 0xffffff, &p.name, 0.);
-            let digits = if p.max_hp >= 1000 { 56 } else { 41 };
-            self.partner_hp(p, 182, y, 117 - digits, digits);
-            // Party commands dim the guest row. Leave HP readable, especially
-            // the red zero. Only an actual assist earns the green frame.
-            if p.hp == 0 || b.command_actor().is_some() {
-                self.rect([38, y, 144, 30], 0, if p.hp == 0 { 137 } else { 76 });
-            }
-            if let Some(label) = self.feedback.visible.labels[8] {
-                label.draw(&self.art, &mut self.canvas, 324, y + 15, 110);
-            }
-            if acting {
-                self.art.sprite(
-                    &mut self.canvas,
-                    "partypanel",
-                    0,
-                    16,
-                    [24, y - 4, 299, 38],
-                    1.,
-                );
-            }
+        if let (Some(label), Some(y)) = (self.feedback.visible.labels[8], formation.partner_y) {
+            let x = partner::LEFT + partner::WIDTH / 2 - 55;
+            label.draw(&self.art, &mut self.canvas, x, y + 15, 110);
         }
-        self.entrance.apply(
-            &mut self.canvas,
-            formation,
-            b.partner.as_ref().is_some_and(|p| p.escort),
-        );
+        self.entrance.apply(&mut self.canvas, formation);
+        let lift = self.clearance.info_lift();
+        // Below the help, as on the lower screen.
+        self.strip([EDGE - 528, FOOT - 40 - lift, 531], b);
+        self.deck(b);
+    }
+
+    /// The commands or the chosen move, with their help.
+    pub(super) fn battle_side(&mut self, b: &Battle) {
         let lift = self.clearance.info_lift();
         if b.auto {
-            self.actions_at(&[Action(Pad::B, "Stop Auto")], EDGE, FOOT - 40 - lift);
-        } else if b.mode == 4 && b.commands.len() == 2 {
+            return;
+        }
+        if b.mode == 4 && b.commands.len() == 2 {
             let x = EDGE - 352;
-            let y = FOOT - 175 - lift;
+            let y = REST - 175 - lift;
             self.mido_header(x, y, 352, "Status", "");
             for (i, label) in b.commands.iter().enumerate() {
                 let cell = [x, y + 36 + 48 * i as i32, 352, 48];
@@ -508,7 +521,6 @@ impl Ui {
             }
             self.rect([x, y + 132, 352, 43], INK, 240);
             self.iv_text([x + 8, y + 140, 336, 26], PAPER, &b.help, 0.);
-            self.actions_at(&b.keys, EDGE, y - 43);
         } else if matches!(b.mode, 18 | 19 | 34 | 35) {
             if let Some(t) = b.enemies.as_ref().filter(|t| self.show_targets(t)) {
                 self.target_strip(t);
@@ -522,7 +534,6 @@ impl Ui {
             } else {
                 526 - self.battle_inset()
             };
-            let mut keys_y = slot - 76;
             if let Some(entry) = b.list.get(b.selected) {
                 let basic = matches!(entry.name.as_str(), "Attack" | "Shoot");
                 if entry.icon == Some(14) && entry.detail.is_empty() && !b.help.is_empty() {
@@ -533,7 +544,6 @@ impl Ui {
                     target_help(&b.help, basic || b.target.is_some())
                 {
                     if !detail.is_empty() {
-                        keys_y -= 26;
                         self.rect([925, slot - 58, 305, 26], INK, 241);
                         self.iv_name([932, slot - 54, 292, 22], 0xffffff, detail, 0.);
                     }
@@ -548,39 +558,41 @@ impl Ui {
                     self.hits.push((area, Intent::Key(Pad::A)));
                 }
             }
-            self.actions_at(&b.keys, EDGE, keys_y);
-        } else if !b.commands.is_empty() {
-            let root = b.mode == 1;
-            if root {
-                self.commands(&b.commands, b.row, true, true);
-            } else {
+        } else if !self.skills_on_portraits && matches!(b.mode, 9 | 11 | 13 | 16 | 17) {
+            // The list is not there yet, and it comes without the commands.
+        } else if !b.menu().is_empty() {
+            let waiting = b.commands.is_empty();
+            let root = b.mode == 1 || waiting;
+            // They stay behind a list, as on the lower screen, where its
+            // rows do not need their place.
+            let rail = root || self.skills_on_portraits;
+            if rail {
+                // The new menu has none chosen until all of them are there.
+                let none = matches!(b.mode, 16 | 17);
+                let row = if none { usize::MAX } else { b.row };
+                self.commands(b.menu(), row, true, root && !waiting);
+            }
+            if !root {
                 self.battle_grid(b);
             }
-            let keys_y = match b.mode {
-                1 => 469,
-                10 => 434,
-                _ => 302,
-            };
-            self.actions_at(&b.keys, EDGE, keys_y - lift);
-            if self.skills_on_portraits && matches!(b.mode, 8 | 10) {
-                self.list_help(formation, &b.help);
-                return;
-            }
-            let width = if root {
-                command_width(b.commands.len())
+            // What the move does stays here, away from the cards.
+            let width = if rail {
+                command_width(b.menu().len())
             } else {
                 312
             };
             let x = EDGE - width;
-            if !b.help.trim().is_empty() {
-                self.art.sprite(
-                    &mut self.canvas,
-                    "common",
-                    0,
-                    0,
-                    [x, FOOT - 64 - lift, width, 64],
-                    1.,
-                );
+            if rail || !b.help.trim().is_empty() {
+                self.deck_help(|ui| {
+                    ui.art.sprite(
+                        &mut ui.canvas,
+                        "common",
+                        0,
+                        0,
+                        [x, REST - 64 - lift, width, 64],
+                        1.,
+                    );
+                });
                 for (i, line) in b.help.lines().take(2).enumerate() {
                     if root && b.commands.get(b.row).is_some_and(|c| c == "Flee") {
                         if let Some((prefix, rate)) = line
@@ -588,7 +600,7 @@ impl Ui {
                             .rsplit_once(' ')
                             .filter(|(_, r)| r.ends_with('%'))
                         {
-                            let y = 651 - lift + 27 * i as i32;
+                            let y = REST - 57 - lift + 27 * i as i32;
                             let w = (width - 96)
                                 .min(self.iv_font.text_width(prefix, 26).unwrap_or(300));
                             self.iv_text([x + 14, y, w, 26], 0, prefix, 0.);
@@ -597,7 +609,7 @@ impl Ui {
                         }
                     }
                     self.iv_text(
-                        [x + 14, 651 - lift + 27 * i as i32, width - 28, 26],
+                        [x + 14, REST - 57 - lift + 27 * i as i32, width - 28, 26],
                         0,
                         line,
                         0.,
@@ -620,7 +632,12 @@ impl Ui {
             .saturating_sub(limit - 1)
             .min(b.list.len().saturating_sub(limit));
         let rows = b.list.iter().enumerate().skip(skip).take(limit);
-        let bottom = 638 - self.clearance.info_lift();
+        // Above the commands, where those stay.
+        let bottom = if self.skills_on_portraits {
+            COMMANDS + 6
+        } else {
+            REST - 70
+        } - self.clearance.info_lift();
         let top = bottom - 43 * rows.len() as i32;
         if b.total > rows.len() {
             let first = b.first + skip;
@@ -667,12 +684,6 @@ impl Ui {
                     for left in [x, x + w - 2] {
                         self.rect([left, y + 2, 2, h - 5], PAPER, 255);
                     }
-                    if entry.detail.ends_with(" MP") {
-                        let mid = y + h / 2;
-                        for dy in [-15, 14] {
-                            self.rect([x + w - 74, mid + dy, 67, 1], 0xc6ff69, 255);
-                        }
-                    }
                 }
                 self.hits.push((area, Intent::Move(b.first + i)));
             }
@@ -683,6 +694,38 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_battle_sends_on_the_rows_it_leaves_as_well_as_those_it_takes() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let battle = Battle {
+            mode: 1,
+            commands: ["Skill", "Flee"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        for zoom in [1., 1.5, 2.] {
+            ui.density(zoom);
+            // A canvas of a new size goes whole.
+            ui.update(&View::Battle(battle.clone()), 1, None);
+            assert_eq!(ui.damage, None);
+            let mut sent = ui.canvas.data().to_vec();
+            for (frame, mode) in [(2, 30), (3, 1), (4, 2), (5, 1)] {
+                let mut now = battle.clone();
+                now.mode = mode;
+                if mode != 1 {
+                    now.commands.clear();
+                }
+                let before = ui.revision;
+                ui.update(&View::Battle(now), frame, None);
+                assert_eq!(ui.revision, before + 1);
+                let [[l, t, r, b]] = ui.damage.unwrap();
+                let wide = ui.canvas.width();
+                assert_eq!((l, r), (0, wide));
+                let part = (t * wide * 4) as usize..(b * wide * 4) as usize;
+                sent[part.clone()].copy_from_slice(&ui.canvas.data()[part]);
+                assert!(sent == ui.canvas.data());
+            }
+        }
+    }
     #[test]
     fn escort_rail_replaces_four_commands_and_accepts_both_clicks() {
         use crate::controls::Controls;
@@ -758,13 +801,75 @@ mod tests {
             ui.update(&view, frame, None);
             if ui.damage.is_some() && ui.revision != before {
                 patches += 1;
-                assert_eq!(ui.damage, Some([[784, 538, 1148, 643]]));
+                assert_eq!(ui.damage, Some([[784, 494, 1148, 599]]));
                 assert_eq!(ui.beat, (beat(frame), dip(frame)));
             }
             let row = |h: &&(Box2, Intent)| matches!(h.1, Intent::Battle(_));
             assert_eq!(ui.hits.iter().filter(row).count(), 4);
         }
         assert!(patches > 40, "{patches}");
+    }
+
+    #[test]
+    fn the_commands_stay_still_behind_a_list() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        ui.skills_on_portraits = true;
+        let mut b = Battle {
+            mode: 1,
+            commands: ["Skill", "Swap", "Flee", "Next"].map(String::from).to_vec(),
+            help: "Use a skill.".into(),
+            ..Default::default()
+        };
+        // The place of the commands, and a mark of where each is.
+        let place = [command_left(4), COMMANDS, 352, 117];
+        let marks = |ui: &Ui| ui.canvas.copy(place);
+        let empty = marks(&ui);
+        ui.battle(&b);
+        let root = marks(&ui);
+        assert!(root != empty);
+        assert!(ui.hits.iter().any(|h| h.1 == Intent::Battle(1)));
+        for mode in [8, 10, 12] {
+            b.mode = mode;
+            let shown: Vec<_> = (0..40)
+                .map(|tick| {
+                    ui.tick = tick;
+                    ui.canvas.wipe([0, 0, 1280, 720]);
+                    ui.hits.clear();
+                    ui.battle(&b);
+                    // The cursor is in the list.
+                    assert!(!ui.hits.iter().any(|h| matches!(h.1, Intent::Battle(_))));
+                    marks(&ui)
+                })
+                .collect();
+            assert!(shown[0] != empty, "{mode}");
+            assert!(shown.iter().all(|s| *s == shown[0]), "{mode}");
+        }
+        // Rows of a list beside the cards end above them.
+        let entry = crate::battle::Entry {
+            rank: 0,
+            name: "Scout".into(),
+            detail: String::new(),
+            id: None,
+            icon: Some(14),
+        };
+        b.list = vec![entry; 6];
+        ui.hits.clear();
+        ui.battle(&b);
+        let rows: Vec<_> = ui
+            .hits
+            .iter()
+            .filter(|h| matches!(h.1, Intent::Move(_)))
+            .collect();
+        assert_eq!(rows.len(), 6);
+        assert!(rows
+            .iter()
+            .all(|(r, _)| r[1] > 160 && r[1] + r[3] <= COMMANDS + 11));
+        // The plain layout has its own list there.
+        ui.skills_on_portraits = false;
+        ui.canvas.wipe([0, 0, 1280, 720]);
+        b.list.clear();
+        ui.battle(&b);
+        assert!(marks(&ui) == empty);
     }
 
     #[test]
@@ -832,12 +937,15 @@ mod tests {
             assert_eq!(alpha(1020, 55), 255);
             assert_eq!(alpha(320, 55), 0);
             assert!(ui.canvas.data()[1280 * 98 * 4..].iter().all(|&n| n == 0));
-            assert!(ui.hits.is_empty());
-            ui.inspect(2, &view, true, Pad::empty());
-            ui.update(&view, 2, None);
-            assert_eq!(ui.hint_hits.len(), 2);
-            assert!(ui.hits.is_empty());
-            assert_eq!(ui.hit((0.05, 0.1), true), None);
+            // Its keys are above the columns, also while hints are held up.
+            for (tick, held) in [(2, false), (3, true)] {
+                ui.inspect(tick, &view, held, Pad::empty());
+                ui.update(&view, tick, None);
+                assert_eq!(ui.hits.len(), 2);
+                assert!(ui.hits.iter().all(|(b, _)| b[0] > 700 && b[1] + b[3] <= 48));
+                assert!(ui.hint_hits.is_empty());
+                assert_eq!(ui.hit((0.05, 0.1), true), None);
+            }
         }
     }
 
@@ -861,7 +969,7 @@ mod tests {
             ..Default::default()
         };
         ui.battle_grid(&b);
-        let hit = ui.hit((993. / 1280., 612. / 720.), false);
+        let hit = ui.hit((993. / 1280., 568. / 720.), false);
         assert_eq!(hit, Some(Intent::Move(1)));
         for (mode, row, expected) in [
             (12, 0, Pad::DOWN),
@@ -902,7 +1010,7 @@ mod tests {
         };
         ui.list_motion.advance(1, 5, 1);
         ui.battle_grid(&b);
-        let click = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
+        let click = |x: f32, y: f32| ui.hit((x / 1280., (y - 44.) / 720.), false);
         assert_eq!(click(1240., 418.), None);
         assert_eq!(click(1240., 532.), Some(Intent::Key(Pad::UP)));
         assert_eq!(click(1240., 600.), None);
@@ -1001,6 +1109,7 @@ mod tests {
         regs[REG_TEXTURE0_DIMENSIONS] = 0x01000100;
         let mut vs = ShaderUnit::new();
         vs.float_uniforms[1] = [-0.005, 0., 0., 1.];
+        crate::ui::set_page(Some((212., observe_battle)));
         for (u, shift) in [(0., 54.), (188., 0.)] {
             let mut stripe = [[[0.; 4]; 16]; 4];
             stripe[0][0] = [106., 88., 195. / 256., 1.];
@@ -1008,9 +1117,10 @@ mod tests {
             stripe[0][2] = [u / 256., 0.5, 0., 1.];
             observe_battle(212., &regs, &vs, &mut stripe);
             for (left, right, l, r) in [
-                (-24., 92., -24., 92. - shift),
+                // The three only touch, so that none is darker where they meet.
+                (-24., 92., -24., 90. - shift),
                 (90., 310., 90. - shift, 310. - shift),
-                (308., 424., 308. - shift, 424.),
+                (308., 424., 310. - shift, 424.),
             ] {
                 let mut quad = [[[0.; 4]; 16]; 4];
                 for (i, v) in quad.iter_mut().enumerate() {
@@ -1021,9 +1131,21 @@ mod tests {
                         1.,
                     ];
                 }
-                observe_battle(212., &regs, &vs, &mut quad);
+                crate::ui::upper_screen(16. / 9., &regs, &vs, &mut quad);
                 assert_eq!(quad.map(|v| v[0][0]), [l, r, l, r]);
             }
+        }
+        // Also while the strip slides in from the side, and on other pages.
+        crate::ui::set_page(None);
+        vs.float_uniforms[1][3] = -0.5;
+        for (left, right, l, r) in [(-24., 92., -24., 90.), (308., 424., 310., 424.)] {
+            let mut quad = [[[0.; 4]; 16]; 4];
+            for (i, v) in quad.iter_mut().enumerate() {
+                let x = if i % 2 == 0 { left } else { right };
+                v[0] = [x, if i < 2 { 104. } else { 136. }, 185. / 256., 1.];
+            }
+            crate::ui::upper_screen(16. / 9., &regs, &vs, &mut quad);
+            assert_eq!(quad.map(|v| v[0][0]), [l, r, l, r]);
         }
     }
     #[test]
@@ -1125,11 +1247,31 @@ mod tests {
             ui.update(&View::Battle(skill), 1, None);
             assert_eq!(ui.battle_inset(), extra);
             let at = |y: i32| ui.hit((980. / 1280., y as f32 / 720.), false);
-            assert_eq!(at(630 + extra), Some(Intent::Move(0)));
-            assert_eq!(at(587 + extra), None);
+            assert_eq!(at(586 + extra), Some(Intent::Move(0)));
+            assert_eq!(at(543 + extra), None);
             ui.update(&View::Hidden, 2, None);
             assert_eq!(ui.battle_inset(), 0);
         }
+    }
+
+    #[test]
+    fn the_message_strip_counts_from_when_it_is_on_the_screen() {
+        INFO.set(None);
+        let mut c = Clearance::default();
+        let view = View::Battle(Battle::default());
+        let mut tops = vec![];
+        // As the game draws it: every other tick, from below the screen.
+        let draws = [244., 236., 228., 220., 220.].into_iter().map(Some);
+        for draw in draws.chain([None; 2]) {
+            for now in [draw, None] {
+                INFO.set(now);
+                c.sample(&view, 720);
+                tops.push(c.message_top(720));
+            }
+        }
+        let on = [720, 720, 720, 720, 708, 708, 684, 684, 660, 660, 660, 660];
+        assert_eq!(tops[..12], on);
+        assert_eq!(tops[12..], [720, 720]);
     }
 
     #[test]
@@ -1148,9 +1290,13 @@ mod tests {
             let boundary = 720 - height + height * 220 / 240;
             assert!(c.bottom() + 9 < boundary);
             let bottom = c.bottom();
+            ui.battle(&auto);
+            // Once it has come up.
+            ui.tick += 40;
             ui.hits.clear();
             ui.battle(&auto);
-            let at = |y: i32| ui.hit((1175. / 1280., y as f32 / 720.), false);
+            // In the place of B, next to the empty one of A.
+            let at = |y: i32| ui.hit((1070. / 1280., y as f32 / 720.), false);
             assert_eq!(at(bottom - 20), Some(Intent::Key(Pad::B)));
             assert_eq!(at(704), None);
             ui.clearance.info = 0;

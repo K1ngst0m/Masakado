@@ -1,21 +1,93 @@
 use crate::{Options, Result};
 pub mod bindings;
 mod menu;
+use crate::ui::Kind;
 use mido::presenter::{self, viewport};
+/// The lines and dots that show through a page.
+#[derive(Default)]
+pub struct Glass<'a> {
+    // How much of them shows where, of the page on show.
+    mask: Option<Texture<'a>>,
+    revision: u64,
+    // They are put together here, and then lit up in the window.
+    stage: Option<Texture<'a>>,
+}
+
 #[derive(Default)]
 pub struct Pictures<'a> {
-    pub sharp: Faces<'a>,
-    details_revision: u64,
-    details: Layer<'a>,
+    pub held: Overlay<'a>,
+    pub cover: Overlay<'a>,
+    pub glass: Glass<'a>,
+    details: Overlay<'a>,
     composed: Option<presenter::FrameTexture<'a>>,
+    // The pictures before the scene behind Camp changed, the upper one last.
+    melting: [Option<presenter::FrameTexture<'a>>; 3],
+    melt: Melt,
+    // The picture of a page the game has begun to close, and how it is laid
+    // out. It stays until that page has gone.
+    kept: Option<presenter::FrameTexture<'a>>,
+    keeping: Option<Vec<crate::ui::Region>>,
+    regions: Vec<crate::ui::Region>,
+}
+
+/// Camp has a frozen picture of the scene behind it, darkened. As it closes
+/// the game lights that up in a few steps, and then puts the scene in its
+/// place at once. Both go smoothly here: the picture before lies over the one
+/// after, and fades. So does someone who stood before it, whom the game takes
+/// away from one picture to the next.
+#[derive(Default)]
+struct Melt {
+    before: zakuro_gpu::Backdrop,
+    // The squares have just gone. The next picture is the first without.
+    cleared: bool,
+    // When the scene took over, when its frozen picture lit up, and when
+    // someone left it. The first may come before the second is over.
+    since: [Option<u64>; 3],
+}
+
+impl Melt {
+    /// Someone has gone just before the next one comes.
+    const STEPS: [f32; 3] = [14., 14., 12.];
+
+    /// Call it with what every new picture has. The last one is to be kept in
+    /// the place it returns.
+    fn sample(&mut self, now: zakuro_gpu::Backdrop, tick: Option<u64>) -> Option<usize> {
+        let before = std::mem::replace(&mut self.before, now);
+        let cleared = std::mem::take(&mut self.cleared);
+        let Some(tick) = tick else {
+            self.since = [None; 3];
+            return None;
+        };
+        let thawed = before.frozen && !now.frozen;
+        self.cleared = before.frozen && now.frozen && before.tiles > 1 && now.tiles <= 1;
+        let left = before.frozen && now.frozen && before.figure && !now.figure;
+        let place = match (thawed, cleared, left) {
+            (true, ..) => 0,
+            (_, true, _) => 1,
+            (.., true) => 2,
+            _ => return None,
+        };
+        self.since[place] = Some(tick);
+        Some(place)
+    }
+
+    /// How much of a kept picture is still there.
+    fn left(&self, place: usize, tick: Option<u64>, extra: bool) -> f32 {
+        let Some((since, tick)) = self.since[place].zip(tick) else {
+            return 0.;
+        };
+        let passed = tick.saturating_sub(since) as f32 + if extra { 1.5 } else { 1. };
+        let part = (passed / Self::STEPS[place]).min(1.);
+        1. - part * part * (3. - 2. * part)
+    }
 }
 use mido::pacing::*;
 use sdl3::{
     event::Event,
     gamepad::{Axis, Button, Gamepad},
     keyboard::{Keycode, Scancode as Key},
-    pixels::{Color, PixelFormat},
-    render::{FRect, Texture, TextureCreator, WindowCanvas},
+    pixels::{Color, FColor, PixelFormat},
+    render::{FPoint, FRect, Texture, TextureCreator, Vertex, VertexIndices, WindowCanvas},
     video::WindowContext,
 };
 use std::time::{Duration, Instant};
@@ -73,19 +145,17 @@ pub struct Desktop {
     pub mouse_held: bool,
     pub presented: u64,
     pub late: u64,
-    overlay_revision: u64,
     effects: crate::display::Effects,
     _sdl: sdl3::Sdl,
 }
 pub type Layer<'a> = Option<Texture<'a>>;
-
-// Battle faces at the window's resolution, and what they were drawn for.
+/// A picture over the scene, and which of them the texture holds.
 #[derive(Default)]
-pub struct Faces<'a> {
+pub struct Overlay<'a> {
     texture: Layer<'a>,
-    drawn: Option<(u64, [u32; 3])>,
-    rect: [i32; 4],
+    revision: u64,
 }
+
 impl Desktop {
     pub fn free_camera(&self) -> bool {
         self.prefs.camera.free_camera
@@ -196,7 +266,6 @@ impl Desktop {
             mouse_held: false,
             presented: 0,
             late: 0,
-            overlay_revision: 0,
             effects: o.prefs.effects,
             _sdl: sdl,
         };
@@ -251,7 +320,6 @@ impl Desktop {
         field: bool,
         attack: bool,
         minimap: bool,
-        difficulty_picker: bool,
     ) -> Result<Option<InputState>> {
         self.scale_tap = false;
         self.state_request = None;
@@ -448,7 +516,7 @@ impl Desktop {
             0.
         };
         self.pointer = ((0.0..1.).contains(&x) && (0.0..1.).contains(&y)).then_some((x, y));
-        if (self.peek || difficulty_picker) && (mouse.left() || self.clicked) {
+        if self.peek && (mouse.left() || self.clicked) {
             let area = viewport(self.canvas.window().size(), 4. / 3.);
             let x = (mouse.x() - area.x) / area.w;
             let y = (mouse.y() - area.y) / area.h;
@@ -550,13 +618,32 @@ impl Desktop {
         pictures: &mut Pictures<'a>,
         ui: Option<&crate::ui::Ui>,
         aspect: f32,
+        // The tick, while the scene comes back from behind Camp.
+        melt: Option<u64>,
         extra: bool,
     ) -> Result<bool> {
         if self.shared.is_none() {
             return Ok(false);
         }
+        if !extra {
+            if let Some(place) = pictures.melt.sample(s.gpu.backdrop(), melt) {
+                std::mem::swap(&mut pictures.composed, &mut pictures.melting[place]);
+            }
+        }
+        if ui.is_some_and(|ui| ui.kept) {
+            if pictures.keeping.is_none() && pictures.composed.is_some() {
+                std::mem::swap(&mut pictures.composed, &mut pictures.kept);
+                pictures.keeping = Some(std::mem::take(&mut pictures.regions));
+            }
+        } else if !ui.is_some_and(crate::ui::Ui::leaving) {
+            pictures.keeping = None;
+        }
         let dst = viewport(self.canvas.output_size()?, aspect);
         let regions = ui.map(crate::ui::Ui::regions).unwrap_or_default();
+        // They are laid out as the page is, and would not fit another one.
+        if regions != pictures.regions {
+            pictures.melt.since[2] = None;
+        }
         // Keep a rearranged sheet in guest pixels until SDL places its
         // individual regions. Otherwise compose straight to the drawable.
         let (w, h) = if regions.is_empty() {
@@ -569,7 +656,8 @@ impl Desktop {
         // overlay separately at other sizes, retaining its logical hit areas.
         let separate = !regions.is_empty()
             || (w, h) != crate::ui::extent(aspect)
-            || ui.is_some_and(crate::ui::Ui::has_crt);
+            || ui.is_some_and(|ui| ui.has_crt() || ui.moving() || ui.over_scene())
+            || melt.is_some();
         let begin = self.stages.map(|_| Instant::now());
         let pixels = {
             let ui = if separate { None } else { ui };
@@ -614,13 +702,39 @@ impl Desktop {
         }
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
-        self.draw_scene(&frame.texture, dst, &regions)?;
+        frame.texture.set_alpha_mod(255);
+        if let (Some(kept), Some(regions)) = (&mut pictures.kept, &pictures.keeping) {
+            kept.texture.set_alpha_mod(255);
+            self.draw_scene(&kept.texture, dst, regions)?;
+        } else {
+            self.draw_scene(&frame.texture, dst, &regions)?;
+        }
+        for (place, before) in pictures.melting.iter_mut().enumerate() {
+            let left = pictures.melt.left(place, melt, extra);
+            let shown = left > 0. && pictures.keeping.is_none();
+            let Some(before) = before.as_mut().filter(|_| shown) else {
+                continue;
+            };
+            before
+                .texture
+                .set_blend_mode(sdl3::render::BlendMode::Blend);
+            before.texture.set_alpha_mod((left * 255.).round() as u8);
+            self.draw_scene(&before.texture, dst, &regions)?;
+        }
+        pictures.regions = regions;
         if let Some(ui) = ui.filter(|_| separate) {
             self.draw_crt(ui, dst)?;
-            std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
-            let res = self.draw_layer(creator, &mut pictures.details, ui, dst);
-            std::mem::swap(&mut pictures.details_revision, &mut self.overlay_revision);
-            res?;
+            for sheet in ui.sheets() {
+                let overlay = match sheet.kind {
+                    Kind::Page => &mut pictures.details,
+                    Kind::Held => &mut pictures.held,
+                    Kind::Cover => &mut pictures.cover,
+                };
+                self.draw_sheet(creator, overlay, &sheet, dst)?;
+            }
+        }
+        if let Some(ui) = ui {
+            self.draw_glass(creator, &mut pictures.glass, ui, dst)?;
         }
         if let (Some(t), Some(begin), Some(copied)) = (&mut self.stages, begin, copied) {
             t[0] += copied.duration_since(begin).as_micros();
@@ -628,9 +742,7 @@ impl Desktop {
             t[2] += u128::from(extra);
             t[3] = ui.map_or(0, |u| u.revision.into());
         }
-        if let Some(ui) = ui {
-            self.draw_faces(creator, &mut pictures.sharp, ui, dst)?;
-        }
+
         if extra {
             self.deadline += self.cadence.consume();
         }
@@ -642,8 +754,9 @@ impl Desktop {
         &mut self,
         creator: &'a TextureCreator<WindowContext>,
         layer: &mut Layer<'a>,
-        overlay: &mut Layer<'a>,
-        faces: &mut Faces<'a>,
+        overlay: &mut Overlay<'a>,
+        [held, cover]: [&mut Overlay<'a>; 2],
+        glass: &mut Glass<'a>,
         ui: Option<&crate::ui::Ui>,
         pixels: &[u8],
         w: u32,
@@ -664,8 +777,15 @@ impl Desktop {
         self.draw_scene(t, dst, &ui.map(crate::ui::Ui::regions).unwrap_or_default())?;
         if let Some(ui) = ui {
             self.draw_crt(ui, dst)?;
-            self.draw_layer(creator, overlay, ui, dst)?;
-            self.draw_faces(creator, faces, ui, dst)?;
+            for sheet in ui.sheets() {
+                let overlay = match sheet.kind {
+                    Kind::Page => &mut *overlay,
+                    Kind::Held => &mut *held,
+                    Kind::Cover => &mut *cover,
+                };
+                self.draw_sheet(creator, overlay, &sheet, dst)?;
+            }
+            self.draw_glass(creator, glass, ui, dst)?;
         }
         self.read_capture()?;
         self.present();
@@ -705,47 +825,7 @@ impl Desktop {
         }
         Ok(())
     }
-    // Over the HUD, placed as draw_layer places a 1280x720 canvas.
-    fn draw_faces<'a>(
-        &mut self,
-        creator: &'a TextureCreator<WindowContext>,
-        faces: &mut Faces<'a>,
-        ui: &crate::ui::Ui,
-        dst: FRect,
-    ) -> Result<()> {
-        let k = (dst.w / 1280.).min(dst.h / 720.);
-        let origin = [
-            dst.x + dst.w / 2. - 640. * k,
-            dst.y + dst.h / 2. - (360. - ui.battle_inset() as f32) * k,
-        ];
-        let key = (ui.revision, [origin[0], origin[1], k].map(f32::to_bits));
-        if faces.drawn != Some(key) {
-            faces.drawn = Some(key);
-            faces.rect = [0; 4];
-            if let Some((rect, pixels)) = ui.sharp_faces(origin, k) {
-                let [_, _, w, h] = rect.map(|v| v as u32);
-                if w > 0 && h > 0 {
-                    if faces.texture.as_ref().is_none_or(|t| {
-                        let q = t.query();
-                        (q.width, q.height) != (w, h)
-                    }) {
-                        let mut tex =
-                            creator.create_texture_streaming(PixelFormat::RGBA32, w, h)?;
-                        tex.set_blend_mode(sdl3::render::BlendMode::Blend);
-                        faces.texture = Some(tex);
-                    }
-                    let tex = faces.texture.as_mut().unwrap();
-                    tex.update(None, &pixels, w as usize * 4)?;
-                    faces.rect = rect;
-                }
-            }
-        }
-        let [x, y, w, h] = faces.rect.map(|v| v as f32);
-        if let Some(tex) = faces.texture.as_ref().filter(|_| w > 0. && h > 0.) {
-            self.canvas.copy(tex, None, FRect::new(x, y, w, h))?;
-        }
-        Ok(())
-    }
+
     // The moving lines and dots, under the HUD: its see-through cards, their
     // art and their lettering all cover them. Drawn straight to the window, so
     // they move without a repaint.
@@ -773,20 +853,116 @@ impl Desktop {
         self.canvas.set_blend_mode(sdl3::render::BlendMode::None);
         Ok(())
     }
-    fn draw_layer<'a>(
+    // The same on the pages of Camp, where the backdrop shows through. They
+    // light up what is there, so a page needs no repaint for them.
+    fn draw_glass<'a>(
         &mut self,
         creator: &'a TextureCreator<WindowContext>,
-        overlay: &mut Layer<'a>,
+        glass: &mut Glass<'a>,
         ui: &crate::ui::Ui,
         dst: FRect,
     ) -> Result<()> {
-        let layer = ui.layer();
+        use sdl3::render::BlendMode;
+        // The backdrop is about this much short of white.
+        const LIGHT: u8 = 150;
+        let Some(open) = ui.openings() else {
+            glass.revision = 0;
+            return Ok(());
+        };
+        let [w, h] = open.size;
+        let fits = |tex: &Option<Texture<'_>>, (w, h): (u32, u32)| {
+            tex.as_ref().is_some_and(|tex| {
+                let q = tex.query();
+                (q.width, q.height) == (w, h)
+            })
+        };
+        if !fits(&glass.mask, (w, h)) {
+            let mut mask = creator.create_texture_streaming(PixelFormat::RGBA32, w, h)?;
+            mask.set_blend_mode(BlendMode::Mul);
+            glass.mask = Some(mask);
+            glass.revision = 0;
+        }
+        let k = (dst.w / 1280.).min(dst.h / 720.);
+        let rect = FRect::new(
+            dst.x + (dst.w - w as f32 * k) / 2.,
+            dst.y + (dst.h - h as f32 * k) / 2.,
+            w as f32 * k,
+            h as f32 * k,
+        );
+        let size = (rect.w.round().max(1.) as u32, rect.h.round().max(1.) as u32);
+        if !fits(&glass.stage, size) {
+            let mut stage = creator.create_texture_target(PixelFormat::RGBA32, size.0, size.1)?;
+            stage.set_blend_mode(BlendMode::Add);
+            stage.set_color_mod(LIGHT, LIGHT, LIGHT);
+            glass.stage = Some(stage);
+        }
+        let (Some(mask), Some(stage)) = (&mut glass.mask, &mut glass.stage) else {
+            return Ok(());
+        };
+        // While the page before goes, the way it was open holds.
+        if glass.revision != open.revision && !(ui.leaving() && glass.revision != 0) {
+            mask.update(None, &open.pixels, w as usize * 4)?;
+            glass.revision = open.revision;
+        }
+        let veil = ui.covered();
+        let effects = ui.page_effects();
+        self.canvas.with_texture_canvas(stage, |canvas| {
+            canvas.set_draw_color(Color::RGB(0, 0, 0));
+            canvas.clear();
+            canvas.set_blend_mode(BlendMode::Blend);
+            for ([x, y, w, h], alpha) in effects {
+                canvas.set_draw_color(Color::RGBA(255, 255, 255, alpha));
+                let _ = canvas.fill_rect(FRect::new(x * k, y * k, w * k, h * k));
+            }
+            canvas.set_blend_mode(BlendMode::None);
+            // The backdrop alone lets all of them through.
+            let ([top, end], cover) = veil.unwrap_or(([0.; 2], 0.));
+            for (from, to, cover) in [(0., top, 0.), (top, end, cover), (end, 1., 0.)] {
+                if to <= from {
+                    continue;
+                }
+                let strength = ((1. - cover) * 255.).round() as u8;
+                mask.set_alpha_mod(strength);
+                mask.set_color_mod(strength, strength, strength);
+                let part = |w: f32, h: f32| FRect::new(0., from * h, w, (to - from) * h);
+                let _ = canvas.copy(mask, part(w as f32, h as f32), part(rect.w, rect.h));
+            }
+        })?;
+        let Some(squares) = ui.page_squares() else {
+            let ([l, t, r, b], shift) = ui.glided();
+            let part = |w: f32, h: f32| [l * w, t * h, (r - l) * w, (b - t) * h];
+            let [x, y, w, h] = part(size.0 as f32, size.1 as f32);
+            let [left, top, width, height] = part(rect.w, rect.h);
+            let left = rect.x + left + shift * rect.w;
+            let place = FRect::new(left, rect.y + top, width, height);
+            self.canvas.copy(stage, FRect::new(x, y, w, h), place)?;
+            return Ok(());
+        };
+        for [l, t, r, b] in squares.areas() {
+            let part = |x: f32, y: f32, w: f32, h: f32| {
+                FRect::new(x + l * w, y + t * h, (r - l) * w, (b - t) * h)
+            };
+            let from = part(0., 0., size.0 as f32, size.1 as f32);
+            self.canvas
+                .copy(stage, from, part(rect.x, rect.y, rect.w, rect.h))?;
+        }
+        Ok(())
+    }
+    fn draw_sheet<'a>(
+        &mut self,
+        creator: &'a TextureCreator<WindowContext>,
+        overlay: &mut Overlay<'a>,
+        sheet: &crate::ui::Sheet<'_>,
+        dst: FRect,
+    ) -> Result<()> {
+        let layer = sheet.pixels;
+        let (overlay, revision) = (&mut overlay.texture, &mut overlay.revision);
         let (cw, ch) = (layer.width(), layer.height());
         if overlay.as_ref().is_none_or(|tex| {
             let q = tex.query();
             (q.width, q.height) != (cw, ch)
         }) {
-            self.overlay_revision = 0;
+            *revision = 0;
             let tex = creator.create_texture_streaming(PixelFormat::RGBA32, cw, ch)?;
             // tiny-skia stores premultiplied color. The SDL renderer and
             // texture are live on this thread for the entire call.
@@ -801,10 +977,10 @@ impl Desktop {
             *overlay = Some(tex);
         }
         let tex = overlay.as_mut().unwrap();
-        if self.overlay_revision != ui.revision {
-            if let Some([[x, y, r, b]]) = ui
+        if *revision != sheet.revision {
+            if let Some([x, y, r, b]) = sheet
                 .damage
-                .filter(|_| self.overlay_revision.wrapping_add(1) == ui.revision)
+                .filter(|_| revision.wrapping_add(1) == sheet.revision)
             {
                 let start = (y * cw + x) as usize * 4;
                 tex.update(
@@ -815,15 +991,19 @@ impl Desktop {
             } else {
                 tex.update(None, layer.data(), cw as usize * 4)?;
             }
-            self.overlay_revision = ui.revision;
+            *revision = sheet.revision;
         }
+        // Its colors are premultiplied, so they fade along.
+        let strength = (sheet.opacity * 255.).round() as u8;
+        tex.set_alpha_mod(strength);
+        tex.set_color_mod(strength, strength, strength);
         let k = (dst.w / 1280.).min(dst.h / 720.);
-        let zoom = ui.zoom();
+        let zoom = sheet.zoom;
         let rect = if zoom != 1. && zoom == k {
             // Already in window pixels. Keep it on them.
             FRect::new(
                 (dst.x + (dst.w - cw as f32) * 0.5).round(),
-                (dst.y + (dst.h - ch as f32) * 0.5).round(),
+                (dst.y + (dst.h - ch as f32) * 0.5 + sheet.inset as f32 * zoom).round(),
                 cw as f32,
                 ch as f32,
             )
@@ -831,12 +1011,34 @@ impl Desktop {
             let k = k / zoom;
             FRect::new(
                 dst.x + dst.w / 2. - cw as f32 * 0.5 * k,
-                dst.y + dst.h / 2. - (ch as f32 * 0.5 - ui.battle_inset() as f32 * zoom) * k,
+                dst.y + dst.h / 2. - (ch as f32 * 0.5 - sheet.inset as f32 * zoom) * k,
                 cw as f32 * k,
                 ch as f32 * k,
             )
         };
-        self.canvas.copy(tex, None, rect)?;
+        let Some(squares) = sheet.squares else {
+            let [l, t, r, b] = sheet.area;
+            let part = |w: f32, h: f32| [l * w, t * h, (r - l) * w, (b - t) * h];
+            let [x, y, w, h] = part(cw as f32, ch as f32);
+            let [left, top, width, height] = part(rect.w, rect.h);
+            let left = rect.x + left + sheet.shift * rect.w;
+            let place = FRect::new(left, rect.y + top, width, height);
+            self.canvas.copy(tex, FRect::new(x, y, w, h), place)?;
+            return Ok(());
+        };
+        let corners: Vec<_> = squares
+            .areas()
+            .flat_map(|[l, t, r, b]| [[l, t], [r, t], [r, b], [l, t], [r, b], [l, b]])
+            .map(|[x, y]| Vertex {
+                position: FPoint::new(rect.x + x * rect.w, rect.y + y * rect.h),
+                color: FColor::RGBA(1., 1., 1., 1.),
+                tex_coord: FPoint::new(x, y),
+            })
+            .collect();
+        if !corners.is_empty() {
+            self.canvas
+                .render_geometry(&corners, Some(tex), VertexIndices::Sequential)?;
+        }
         Ok(())
     }
 }
@@ -906,5 +1108,77 @@ mod tests {
             layout.legend(Pad::X, Some(Legends(["B", "A", "Y", "X"]))),
             "X"
         );
+    }
+}
+
+#[cfg(test)]
+mod melt_tests {
+    use super::Melt;
+    use zakuro_gpu::Backdrop;
+
+    #[test]
+    fn someone_on_a_page_leaves_smoothly() {
+        let with = |figure| Backdrop {
+            frozen: true,
+            tiles: 1,
+            figure,
+        };
+        let mut m = Melt::default();
+        assert_eq!(m.sample(with(true), Some(1)), None);
+        assert_eq!(m.sample(with(false), Some(2)), Some(2));
+        let mut last = 1.;
+        for tick in 2..14 {
+            // The next one comes in meanwhile.
+            if tick > 2 {
+                assert_eq!(m.sample(with(tick > 11), Some(tick)), None);
+            }
+            let left = m.left(2, Some(tick), false);
+            assert!(left <= last && last - left < 0.14, "{tick}");
+            last = left;
+        }
+        assert_eq!(last, 0.);
+    }
+
+    #[test]
+    fn the_scene_behind_camp_comes_back_smoothly() {
+        let with = |tiles| Backdrop {
+            frozen: true,
+            tiles,
+            figure: false,
+        };
+        let live = Backdrop::default();
+        let mut m = Melt::default();
+        // Squares coming in, standing and going change nothing.
+        for (tick, tiles) in [(0, 1), (1, 4), (2, 25), (3, 9), (4, 2)] {
+            assert_eq!(m.sample(with(tiles), Some(tick)), None);
+            assert_eq!(m.left(1, Some(tick), false), 0.);
+        }
+        assert_eq!(m.sample(with(1), Some(5)), None);
+        assert_eq!(
+            m.sample(with(1), Some(6)),
+            Some(1),
+            "the first without squares"
+        );
+        let mut last = 1.;
+        for tick in 6..20 {
+            // The scene is back before the light is, as in a dungeon.
+            if tick > 6 {
+                let kept = m.sample(if tick < 14 { with(0) } else { live }, Some(tick));
+                assert_eq!(kept, (tick == 14).then_some(0));
+            }
+            for extra in [false, true] {
+                let left = m.left(1, Some(tick), extra);
+                assert!(left <= last && last - left < 0.12, "{tick}");
+                last = left;
+            }
+        }
+        assert_eq!(last, 0.);
+        assert!(m.left(0, Some(14), false) > 0.9);
+        assert!((0.3..0.7).contains(&m.left(0, Some(20), false)));
+        assert_eq!(m.left(0, Some(27), false), 0.);
+        // Away from Camp nothing is kept.
+        m.sample(with(0), None);
+        assert_eq!(m.sample(live, None), None);
+        assert_eq!(m.left(0, None, false), 0.);
     }
 }

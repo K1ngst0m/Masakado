@@ -15,9 +15,51 @@ pub struct Town {
     pub help: [String; 2],
     pub keys: Vec<Action>,
 }
+/// As Camp closes the game has the town ready for two ticks, then puts it
+/// away to bring it in properly. On the way to another area it has the next
+/// list ready long before that, while the screen is still dark.
+#[derive(Default)]
+pub struct Return {
+    since: Option<u64>,
+}
+
+impl Return {
+    /// Ticks after which the town is taken as it is.
+    const LATEST: u64 = 60;
+
+    pub fn settle(&mut self, view: &mut View, m: &Memory, tick: u64) {
+        let camp = ptr(m, 0x43da90).is_some();
+        let phase = Town::task(m).and_then(|t| m.plain_read32(t + 0x28));
+        let strip = ptr(m, 0x43da2c).and_then(|root| crate::pages::byte(m, root + 0x10));
+        self.step(view, [camp, strip == Some(1)], phase, tick);
+    }
+
+    fn step(&mut self, view: &mut View, [camp, away]: [bool; 2], phase: Option<u32>, tick: u64) {
+        // A place was chosen (6) and the game is on its way there.
+        let left = matches!(phase, Some(6 | 0x10..));
+        let loading = matches!(phase, Some(2..=4)) && self.since.is_some();
+        if camp || left || loading {
+            self.since = Some(tick);
+        }
+        let Some(since) = self.since.filter(|_| !camp) else {
+            return;
+        };
+        let town = matches!(view, View::Town(_));
+        if tick.saturating_sub(since) > Self::LATEST || (away && !town) {
+            self.since = None;
+        } else if town {
+            *view = View::Hidden;
+        }
+    }
+}
+
 impl Town {
+    fn task(m: &Memory) -> Option<u32> {
+        ptr(m, ptr(m, 0x44cfd4)? + 8)
+    }
+
     pub fn read(m: &Memory) -> Option<Self> {
-        let t = ptr(m, ptr(m, 0x44cfd4)? + 8)?;
+        let t = Self::task(m)?;
         if !matches!(m.plain_read32(t + 0xac)?, 6 | 7) {
             return None;
         }
@@ -219,4 +261,79 @@ fn terminal_cursor_is_relative_to_the_visible_rows() {
     assert_eq!(terminal_window(15, 5, 10), None);
     assert_eq!(terminal_window(0, 0, 0), None);
     assert_eq!(terminal_window(15, usize::MAX, 0), None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_town_waits_until_it_really_comes_back() {
+        let town = || {
+            View::Town(Town {
+                area: 0,
+                rows: vec![],
+                row: 0,
+                image: None,
+                help: Default::default(),
+                keys: vec![],
+            })
+        };
+        let mut r = Return::default();
+        let shown = |r: &mut Return, mut view, camp, away, tick| {
+            r.step(&mut view, [camp, away], None, tick);
+            matches!(view, View::Town(_))
+        };
+        assert!(shown(&mut r, town(), false, false, 1));
+        shown(&mut r, View::Hidden, true, false, 10);
+        // As recorded: two ticks of it, one with its keys already leaving.
+        assert!(!shown(&mut r, town(), false, false, 11));
+        assert!(!shown(&mut r, town(), false, true, 12));
+        assert!(!shown(&mut r, View::Hidden, false, true, 13));
+        assert!(shown(&mut r, town(), false, false, 40));
+        // Whatever happens, it is not kept away for long.
+        shown(&mut r, View::Hidden, true, false, 50);
+        assert!(!shown(&mut r, town(), false, false, 110));
+        assert!(shown(&mut r, town(), false, false, 111));
+    }
+
+    #[test]
+    fn the_next_area_waits_for_its_scene() {
+        // As recorded from the plaza to the castle: first tick, whether the
+        // game's list is there and put away, its phase, and what to show.
+        const PLAZA: [(u64, bool, bool, u32, bool); 13] = [
+            (1119, false, false, 1, false),
+            (1122, false, true, 2, false),
+            (1123, false, true, 3, false),
+            (1148, true, false, 4, true),
+            (1150, true, false, 5, true),
+            (1434, true, false, 6, false),
+            (1474, true, false, 5, false),
+            (1476, true, false, 0x10, false),
+            (1499, true, false, 2, false),
+            (1500, true, false, 3, false),
+            (1529, true, false, 4, false),
+            (1531, false, true, 5, false),
+            (1555, true, false, 5, true),
+        ];
+        let mut r = Return::default();
+        for (i, &(start, there, away, phase, want)) in PLAZA.iter().enumerate() {
+            let end = PLAZA.get(i + 1).map_or(start + 200, |v| v.0);
+            for tick in start..end {
+                let mut view = View::Hidden;
+                if there {
+                    view = View::Town(Town {
+                        area: 0,
+                        rows: vec![],
+                        row: 0,
+                        image: None,
+                        help: Default::default(),
+                        keys: vec![],
+                    });
+                }
+                r.step(&mut view, [false, away], Some(phase), tick);
+                assert_eq!(matches!(view, View::Town(_)), want, "tick {tick}");
+            }
+        }
+    }
 }

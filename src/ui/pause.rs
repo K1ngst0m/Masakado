@@ -1,25 +1,25 @@
 //! A full-screen host page with the game's own paper, masks and glyphs.
 //! Render to an isolated texture; guest overlays and hit regions stay cached.
 use super::*;
-use crate::settings::{Menu, Row, Window, ASPECTS, CRT_SPEEDS, STEP, TOP};
+use crate::settings::{
+    Menu, Row, Window, ASPECTS, BAR, CRT_SPEEDS, STEP, TOP, TOWN_LISTS, VISIBLE,
+};
 
 impl Ui {
     pub fn pause_page(
         &mut self,
-        dst: &mut Pixmap,
+        dst: &mut Canvas,
         menu: &Menu,
         o: &crate::Options,
         pad: Option<crate::desktop::Legends>,
     ) {
-        let zoom = std::mem::replace(&mut self.canvas.zoom, 1.);
-        std::mem::swap(&mut self.canvas.pixels, dst);
+        std::mem::swap(&mut self.canvas, dst);
         // Preview the pending choice without changing the cached gameplay
         // overlay. Only a successful resume applies the new setting.
         let saved = std::mem::replace(&mut self.iv_font.smooth, menu.prefs.smooth_fonts);
         self.draw_pause(menu, o, pad);
         self.iv_font.smooth = saved;
-        std::mem::swap(&mut self.canvas.pixels, dst);
-        self.canvas.zoom = zoom;
+        std::mem::swap(&mut self.canvas, dst);
     }
 
     fn draw_pause(
@@ -28,9 +28,8 @@ impl Ui {
         o: &crate::Options,
         pad: Option<crate::desktop::Legends>,
     ) {
-        self.canvas
-            .data_mut()
-            .copy_from_slice(self.panel.backdrop.data());
+        let whole = [0, 0, 1280, 720];
+        crate::iv_art::blit(&mut self.canvas, &self.panel.backdrop, whole, 1.);
         self.rect([0, 0, 1280, 720], 0, 118);
         self.rect([0, 17, 1280, 60], 0, 247);
         self.rect([0, 77, 1280, 3], 0xffa300, 255);
@@ -67,11 +66,19 @@ impl Ui {
             return;
         }
         let rows = menu.rows();
-        let step = menu.row_height();
-        self.silver_paper([47, TOP - 7, 706, step * rows.len() as i32 + 14]);
+        let first = menu.first();
+        let shown = STEP * rows.len().min(VISIBLE) as i32;
+        self.silver_paper([47, TOP - 7, 706, shown + 14]);
+        // A page that scrolls has its bar on the right.
+        let (end, middle, room) = if menu.scrolls() {
+            self.scroll_track([726, TOP, 22, shown], first, VISIBLE, rows.len());
+            (BAR, 438, 262)
+        } else {
+            (757, 450, 253)
+        };
         let p = menu.prefs;
         let toggle = |on| if on { "On" } else { "Off" }.to_owned();
-        for (i, row) in rows.iter().enumerate() {
+        for (i, row) in rows.iter().enumerate().skip(first).take(VISIBLE) {
             let (title, value) = match row {
                 Row::Update => ("Game update", toggle(o.addons.update.is_some())),
                 Row::Dlc => ("DLC", toggle(o.addons.dlc.is_some())),
@@ -167,10 +174,20 @@ impl Ui {
                     }
                     .to_owned(),
                 ),
+                Row::BattleUi => (
+                    "Battle UI",
+                    if p.modern_battle_ui {
+                        "Modern"
+                    } else {
+                        "Traditional"
+                    }
+                    .to_owned(),
+                ),
                 Row::CrtSpeed => (
                     "Gauntlet BG Effect Speed",
                     CRT_SPEEDS[p.crt_speed].0.to_owned(),
                 ),
+                Row::TownList => ("Town list design", TOWN_LISTS[p.town_list].to_owned()),
                 Row::Speed => (
                     "Fast forward",
                     format!("{:.1}x", p.speed_tenths as f32 / 10.),
@@ -196,30 +213,29 @@ impl Ui {
                 Row::Backups => ("Save backups", String::new()),
                 Row::Quit => ("Quit game", String::new()),
             };
-            let y = TOP + i as i32 * step;
-            let content = y + (step - STEP).div_euclid(2);
+            let y = TOP + (i - first) as i32 * STEP;
             let selected = menu.index == i;
             let text = if selected { 0xffffff } else { 0x171717 };
             if selected {
-                self.rect([43, y, 714, step], 0, 255);
-                self.rect([43, y + step - 3, 714, 3], 0xc20c0a, 255);
+                self.rect([43, y, end - 43, STEP], 0, 255);
+                self.rect([43, y + STEP - 3, end - 43, 3], 0xc20c0a, 255);
             } else {
-                self.rect([55, y + step - 1, 690, 1], 0x444444, 213);
+                self.rect([55, y + STEP - 1, end - 67, 1], 0x444444, 213);
             }
-            self.iv_text([83, content + 6, 343, 32], text, title, 0.);
+            self.iv_text([83, y + 6, 335, 32], text, title, 0.);
             if !value.is_empty() {
                 let fg = if selected { 0xadff3b } else { 0x131313 };
-                self.iv_text([450, content + 7, 253, 30], fg, &value, 0.5);
+                self.iv_text([middle, y + 7, room, 30], fg, &value, 0.5);
                 if !matches!(row, Row::Packages | Row::Update | Row::Dlc)
                     && (*row != Row::Interpolation || menu.interpolation_available)
                 {
-                    for (x, arrow) in [(423, 279), (716, 278)] {
+                    for (x, arrow) in [(423, 279), (middle + room + 2, 278)] {
                         self.art.sprite(
                             &mut self.canvas,
                             "levelupresult",
                             0,
                             if selected { arrow } else { arrow | 0x8000 },
-                            [x, content + 10, 12, 24],
+                            [x, y + 8, 12, 24],
                             1.,
                         );
                     }
@@ -229,7 +245,7 @@ impl Ui {
         let ratio = ASPECTS.iter().find(|v| v.1 == o.aspect).map_or("", |a| a.0);
         self.rect([784, 110, 447, 478], 0, 222);
         self.rect([784, 110, 447, 43], 0xffa300, 255);
-        self.iv_text([800, 115, 404, 32], 0, "This session", 0.);
+        self.iv_text([800, 118, 404, 32], 0, "This session", 0.);
         self.iv_text(
             [803, 173, 405, 30],
             0xffffff,
@@ -237,7 +253,7 @@ impl Ui {
             0.,
         );
         self.rect([784, 227, 447, 43], 0xffa300, 255);
-        self.iv_text([800, 232, 404, 32], 0, "Controls", 0.);
+        self.iv_text([800, 235, 404, 32], 0, "Controls", 0.);
         let p_bindings = menu.prefs.bindings;
         let key = |p| p_bindings.legend(p, pad);
         let actions = [
@@ -352,7 +368,19 @@ impl Ui {
                 Row::MapOverlap => {
                     "Hide or fade the minimap behind field signs, or always fade it."
                 }
-                Row::CrtSpeed => "How fast the lines and dots move on the battle portraits.",
+                Row::BattleUi if p.modern_battle_ui => {
+                    "Full-length cards, with skills listed on the right."
+                }
+                Row::BattleUi => "Skills on the portraits and short cards, as on the 3DS.",
+                Row::CrtSpeed => {
+                    "How fast the lines and dots move on the battle portraits and menus."
+                }
+                Row::TownList => match TOWN_LISTS[p.town_list] {
+                    "A" => "Like the bottom screen, fading out on the right.",
+                    "B" => "Like the bottom screen, fading out on the left.",
+                    "C" => "The bottom screen's rows inside a dark frame.",
+                    _ => "Glossy rows inside a dark frame, with green text.",
+                },
                 Row::Speed => {
                     "Speed up exploration, dialogue and combat. Change the key in Control bindings."
                 }
@@ -405,11 +433,11 @@ impl Ui {
 
 impl Ui {
     fn menu_key(&mut self, y: i32, name: &str, button: &str) {
-        self.iv_text([804, y + 6, 262, 30], 0xffffff, name, 0.);
+        self.iv_text([804, y + 8, 262, 30], 0xffffff, name, 0.);
         self.art
             .sprite(&mut self.canvas, "buttonhelp", 0, 2, [1094, y, 112, 41], 1.);
         if !self.button_glyph(button, [1099, y + 2, 102, 37], 0, false) {
-            self.iv_text([1099, y + 6, 102, 29], 0, button, 0.5);
+            self.iv_text([1099, y + 8, 102, 29], 0, button, 0.5);
         }
     }
     fn mod_manager(&mut self, m: &crate::manager::Menu, hd: bool, keys: [&str; 2]) {

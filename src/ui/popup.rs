@@ -1,11 +1,21 @@
 //! Boxes and pages that slide or fade in and out, as they do on the lower
 //! screen. One step is one guest display tick.
 use super::*;
-use crate::shop::{Menu, Quote};
+use crate::{
+    book::Book,
+    mido::Page,
+    quest::Challenges,
+    shop::{Menu, Quote},
+    status::Content,
+};
 
 /// How far a page travels, in steps of the grid.
 pub(super) const TRAVEL: f32 = 240.;
 const LEAVE: u64 = 8;
+/// Before it moves, as the lower screen first drops its cursor.
+const STAY: u64 = 4;
+/// Over how much of its way a page beside a portrait gets thinner.
+const SOFT: f32 = 70.;
 
 /// How far something has opened.
 #[derive(Clone, Copy, Default)]
@@ -13,21 +23,33 @@ pub(super) struct Slide {
     open: bool,
     level: u32,
     tick: u64,
+    // Ticks left until it begins to open.
+    wait: u32,
 }
 
 impl Slide {
     /// Pass every tick. True while there is a step to repaint.
     fn sample(&mut self, open: bool, full: u32, tick: u64) -> bool {
-        let passed = tick.saturating_sub(self.tick).min(full.into()) as u32;
+        self.sample_after(open, full, 0, tick)
+    }
+
+    /// The same for one that opens `wait` ticks late.
+    fn sample_after(&mut self, open: bool, full: u32, wait: u32, tick: u64) -> bool {
+        let passed = tick
+            .saturating_sub(self.tick)
+            .min((full + self.wait).into()) as u32;
         self.tick = tick;
         if open != self.open {
             self.open = open;
+            self.wait = if open { wait } else { 0 };
             self.level = self.level.min(full);
             return true;
         }
         let old = self.level;
+        let waited = self.wait.min(passed);
+        self.wait -= waited;
         self.level = if open {
-            (old + passed).min(full)
+            (old + passed - waited).min(full)
         } else {
             old.saturating_sub(passed)
         };
@@ -53,6 +75,12 @@ pub(super) enum Kind {
     Goods,
     Town,
     Answers,
+    Files,
+    /// Of Mido: his commands, the search and what it found.
+    Lobby,
+    Topics,
+    Search,
+    Found,
 }
 
 impl Kind {
@@ -62,19 +90,41 @@ impl Kind {
             View::Shop(v) if v.tag == "shop_home" => Self::Home,
             View::Shop(_) => Self::Goods,
             View::Town(_) => Self::Town,
-            View::Choice {
-                battle: false,
-                keys,
-                ..
-            } if !keys.iter().any(|a| a.1 == "Quest") => Self::Answers,
+            View::Files { .. } => Self::Files,
+            View::Choice { battle: false, .. } => Self::Answers,
+            View::Status(v) => match &v.content {
+                Content::Dismiss { answers, .. } if !answers.is_empty() => Self::Answers,
+                _ => Self::Other,
+            },
             _ => Self::Other,
         }
     }
 
-    fn full(self) -> u32 {
+    pub(super) fn mido(v: &Page) -> Self {
+        match v.tag {
+            "mido" | "fusion_method" | "compendium_method" => Self::Lobby,
+            "mido_topics" => Self::Topics,
+            "fusion_conditions" | "fusion_filter" => Self::Search,
+            "fusion_result" => Self::Found,
+            "fusion_sort" if v.pairs.is_empty() => Self::Found,
+            _ => Self::Other,
+        }
+    }
+
+    pub(super) fn full(self) -> u32 {
         match self {
             Self::Town => Popups::TOWN,
+            Self::Home | Self::Answers => Popups::BOX,
             _ => Popups::PAGE,
+        }
+    }
+
+    /// Steps until it begins to come in. The game has these at once, while
+    /// the page before still leaves.
+    fn wait(self) -> u32 {
+        match self {
+            Self::Home | Self::Answers => Popups::WAIT,
+            _ => 0,
         }
     }
 }
@@ -85,7 +135,14 @@ struct Ghost {
     at: [i32; 2],
     zoom: f32,
     since: u64,
+    stay: u64,
     travel: f32,
+}
+
+impl Ghost {
+    fn fresh(&self, tick: u64) -> bool {
+        tick.saturating_sub(self.since) < self.stay + LEAVE
+    }
 }
 
 /// A menu over a list, and the part of the list it dims.
@@ -114,19 +171,49 @@ pub(super) struct Popups {
     pub number: Slide,
     pub total: Slide,
     pub menu: Slide,
+    // The speech box and the question over the apps.
+    pub talk: Slide,
+    pub ask: Slide,
+    pub asked: Option<(Vec<String>, usize)>,
     // The last ones shown, to paint them while they leave.
     pub counted: Option<(shop::Lower, Quote)>,
     pub hung: Option<Hung>,
     // Keys of the last list of goods. The game shows them a moment longer
     // than the list.
     pub shut: Vec<Action>,
+    // Keys of the Camp menu, and until when the game may still show them.
+    pub left: Vec<Action>,
+    until: u64,
+}
+
+/// How much shows at `y` of a list whose rows drop in one after another,
+/// under a title that ends at `head`.
+pub(super) fn dropped(level: f32, head: f32, step: f32, rows: usize, y: f32) -> f32 {
+    let row = ((y - head) / step).floor().min(rows as f32 - 1.);
+    if row < 0. {
+        (level / 2.).min(1.)
+    } else {
+        ((level - 2. * row) / 4.).clamp(0., 1.)
+    }
 }
 
 impl Popups {
     pub const PAGE: u32 = 10;
     pub const TOWN: u32 = 16;
+    /// Questions and the menu of a shop.
+    pub const BOX: u32 = 16;
+    const WAIT: u32 = 3;
     pub const NUMBER: u32 = 8;
+    // From the row that was chosen.
+    const COUNT: u32 = 16;
     pub const SORT: u32 = 14;
+    /// Until the bar comes in a box of six rows.
+    pub const UNFOLD: u32 = 18;
+    pub const TALK: u32 = 8;
+    /// The question after a whisper, on its way in and out.
+    pub const ASK: u32 = 20;
+    pub const ASKED: u32 = 10;
+    const KEYS: u64 = 60;
 
     pub(super) fn sample(&mut self, view: &View, tick: u64) -> bool {
         let kind = Kind::of(view);
@@ -138,7 +225,19 @@ impl Popups {
                 ..Slide::default()
             };
         }
-        changed |= self.page.sample(kind != Kind::Other, kind.full(), tick);
+        changed |= self
+            .page
+            .sample_after(kind != Kind::Other, kind.full(), kind.wait(), tick);
+        if let View::Camp(c) = view {
+            self.until = tick + Self::KEYS;
+            if !c.keys.is_empty() {
+                let own = |a: &&Action| !matches!(a.0, Pad::A | Pad::B);
+                self.left = c.keys.iter().filter(own).cloned().collect();
+            }
+        } else if tick > self.until && !self.left.is_empty() {
+            self.left.clear();
+            changed = true;
+        }
         let goods = match view {
             View::Shop(v) if kind == Kind::Goods => Some(v),
             _ => None,
@@ -150,26 +249,94 @@ impl Popups {
                     self.shut = v.keys.iter().filter(own).cloned().collect();
                 }
             }
+            // So does the Compendium with its own, and so do Mido's pages.
+            // And so does the page of quests, over the tavern.
+            View::Book(Book { keys, .. })
+            | View::Mido(Page { keys, .. })
+            | View::Challenges(Challenges { keys, .. }) => {
+                let spoken = |a: &&Action| {
+                    !matches!(
+                        a.1,
+                        "Hide text" | "Auto" | "Fast-forward" | "Next" | "Back" | "OK"
+                    )
+                };
+                if !keys.is_empty() {
+                    self.shut = keys.iter().filter(spoken).cloned().collect();
+                }
+            }
             View::Actions(keys) if keys.iter().any(|a| self.shut.contains(a)) => (),
             View::Hidden => (),
             _ => self.shut.clear(),
         }
+        match view {
+            View::Apps(v) => {
+                changed |= self.talk.sample(v.speaking, Self::TALK, tick);
+                changed |= self.ask.sample(v.confirm.is_some(), Self::TALK, tick);
+                if v.confirm.is_some() {
+                    self.asked.clone_from(&v.confirm);
+                }
+            }
+            View::Lesson(v) if v.stage == 17 => {
+                let open = v.answers.is_some();
+                let full = if open { Self::ASK } else { Self::ASKED };
+                changed |= self.ask.sample_after(open, full, Self::WAIT, tick);
+                if open {
+                    self.asked.clone_from(&v.answers);
+                }
+            }
+            View::SkillChange(v) => {
+                let open = v.answers.is_some();
+                let full = if open { Self::ASK } else { Self::ASKED };
+                changed |= self.ask.sample_after(open, full, Self::WAIT, tick);
+                if open {
+                    self.asked.clone_from(&v.answers);
+                }
+            }
+            _ => {
+                self.talk = Slide::default();
+                self.ask = Slide::default();
+                self.asked = None;
+            }
+        }
+        let sorting = match view {
+            View::Apps(v) => v.sort.is_some(),
+            View::Inventory(v) => v.sort.is_some(),
+            View::Skills(v) => v.sort.is_some(),
+            // The choices of a condition unroll in the same way.
+            View::Mido(v) => matches!(v.tag, "fusion_sort" | "fusion_filter"),
+            View::Book(v) => v.tag == "book_sort",
+            View::Challenges(v) => v.sort.is_some(),
+            View::Camp(c) => c.stock.sort.is_some(),
+            View::Shop(v) => v.equipment && v.menu.is_some(),
+            View::Status(v) => match &v.content {
+                crate::status::Content::Roster { grid, .. } => grid.sort.is_some(),
+                crate::status::Content::History { sort, .. } => sort.is_some(),
+                _ => false,
+            },
+            _ => false,
+        };
         if goods.is_none() {
             self.number = Slide::default();
-            self.menu = Slide::default();
+            // Those over the apps and items go at once.
+            if !sorting {
+                self.menu = Slide::default();
+            }
         }
         let listed = goods.filter(|v| !(v.fitting && v.message()));
         let counted = listed.is_some_and(|v| v.quote.is_some());
         let total = counted && listed.is_some_and(|v| v.tag == "shop_quantity");
-        let full = match goods {
-            Some(v) if v.tag == "shop_sort" => Self::SORT,
-            _ => Self::PAGE,
+        let (full, wait) = match goods {
+            Some(v) if v.tag == "shop_sort" => (Self::UNFOLD, 0),
+            Some(v) if v.menu.is_some() => (Self::BOX, Self::WAIT),
+            None => (Self::UNFOLD, 0),
+            _ => (Self::PAGE, 0),
         };
-        changed |= self.number.sample(counted, Self::NUMBER, tick);
-        changed |= self.total.sample(total, Self::NUMBER, tick);
         changed |= self
-            .menu
-            .sample(goods.is_some_and(|v| v.menu.is_some()), full, tick);
+            .number
+            .sample_after(counted, Self::NUMBER, Self::COUNT, tick);
+        changed |= self.total.sample(total, Self::NUMBER, tick);
+        let hung = sorting || goods.is_some_and(|v| v.menu.is_some());
+        changed |= self.menu.sample_after(hung, full, wait, tick);
         changed
     }
 
@@ -182,6 +349,11 @@ impl Popups {
         }
     }
 
+    /// Whether a page will still be leaving at `tick`.
+    pub(super) fn going(&self, view: &View, tick: u64) -> bool {
+        self.leaving(view) && self.ghost.as_ref().is_some_and(|g| g.fresh(tick))
+    }
+
     /// Whether a page is still leaving, which needs a sharp canvas.
     pub(super) fn leaving(&self, view: &View) -> bool {
         self.ghost.is_some() && matches!(view, View::Actions(_) | View::Hidden)
@@ -192,14 +364,14 @@ impl Ui {
     /// Keep the picture of a page that `view` has replaced. Call it before
     /// the canvas is cleared.
     pub(super) fn retire_page(&mut self, view: &View, tick: u64) {
-        let fresh = |g: &Ghost| tick.saturating_sub(g.since) < LEAVE;
-        self.popups.ghost = self.popups.ghost.take().filter(fresh);
+        self.popups.ghost = self.popups.ghost.take().filter(|g| g.fresh(tick));
         let frame = self.popups.frame.take();
         // Other pages fill the screen, or have their own way in.
         let room = matches!(
             view,
             View::Actions(_) | View::Hidden | View::Shop(_) | View::Town(_) | View::Choice { .. }
-        );
+        ) || matches!(view, View::Mido(v) if Kind::mido(v) != Kind::Other)
+            || matches!(view, View::Status(v) if matches!(v.content, Content::Dismiss { .. }));
         if !room {
             self.popups.ghost = None;
             return;
@@ -226,6 +398,7 @@ impl Ui {
                 at: [x, y],
                 zoom,
                 since: tick,
+                stay: if before == Kind::Town { 0 } else { STAY },
                 // The town dims with its scene.
                 travel: if before == Kind::Town { 0. } else { TRAVEL },
             });
@@ -236,7 +409,7 @@ impl Ui {
         let Some(ghost) = self.popups.ghost.as_ref().filter(|g| g.zoom == zoom) else {
             return;
         };
-        let gone = tick.saturating_sub(ghost.since) as f32 / LEAVE as f32;
+        let gone = tick.saturating_sub(ghost.since + ghost.stay) as f32 / LEAVE as f32;
         let [x, y] = ghost.at;
         self.canvas.pixels.draw_pixmap(
             x - (gone * ghost.travel * zoom).round() as i32,
@@ -305,16 +478,33 @@ impl Ui {
         let (l, r) = (x.max(0) as usize, (x + w).clamp(0, width as i32) as usize);
         let (t, b) = (y.max(0) as usize, (y + h).clamp(0, height as i32) as usize);
         let stride = width as usize * 4;
+        // A page beside a portrait has no edge of its own to go behind. It
+        // gets thinner where the portrait begins.
+        let soft = right != 0. && self.foot.is_some();
+        let reach = (SOFT * zoom).round().max(1.) as usize;
+        let left = self.viewport[0] > 1280;
+        let thin = |x: usize| {
+            let far = if soft { reach } else { 0 };
+            let end = (r - l - x).min(if left { x + 1 } else { usize::MAX });
+            if end >= far {
+                255
+            } else {
+                (255 * end / far) as u32
+            }
+        };
+        let across: Vec<u32> = (0..r.saturating_sub(l)).map(thin).collect();
         for row in t..b {
             let part = shown((row as f32 + 0.5) / zoom).clamp(0., 1.);
-            let part = (part * 255.).round() as u32;
-            if part == 0 || l >= r {
+            let whole = (part * 255.).round() as u32;
+            if whole == 0 || l >= r {
                 continue;
             }
             let span = row * stride + l * 4..row * stride + r * 4;
             let over = layer.data()[span.clone()].chunks_exact(4);
             let under = self.canvas.pixels.data_mut()[span].chunks_exact_mut(4);
-            for (d, s) in under.zip(over).filter(|(_, s)| s[3] != 0) {
+            let pixels = under.zip(over).zip(&across);
+            for ((d, s), thin) in pixels.filter(|((_, s), _)| s[3] != 0) {
+                let part = whole * thin / 255;
                 let rest = 255 - (u32::from(s[3]) * part + 127) / 255;
                 for (d, s) in d.iter_mut().zip(s) {
                     let v = (u32::from(*s) * part + u32::from(*d) * rest + 127) / 255;
@@ -354,6 +544,49 @@ mod tests {
         assert_eq!(s.level(false, 8), 4);
         assert!(s.sample(false, 8, 40));
         assert!(!s.sample(false, 8, 41));
+    }
+
+    #[test]
+    fn a_late_box_waits_only_on_its_way_in() {
+        let mut s = Slide::default();
+        s.sample_after(false, 8, 3, 10);
+        assert!(s.sample_after(true, 8, 3, 11));
+        for tick in 12..=14 {
+            assert!(!s.sample_after(true, 8, 3, tick));
+        }
+        assert!(s.sample_after(true, 8, 3, 15));
+        assert_eq!(s.level(true, 8), 1);
+        // A frame that took long loses none of the way.
+        assert!(s.sample_after(true, 8, 3, 40));
+        assert_eq!(s.level(true, 8), 8);
+        assert!(s.sample_after(false, 8, 3, 41));
+        assert!(s.sample_after(false, 8, 3, 42));
+        assert_eq!(s.level(false, 8), 7);
+    }
+
+    #[test]
+    fn an_answer_box_is_there_as_soon_as_that_of_the_lower_screen() {
+        let mut p = Popups::default();
+        let view = View::Choice {
+            opening: true,
+            battle: false,
+            elevator: None,
+            held: None,
+            help: Default::default(),
+            keys: Vec::new(),
+            rows: vec!["Yes".into(), "No".into()],
+            row: 0,
+        };
+        p.sample(&View::Hidden, 99);
+        let at = |p: &mut Popups, tick| {
+            p.sample(&view, tick);
+            p.opened(Kind::Answers)
+        };
+        // It takes the cursor eighteen ticks after it was announced.
+        let levels = [(100, 0), (103, 0), (104, 1), (111, 8), (118, 15), (119, 16)];
+        for (tick, level) in levels {
+            assert_eq!(at(&mut p, tick), level, "{tick}");
+        }
     }
 
     #[test]

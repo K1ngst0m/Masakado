@@ -1,3 +1,5 @@
+use super::allot::{ease, IN};
+use super::care::Shine;
 use super::*;
 use crate::{
     pages::Hero,
@@ -8,15 +10,16 @@ use crate::{
 // Status sprite 26/1000 runs continuously while browsing History, including
 // cursor moves. Its additive light is visible three display ticks later.
 pub(super) fn history_intensity(view: &View, m: &zakuro_core::memory::Memory) -> Option<f32> {
-    let View::Status(Status {
-        content:
-            Content::History {
-                entries,
-                sort: None,
-                ..
-            },
+    let page = match view {
+        View::Status(v) => v,
+        View::Mido(v) => v.agreed.as_deref()?,
+        _ => return None,
+    };
+    let Content::History {
+        entries,
+        sort: None,
         ..
-    }) = view
+    } = &page.content
     else {
         return None;
     };
@@ -30,24 +33,102 @@ pub(super) fn history_intensity(view: &View, m: &zakuro_core::memory::Memory) ->
     Some(f32::from_bits(m.plain_read32(h + 0x160)?))
 }
 
+/// The stock on its way out while the game asks whether to delete a demon, and
+/// back in once it is answered. The page is the demon's own in the meantime.
+#[derive(Default)]
+pub(super) struct Dismissal {
+    /// Steps it is out, and those the plates of the demon are in its place.
+    at: u8,
+    plates: u8,
+    /// Until it may come back. The game's dialogue is closing then.
+    wait: u8,
+    out: bool,
+    asked: bool,
+    /// As it was before the question.
+    stock: Option<Status>,
+}
+
+impl Dismissal {
+    /// Past the frame of the outermost cards.
+    const WIDE: f32 = 530.;
+    const PLATES: u8 = 12;
+    const WAIT: u8 = 4;
+
+    /// Pass every tick. True while there is a step to repaint.
+    fn step(&mut self, view: &View) -> bool {
+        self.out = match view {
+            View::Status(v) => match &v.content {
+                Content::Dismiss { answers, .. } => {
+                    // Without answers it is still ahead, or over.
+                    let open = !answers.is_empty();
+                    self.asked |= open;
+                    open || !self.asked
+                }
+                Content::Roster { .. } => {
+                    self.asked = false;
+                    if v.tag != "delete_demon" {
+                        self.stock = None;
+                    } else if self.stock.as_ref() != Some(v) {
+                        self.stock = Some(v.clone());
+                    }
+                    false
+                }
+                _ => return self.end(),
+            },
+            _ => return self.end(),
+        };
+        let before = self.at;
+        if self.out {
+            self.wait = Self::WAIT;
+            self.at = (self.at + 1).min(IN);
+            self.plates = (self.plates + 1).min(Self::PLATES);
+        } else if self.wait > 0 {
+            self.wait -= 1;
+        } else {
+            self.at = self.at.saturating_sub(1);
+            self.plates = self.plates.saturating_sub(1);
+        }
+        self.at != before
+    }
+
+    fn end(&mut self) -> bool {
+        std::mem::take(self).at > 0
+    }
+
+    /// How much of the way it has gone. It slows down at either end.
+    fn part(&self) -> f32 {
+        if self.out {
+            ease(self.at)
+        } else {
+            1. - ease(IN - self.at)
+        }
+    }
+}
+
 fn history_rect(i: usize, first: usize) -> Box2 {
     [
-        3 + (i % 4) as i32 * 122,
-        250 + ((i - first) / 4) as i32 * 40,
-        120,
-        38,
+        8 + (i % 4) as i32 * 121,
+        253 + ((i - first) / 4) as i32 * 38,
+        118,
+        35,
     ]
 }
 
+/// How far a sheet has gone this many ticks after it was left. It holds for
+/// five, then one column slides away per pair of ticks.
+pub(super) fn left(age: u8) -> usize {
+    usize::from(age.saturating_sub(3) / 2) * 130
+}
+
 impl Ui {
-    fn history_cell(&mut self, b @ [x, y, w, h]: Box2, id: u16, times: u16, on: bool) {
-        self.rect(
-            b,
-            if on { 0x73e329 } else { 0xdddddd },
-            if on { 255 } else { 226 },
-        );
+    fn history_cell(&mut self, b @ [x, y, ..]: Box2, id: u16, times: u16, on: bool) {
+        // A plate with an edge, as nothing but the scene is behind it.
+        let [.., w, h] = b;
+        self.rect(b, if on { 0xd6ff8c } else { 0x5c5c62 }, 255);
+        let face = [x + 2, y + 2, w - 4, h - 4];
+        self.rect(face, if on { 0x73e329 } else { 0xeceaee }, 255);
         self.art
-            .eye(&mut self.canvas, id, [x + 3, y + 3, 64, 32], 1.);
+            .eye(&mut self.canvas, id, [x + 4, y + 3, 58, 29], 1.);
         if on {
             let light = self.history_flash.intensity;
             let mut paint = Paint {
@@ -55,14 +136,15 @@ impl Ui {
                 ..Paint::default()
             };
             paint.set_color_rgba8(123, 240, 41, light);
+            let [x, y, w, h] = self.canvas.place(b).map(|v| v as f32);
             self.canvas.fill_rect(
-                Rect::from_xywh(x as f32, y as f32, w as f32, h as f32).unwrap(),
+                Rect::from_xywh(x, y, w, h).unwrap(),
                 &paint,
                 Transform::identity(),
                 None,
             );
         }
-        self.iv_number([x + 69, y + 8, 48, 22], 0, &format!("×{times}"), 1.);
+        self.iv_number([x + 64, y + 7, 46, 22], 0, &format!("×{times}"), 1.);
     }
 
     // The selected cell is opaque. Repaint only that cell while the rest
@@ -92,32 +174,58 @@ impl Ui {
             // per tick. Do not leave a floating list over the enemy.
             usize::from(age / 2) * self.viewport[1] as usize / 2
         } else {
-            // Swap and revive hold for five display ticks, then one column
-            // slides away per pair of ticks.
-            usize::from(age.saturating_sub(3) / 2) * 130
+            left(age)
         };
-        if offset >= 520 {
-            return;
+        if offset < 520 {
+            self.status(sheet);
+            self.slide_sheet(offset);
         }
-        self.status(sheet);
+    }
+
+    /// Move the page below the vitals out to the left.
+    pub(super) fn slide_sheet(&mut self, offset: usize) {
+        self.lay_page();
+        self.drop_openings();
+        self.foot = self.foot.map(|wide| wide - offset as i32);
+        self.edge = None;
         self.hits.clear();
         if offset != 0 {
-            let shift = offset * 4;
+            // The light on a card waits until it is in its place.
+            self.lit_cards.clear();
+            let zoom = self.canvas.zoom;
+            let pixels = |v: usize| (v as f32 * zoom).round() as usize;
+            let (shift, wide) = (pixels(offset) * 4, pixels(530) * 4);
+            let (stride, above) = (self.canvas.width() as usize * 4, pixels(216));
             // Include the cursor glow past the outermost card.
-            for row in self.canvas.data_mut().chunks_exact_mut(1280 * 4).skip(216) {
-                let panel = &mut row[..530 * 4];
+            for row in self.canvas.data_mut().chunks_exact_mut(stride).skip(above) {
+                let panel = &mut row[..wide];
                 panel.copy_within(shift.., 0);
-                panel[530 * 4 - shift..].fill(0);
+                panel[wide - shift..].fill(0);
             }
         }
     }
 
     pub(super) fn status(&mut self, v: &Status) {
+        if self.tabs.changing() && self.turn_tabs(&View::Status(v.clone())) {
+            return;
+        }
+        if let Content::Dismiss { answers, .. } = &v.content {
+            return self.dismiss(v, answers);
+        }
+        self.status_body(v);
+        self.status_footer(v);
+        if self.dismissal.at > 0 {
+            self.slide_stock();
+        }
+    }
+
+    pub(super) fn status_body(&mut self, v: &Status) {
         match &v.content {
             Content::Enemies(grid) => {
-                self.rect([0, 216, 520, 504], 0, 255);
+                self.sheet_page();
+                self.sheet_head();
                 self.iv_name([0, 220, 520, 22], LIME, "Analyze", 0.5);
-                self.silver_paper([0, 247, 520, 365]);
+                self.sheet_paper(glass::FOOT);
                 let n = grid.cells() as i32;
                 let step = (500 / n.max(1)).min(100);
                 for i in 0..n {
@@ -134,49 +242,7 @@ impl Ui {
                     self.hits.push((b, Intent::Enemy(slot)));
                 }
             }
-            Content::Dismiss { unit, answers } => {
-                // End the card at the top edge of the guest dialogue. Keep
-                // its question and the portrait visible through both phases.
-                let h = self.viewport[1];
-                let bottom = (720 - h) / 2 + (181 * h + 120) / 240;
-                self.rect([0, 216, 520, bottom - 216], 0, 255);
-                self.art.sprite(
-                    &mut self.canvas,
-                    "commonbg",
-                    0,
-                    0,
-                    [0, 216, 520, bottom - 216],
-                    1.,
-                );
-                self.rect([0, 216, 520, 70], 0, 232);
-                self.unit_eye(unit, [15, 228, 92, 46]);
-                self.iv_name([120, 236, 291, 30], 0xffae00, &unit.name, 0.);
-                self.iv_name(
-                    [415, 238, 91, 26],
-                    0xffffff,
-                    &format!("Lv.{}", unit.level),
-                    1.,
-                );
-                if !answers.is_empty() {
-                    let y = 370 - answers.len() as i32 * 25;
-                    self.silver_paper([0, y - 8, 520, answers.len() as i32 * 50 + 16]);
-                    for (i, label) in answers.iter().enumerate() {
-                        let row = [5, y + 50 * i as i32, 510, 50];
-                        if v.row == i {
-                            self.rect(row, 0, 255);
-                            self.iv_text([24, row[1] + 9, 30, 32], LIME, ">", 0.);
-                        }
-                        self.iv_text(
-                            [63, row[1] + 9, 434, 32],
-                            if v.row == i { LIME } else { 0 },
-                            label,
-                            0.,
-                        );
-                        self.hits.push((row, Intent::Choice(i)));
-                    }
-                }
-            }
-            Content::Roster { slots, grid } => {
+            Content::Roster { slots, grid } | Content::Dismiss { slots, grid, .. } => {
                 self.sheet_roster(slots.iter().map(Option::as_ref), grid);
             }
             Content::Skills { entries, .. } | Content::Equipment(entries) => {
@@ -193,25 +259,33 @@ impl Ui {
                 self.tab_arrows(&v.keys);
                 let step = if let Some(icons) = future {
                     self.learnable(icons);
-                    36
+                    35
                 } else {
-                    45
+                    43
                 };
                 // An empty row has a rule on IV's paper, but no cursor or
                 // click target. Analyze may reveal just one move.
-                for i in 0..slots {
-                    let y = 249 + i as i32 * step;
-                    self.rect([12, y + step - 2, 496, 1], 0, 80);
-                    self.rect([12, y + step - 1, 496, 1], 0xffffff, 180);
-                    if let Some(e) = entries.get(i) {
-                        let x = if i == v.row { 0 } else { 12 };
-                        let b = [x, y, 510 - x, step - 2];
-                        if matches!(&v.content,Content::Skills{inherited,..} if *inherited & (1<<i)!=0)
-                        {
-                            self.inherited_row(e, b, i == v.row);
-                        } else {
-                            self.move_row(e, b, i == v.row);
+                self.rules([12, 249, 496], step, slots as i32);
+                for on in [false, true] {
+                    for (i, e) in entries.iter().enumerate().take(slots) {
+                        if (i == v.row) != on {
+                            continue;
                         }
+                        let lift = if on { 4 } else { 0 };
+                        let x = if on { 7 } else { 12 };
+                        let y = 249 + i as i32 * step;
+                        let b = [x, y - lift, 510 - x, step + 2 * lift];
+                        if on {
+                            self.lit_bar(b);
+                        }
+                        let inherited = matches!(&v.content, Content::Skills { inherited, .. } if *inherited & (1 << i) != 0);
+                        let color = match (inherited, on) {
+                            (true, true) => LIME,
+                            (true, false) => 0x177711,
+                            (_, true) => 0xffffff,
+                            _ => 0,
+                        };
+                        self.sheet_row(e, b, on, color);
                         self.hits.push((b, Intent::Move(i)));
                     }
                 }
@@ -222,16 +296,20 @@ impl Ui {
                 first,
                 sort,
             } => {
-                self.rect([0, 216, 520, 504], 0, 255);
-                self.art
-                    .sprite(&mut self.canvas, "status", 1, 184, [164, 222, 192, 18], 1.);
+                self.sheet_page();
+                self.sheet_head();
+                // As text: the y of the game's picture stands higher than
+                // its other letters.
+                for aside in [0, 1] {
+                    let b = [aside, 221, 519, 22];
+                    let small = ink::Strike::Small;
+                    self.iv_strike(b, 0xffa000, "History", 0.5, small, 1.14);
+                }
                 if sort.is_none() {
                     self.tab_arrows(&v.keys);
                 }
-                self.art
-                    .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 248, 520, 363], 1.);
                 self.scroll_track(
-                    [493, 254, 24, 350],
+                    [493, 252, 24, 338],
                     first / 4,
                     9,
                     entries.len().div_ceil(4).max(1),
@@ -268,14 +346,66 @@ impl Ui {
                 }
             }
         }
+    }
+
+    pub(super) fn step_dismissal(&mut self, view: &View) {
+        self.hints_changed |= self.dismissal.step(view);
+        let plates = f32::from(self.dismissal.plates) / f32::from(Dismissal::PLATES);
+        crate::projection::spread(plates);
+    }
+
+    /// The question is in the game's dialogue. The answers go where those of
+    /// a new level are.
+    fn dismiss(&mut self, v: &Status, answers: &[String]) {
+        if self.dismissal.at < IN {
+            let stock = self.dismissal.stock.take();
+            match stock.as_ref().filter(|_| self.dismissal.out) {
+                Some(page) => {
+                    self.status_body(page);
+                    self.status_footer(page);
+                }
+                None => self.status_body(v),
+            }
+            self.dismissal.stock = stock;
+            self.slide_stock();
+        }
+        if !answers.is_empty() {
+            self.page_answers(answers, v.row);
+        }
+        // In the last line of the dialogue, before the game's own sign.
+        self.border_keys([700, 674, 440], &v.keys, Slots::Four);
+    }
+
+    /// Where the stock ends that the plates of the demon may be behind. They
+    /// are painted a little later than they move.
+    pub(super) fn stock_edge(&self) -> Option<f32> {
+        let shown = self.dismissal.stock.is_some() && self.dismissal.at < IN;
+        shown.then(|| 520. - self.dismissal.part() * Dismissal::WIDE)
+    }
+
+    fn slide_stock(&mut self) {
+        let gone = self.dismissal.part() * Dismissal::WIDE;
+        self.slide_sheet(gone.round() as usize);
+        self.lit_cards.clear();
+    }
+
+    fn status_footer(&mut self, v: &Status) {
         if matches!(&v.content,Content::Roster{grid,..} if grid.materials.count_ones()==2) {
             if v.tag == "lite_place" {
                 self.actions_at(&v.keys, 518, 216);
             }
-        } else if matches!(v.content, Content::Dismiss { .. }) {
-            self.actions_at(&v.keys, 515, 438);
-        } else if matches!(v.content, Content::Profile { .. }) {
-            self.actions_at(&v.keys, 515, 676);
+        } else if tabs::bare(v) {
+            self.footer_keys(520, &v.keys);
+        } else if matches!(v.content, Content::History { .. }) {
+            self.history_box(&v.help);
+            self.footer_keys(520, &v.keys);
+        } else if let Content::Roster { grid, .. } = &v.content {
+            let live = self.hits.len();
+            let keys = self.steady_keys(grid.phase == 3, &v.keys);
+            self.roster_footer(&v.help, &keys);
+            if v.keys.is_empty() {
+                self.hits.truncate(live);
+            }
         } else {
             self.sheet_footer(&v.help, &v.keys);
         }
@@ -297,76 +427,37 @@ impl Ui {
         // Keep the guest's ability sheet, resistances and full portrait.
         // The roster only occupies the area below its vitals.
         let place = grid.materials.count_ones() == 2;
-        let party_h = if grid.compact {
-            44
-        } else if place {
-            60
-        } else {
-            80
-        };
-        let party_top = if place { 258 } else { 248 };
-        let bar = party_top + party_h;
-        let top = bar + 29;
-        let bands = super::roster::stock_bands(
-            &grid.order,
-            if place { 473 - top } else { 611 - top },
-            if grid.compact { 44 } else { 82 },
-        );
-        self.rect([0, 216, 520, if place { 258 } else { 504 }], 0, 255);
-        // Cache only the static paper. Preserve destination coordinates on
-        // the first draw so the sampler rounds identically on later frames.
-        if place {
-            self.art
-                .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 257, 520, 216], 1.);
-        } else {
-            let area = tiny_skia::IntRect::from_xywh(0, 247, 520, 365).unwrap();
-            if let Some(bg) = &self.panel.roster {
-                let stride = self.canvas.width() as usize * 4;
-                let width = bg.width() as usize * 4;
-                let dst = &mut self.canvas.data_mut()[area.y() as usize * stride..];
-                for (out, src) in dst
-                    .chunks_exact_mut(stride)
-                    .zip(bg.data().chunks_exact(width))
-                {
-                    out[..width].copy_from_slice(src);
-                }
-            } else {
-                self.art
-                    .sprite(&mut self.canvas, "commonbg", 0, 0, [0, 247, 520, 365], 1.);
-                self.panel.roster = self.canvas.clone_rect(area);
-            }
-        }
-        for (x, part) in [(0, 30), (260, 31)] {
-            self.art.sprite(
-                &mut self.canvas,
-                "partypanel",
-                0,
-                part,
-                [x, 216, 260, party_top - 217],
-                1.,
-            );
-        }
-        self.iv_text([0, 216, 520, party_top - 218], 0, "Party", 0.5);
-        self.rect([0, bar, 520, 27], 0, 255);
-        self.iv_name([160, bar + 3, 200, 22], 0xffffff, "Stock", 0.5);
+        let party_top = if place { 258 } else { 250 };
+        // The backdrop shows between the cards, as on the lower screen.
+        let gap = if place || grid.compact { 3 } else { 4 };
+        // What the band between the party and the stock takes.
+        let band = if place { 26 } else { 31 };
+        // Every card has the same size there, too.
+        let room = if place { 473 } else { glass::FOOT - 1 } - party_top - band;
+        let limit = if grid.compact { 47 } else { 84 };
+        let step = (room / (grid.rows() as i32 + 1)).min(limit);
+        let bar = party_top + step - if place { gap } else { 0 };
+        let top = party_top + step + band;
+        let shown = grid.shown();
+        self.sheet_page();
+        self.sheet_band([216, party_top - 220], "Party", None);
         let n = grid.order.iter().flatten().count();
-        self.iv_number(
-            [369, bar + 1, 134, 24],
-            0xffb000,
-            &format!("{n}/{}", grid.capacity),
-            1.,
-        );
+        self.sheet_band([bar, 27], "Stock", Some((n, usize::from(grid.capacity))));
+        self.page_arrows(grid, [4, bar + 2, 512, 23], 1., true);
         let mut cursor = None;
+        let mut lit = Vec::new();
         for (i, slot) in slots.enumerate() {
-            let (y, h, cell) = if i < 4 {
-                (party_top, party_h - 2, Cell::Party(i))
+            let (y, cell) = if i < 4 {
+                (party_top, Cell::Party(i))
+            } else if shown.contains(&(i - 4)) {
+                let row = (i - 4 - shown.start) / 4;
+                (top + step * row as i32, Cell::Stock(i - 4))
             } else {
-                let (y, step) = bands[i / 4 - 1];
-                (top + y, step - 2, Cell::Stock(i - 4))
+                continue;
             };
-            let x = 3 + 129 * (i as i32 % 4);
-            let area = [x, y, 127, h];
-            self.roster_card(grid, cell, area, slot);
+            let x = 6 + 128 * (i as i32 % 4);
+            let area = [x, y, 124, step - gap];
+            self.roster_card(grid, cell, area, slot, false);
             if grid.materials & (1 << i) != 0 {
                 let h = area[3].min(24);
                 let mark = [x + 57, y + area[3] - h, 68, h];
@@ -375,27 +466,41 @@ impl Ui {
             }
             if slot.is_some() && grid.group_target(cell) {
                 if grid.phase == 20 {
-                    self.rect(area, 0x36e7ff, 108);
+                    lit.push((area, Shine::flash(grid, false)));
                 } else {
+                    lit.push((area, Shine::picked(grid)));
                     // One confirm heals the whole group. Never navigate to
                     // the clicked card or reuse a stale single-target cursor.
                     self.hits.push((area, Intent::Key(Pad::A)));
                 }
-                self.roster_cursor(area);
+            }
+            if grid
+                .care
+                .as_ref()
+                .is_some_and(|care| care.caster == Some(cell))
+            {
+                lit.push((area, Shine::caster(grid)));
             }
             if crate::controls::focusable(grid, cell) {
                 self.hits.push((area, Intent::Roster(cell)));
             }
             if grid.selected == Some(cell) {
-                cursor = Some(area);
+                cursor = Some((area, grid.dimmed & (1 << cell.index()) != 0));
             }
         }
         // The green glow extends beyond the card. Draw it after its neighbours.
-        if let Some(area) = cursor {
-            if grid.phase == 19 {
-                self.rect(area, 0x36e7ff, 108);
+        match cursor {
+            Some((area, faded)) if grid.phase == 19 => {
+                lit.push((area, Shine::flash(grid, faded)));
             }
-            self.roster_cursor(area);
+            Some((area, _)) if grid.care.is_some() => lit.push((area, Shine::picked(grid))),
+            Some((area, _)) => self.roster_cursor(area),
+            None => (),
+        }
+        if grid.sort.is_none() && grid.care.is_some() {
+            self.lit_cards = lit;
+        } else {
+            self.draw_shines(&lit);
         }
         if let Some(row) = grid.sort {
             self.sheet_sort(&["Level", "Race", "HP", "MP", "Type", "Alphabetic"], row);
@@ -413,6 +518,7 @@ mod tests {
     fn analyze_only_exposes_the_current_skill_and_live_tabs() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let mut v = Status {
+            turn: None,
             tag: "enemy_skills",
             name: "Ippon-Datara".into(),
             keys: vec![Action(Pad::L, "All"), Action(Pad::R, "Profile")],
@@ -443,6 +549,7 @@ mod tests {
     fn swap(phase: u32, selected: Cell, compact: bool) -> View {
         let grid = Stock {
             materials: 0,
+            page: 0,
             compact,
             capacity: 24,
             party: [Some(1), None, Some(0)],
@@ -457,8 +564,10 @@ mod tests {
             recipients: Some((1 << 2) | (1 << 6)),
             sort: None,
             phase,
+            care: None,
         };
         View::Status(Status {
+            turn: None,
             tag: "battle_swap",
             name: String::new(),
             keys: vec![Action(Pad::A, "OK")],
@@ -546,11 +655,16 @@ mod tests {
             };
             s.tag = tag;
             s.keys.push(Action(Pad::R, "Skill"));
+            let keys: Vec<_> = s.keys.iter().map(|k| Intent::Key(k.0)).collect();
+            assert!(keys.len() > 1);
             ui.inspect(1, &v, true, Pad::empty());
             ui.update(&v, 1, None);
-            assert!(!ui.hits.is_empty());
-            assert!(!ui.hint_hits.is_empty());
-            let strip = |ui: &Ui| ui.canvas.data()[216 * 1280 * 4..672 * 1280 * 4].to_vec();
+            // Back and OK are in the row with the others, held or not.
+            assert!(keys.iter().all(|k| ui.hits.iter().any(|hit| hit.1 == *k)));
+            assert!(ui.hint_hits.is_empty());
+            // Down to the band, which the game takes away by itself.
+            let end = glass::BAND[0] as usize;
+            let strip = |ui: &Ui| ui.canvas.data()[216 * 1280 * 4..end * 1280 * 4].to_vec();
             let old = strip(&ui);
             controls.apply(&v, &mut input, Some(Intent::Roster(Cell::Stock(2))));
             assert_eq!(input.buttons, Pad::RIGHT);
@@ -712,7 +826,7 @@ mod tests {
             ui.update(&swap(phase, selected, small), tick, None);
             let at = |x: f32, y: f32| ui.hit((x / 1280., y / 720.), false);
             let party = at(311., 269.);
-            let stock = at(332., 370.);
+            let stock = at(332., 385.);
             assert_eq!(
                 party,
                 (phase != 6).then_some(Intent::Roster(Cell::Party(2)))
@@ -722,10 +836,15 @@ mod tests {
                 (phase != 4).then_some(Intent::Roster(Cell::Stock(if small { 6 } else { 2 })))
             );
             assert_eq!(
-                at(468., if small { 570. } else { 590. }),
-                (phase != 4).then_some(Intent::Roster(Cell::Stock(23)))
+                at(468., if small { 560. } else { 580. }),
+                (phase != 4).then_some(Intent::Roster(Cell::Stock(if small { 23 } else { 11 })))
             );
             assert_eq!(at(377., 630.), None);
+            // The arrows on the band go to the other page of large cards.
+            if !small {
+                let to = |i| Some(Intent::Roster(Cell::Stock(i)));
+                assert_eq!([at(20., 345.), at(500., 345.)], [to(12), to(15)]);
+            }
         }
     }
 
@@ -755,7 +874,7 @@ mod tests {
             });
             grid.recipients = Some(1 << 2);
             ui.update(&view, tick as u64, None);
-            let sy = if compact { 321 } else { 357 };
+            let sy = if compact { 327 } else { 360 };
             let pixel = |x, y| ui.canvas.pixel(x, y).unwrap();
             let green = pixel(272, 254);
             let yellow = pixel(265, sy);
@@ -766,6 +885,45 @@ mod tests {
                 Some(Intent::Roster(Cell::Party(2)))
             );
             assert_eq!(ui.hit((310. / 1280., (sy + 14) as f32 / 720.), false), None);
+        }
+    }
+
+    #[test]
+    fn the_keys_are_on_the_games_band_and_only_the_scene_is_below_it() {
+        let keys = [
+            Action(Pad::L, "Profile"),
+            Action(Pad::R, "Skill"),
+            Action(Pad::Y, "Zoom out"),
+            Action(Pad::X, "Sort"),
+            Action(Pad::B, "Back"),
+            Action(Pad::A, "OK"),
+        ];
+        let [top, tall] = glass::BAND;
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            let mut view = swap(8, Cell::Stock(0), false);
+            let View::Status(s) = &mut view else {
+                unreachable!()
+            };
+            s.keys = keys.to_vec();
+            let mut ui = Ui::new(None, aspect).unwrap();
+            ui.update(&view, 1, None);
+            for Action(key, _) in &keys {
+                let mut own = ui.hits.iter().filter(|hit| hit.1 == Intent::Key(*key));
+                let [x, y, w, h] = own.next().unwrap().0;
+                assert!(x >= 0 && x + w <= 524, "{aspect} {key:?}");
+                assert!(y >= top && y + h <= top + tall);
+            }
+            // No backdrop goes on below the canvas either.
+            assert_eq!(ui.sheets().count(), 1);
+            assert!(ui.over_scene());
+            for row in ui
+                .canvas
+                .data()
+                .chunks(4 * 1280)
+                .skip((top + tall) as usize)
+            {
+                assert!(row.iter().all(|&v| v == 0));
+            }
         }
     }
 
@@ -794,10 +952,53 @@ mod history_tests {
     use super::*;
 
     #[test]
+    fn the_history_says_whom_the_cursor_is_on_and_shows_the_scene() {
+        let shot = |help: [&str; 2], sort| {
+            let mut ui = Ui::new(None, 1.6).unwrap();
+            let view = View::Status(Status {
+                turn: None,
+                tag: "history",
+                name: String::new(),
+                row: 0,
+                help: help.map(String::from),
+                keys: vec![],
+                content: Content::History {
+                    first: 0,
+                    entries: vec![(17, 1)],
+                    selected: 0,
+                    sort,
+                },
+            });
+            ui.update(&view, 1, None);
+            ui.canvas.clone()
+        };
+        let named = shot(["Raptor    Fuxi", ""], None);
+        let at = |x, y| named.pixel(x, y).unwrap();
+        // Nothing is between the plates and the box.
+        assert_eq!(at(200, 450).alpha(), 0);
+        assert!(at(450, 625).red() > 240);
+        // The race is brown and the name dark.
+        let ink = |area: [u32; 2]| {
+            let spots = (area[0]..area[1]).flat_map(|x| (606..646).map(move |y| (x, y)));
+            let dark = spots.map(|(x, y)| at(x, y)).filter(|p| p.green() < 110);
+            dark.fold([0; 2], |[all, brown], p| {
+                [all + 1, brown + u32::from(p.red() > p.blue() + 60)]
+            })
+        };
+        let [all, brown] = ink([20, 60]);
+        assert!(all > 20 && brown * 2 > all, "{all} {brown}");
+        let other = shot(["Raptor    Angel", ""], None);
+        assert!(other.data() != named.data());
+        let sorted = shot(["Sort by race.", "Or not."], Some(0));
+        assert!(sorted.pixel(450, 625).unwrap().red() > 240);
+    }
+
+    #[test]
     fn history_pulse_repaints_only_the_visible_selection_and_leaves_clicks_intact() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let page = |selected, sort| {
             View::Status(Status {
+                turn: None,
                 tag: "history",
                 name: String::new(),
                 row: selected,
@@ -812,17 +1013,17 @@ mod history_tests {
             })
         };
         let last = page(39, None);
-        let point = (486. / 1280., 605. / 720.);
+        let point = (486. / 1280., 575. / 720.);
         for t in 1..=4 {
             ui.animation[1] |= ui.history_flash.sample(t, Some(0.8));
             ui.update(&last, t, None);
             assert_eq!(ui.hit(point, false), Some(Intent::History(39)));
             assert_eq!(
-                ui.hit((4. / 1280., 251. / 720.), false),
+                ui.hit((10. / 1280., 255. / 720.), false),
                 Some(Intent::History(4))
             );
         }
-        assert_eq!(ui.damage, Some([[369, 570, 489, 608]]));
+        assert_eq!(ui.damage, Some([[371, 557, 489, 592]]));
         let patched = ui.canvas.clone();
         ui.hints_changed = true;
         ui.update(&last, 5, None);
@@ -831,8 +1032,8 @@ mod history_tests {
         ui.update(&page(4, None), 6, None);
         assert_eq!(ui.damage, None);
         let pixel = |x, y| &ui.canvas.data()[(y * 1280 + x) * 4..][..3];
-        assert!(pixel(4usize, 251usize)[1] > 240);
-        assert!(pixel(370usize, 571usize)[1] < 230);
+        assert!(pixel(120usize, 258usize)[1] > 220);
+        assert!(pixel(371usize, 575usize)[1] < 120);
         assert!(ui.history_flash.sample(7, None));
         ui.update(&page(4, Some(0)), 7, None);
         assert_ne!(ui.hit(point, false), Some(Intent::History(39)));
@@ -843,45 +1044,120 @@ mod history_tests {
 #[cfg(test)]
 mod dismissal_tests {
     use super::*;
+    fn question(row: usize, open: bool) -> View {
+        let page = crate::ui::camp::tests::recipients_fixture();
+        let mut grid = page.stock;
+        (grid.phase, grid.selected) = (18, Some(Cell::Party(0)));
+        let mut slots: Vec<_> = page.members.into_iter().map(|(_, h)| Some(h)).collect();
+        slots.resize(4 + grid.capacity, None);
+        let answers = if open {
+            vec!["Delete".into(), "Cancel".into()]
+        } else {
+            vec![]
+        };
+        View::Status(Status {
+            turn: None,
+            tag: if open {
+                "delete_confirm"
+            } else {
+                "delete_prompt"
+            },
+            name: "Centaur".into(),
+            row,
+            help: Default::default(),
+            keys: Vec::new(),
+            content: Content::Dismiss {
+                slots,
+                grid,
+                answers,
+            },
+        })
+    }
+
+    fn show(ui: &mut Ui, view: &View, tick: u64) {
+        ui.watch_bars(view);
+        ui.animation[0] |= ui.popups.sample(view, tick);
+        ui.tick = tick;
+        ui.update(view, tick, None);
+    }
+
+    fn roster() -> View {
+        let View::Status(mut page) = question(0, false) else {
+            unreachable!()
+        };
+        let Content::Dismiss {
+            slots, mut grid, ..
+        } = page.content
+        else {
+            unreachable!()
+        };
+        grid.phase = 3;
+        page.keys = vec![Action(Pad::B, "Back"), Action(Pad::A, "OK")];
+        page.tag = "delete_demon";
+        page.content = Content::Roster { slots, grid };
+        View::Status(page)
+    }
+
+    /// The first column of the page beside the portrait that is empty.
+    fn edge(ui: &Ui) -> usize {
+        let row = &ui.canvas.data()[300 * 4 * 1280..][..4 * 560];
+        row.chunks(4).rposition(|p| p[3] != 0).map_or(0, |x| x + 1)
+    }
+
     #[test]
-    fn dismiss_buttons_require_live_answers() {
-        let mut ui = Ui::new(None, 1.6).unwrap();
-        for (i, answers) in [vec![], vec!["Delete".into(), "Cancel".into()], vec![]]
-            .into_iter()
-            .enumerate()
-        {
-            let unit = Hero {
-                species: 17,
-                name: "Centaur".into(),
-                level: 6,
-                hp: 139,
-                max_hp: 139,
-                mp: 28,
-                max_mp: 28,
-                smirk: false,
-                ailments: 0,
-                unit: 1,
-            };
-            let view = View::Status(Status {
-                tag: if i == 1 {
-                    "delete_confirm"
-                } else {
-                    "delete_prompt"
-                },
-                name: unit.name.clone(),
-                row: 0,
-                help: Default::default(),
-                keys: Vec::new(),
-                content: Content::Dismiss { unit, answers },
-            });
-            ui.update(&view, i as u64 + 1, None);
-            for j in 0..2 {
-                assert_eq!(
-                    ui.hit((100. / 1280., (345. + 50. * j as f32) / 720.), false),
-                    (i == 1).then_some(Intent::Choice(j))
-                );
+    fn only_live_answers_can_be_clicked_and_the_question_stays_free() {
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
+            let answers = [Intent::Choice(0), Intent::Choice(1)];
+            for tick in 1..=60 {
+                let open = (20..40).contains(&tick);
+                show(&mut ui, &question(0, open), tick);
+                let live: Vec<_> = ui.hits.iter().map(|h| h.1).collect();
+                // Never a card of the stock.
+                assert_eq!(live, if open { &answers[..] } else { &[] }, "{tick}");
+                assert!(ui.lit_cards.is_empty());
+                if tick == 39 {
+                    let bars: Vec<_> = ui.hits.iter().map(|h| h.0).collect();
+                    for (j, [x, y, w, h]) in bars.into_iter().enumerate() {
+                        let point = ((x + w / 2) as f32 / 1280., (y + h / 2) as f32 / 720.);
+                        assert_eq!(ui.hit(point, false), Some(Intent::Choice(j)));
+                    }
+                    // Its text is on the left, up to the line of the keys.
+                    for row in ui.canvas.data().chunks(4 * 1280).skip(560) {
+                        assert!(row[..4 * 700].iter().all(|&v| v == 0), "{aspect}");
+                    }
+                }
             }
-            assert_eq!(ui.hit((128. / 1280., 265. / 720.), false), None);
         }
+    }
+
+    #[test]
+    fn the_stock_leaves_for_the_question_and_comes_back_after_it() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        for tick in 1..=3 {
+            show(&mut ui, &roster(), tick);
+        }
+        let full = edge(&ui);
+        assert!(full >= 510);
+        let mut pass = |ticks: std::ops::Range<u64>, view: &View| -> Vec<_> {
+            let step = |tick| {
+                show(&mut ui, view, tick);
+                edge(&ui)
+            };
+            ticks.map(step).collect()
+        };
+        let going = pass(4..20, &question(0, false));
+        assert!(going[0] < full && going.is_sorted_by(|a, b| a >= b));
+        assert_eq!(going[IN as usize - 1..], [0; 7]);
+        // It stays away while the answers are up.
+        assert!(pass(20..40, &question(1, true)).iter().all(|&x| x == 0));
+        // The game takes twelve ticks from the answer to its page.
+        let mut back = pass(40..52, &question(1, false));
+        back.extend(pass(52..60, &roster()));
+        assert_eq!(back[..Dismissal::WAIT as usize], [0; 4]);
+        assert!(back.is_sorted() && back[Dismissal::WAIT as usize + 1] > 0);
+        assert_eq!(back.last(), Some(&full));
+        assert_eq!((ui.dismissal.at, ui.dismissal.plates), (0, 0));
+        assert!(!ui.hits.is_empty());
     }
 }

@@ -100,9 +100,10 @@ impl Desktop {
         let creator = self.canvas.texture_creator();
         let mut tex = creator.create_texture_streaming(PixelFormat::RGBA32, 1280, 720)?;
         tex.set_scale_mode(sdl3::render::ScaleMode::Linear);
-        let mut pix = tiny_skia::Pixmap::new(1280, 720).unwrap();
+        let mut pix = crate::ui::Canvas::new();
         let mut dirty = true;
         let mut held = [false; 2];
+        let mut wheel = 0.;
         let mut shown = None;
         log::debug!("Settings opened");
         loop {
@@ -146,6 +147,15 @@ impl Desktop {
             }
             dirty |= std::mem::take(&mut menu.manager.dirty);
             let size = self.canvas.output_size()?;
+            // Painted at the window's own size, as every other page is.
+            let zoom = self.density(crate::projection::WIDE).clamp(1., 3.);
+            if pix.zoom != zoom {
+                pix.restart(zoom);
+                let (w, h) = (pix.width(), pix.height());
+                tex = creator.create_texture_streaming(PixelFormat::RGBA32, w, h)?;
+                tex.set_scale_mode(sdl3::render::ScaleMode::Linear);
+                dirty = true;
+            }
             if dirty || shown != Some(size) {
                 if dirty {
                     let pad = if menu.editor.is_some() {
@@ -154,7 +164,7 @@ impl Desktop {
                         self.gamepad()
                     };
                     ui.pause_page(&mut pix, &menu, o, pad);
-                    tex.update(None, pix.data(), 1280 * 4)?;
+                    tex.update(None, pix.data(), pix.width() as usize * 4)?;
                     dirty = false;
                 }
                 self.canvas.set_draw_color(Color::RGB(0, 0, 0));
@@ -196,7 +206,7 @@ impl Desktop {
                 let archive = menu.manager.archive.as_ref().ok_or("Missing add-on")?;
                 menu.manager.notice = crate::i18n::READING.into();
                 ui.pause_page(&mut pix, &menu, o, self.gamepad());
-                tex.update(None, pix.data(), 1280 * 4)?;
+                tex.update(None, pix.data(), pix.width() as usize * 4)?;
                 self.canvas
                     .copy(&tex, None, viewport(size, crate::projection::WIDE))?;
                 self.canvas.present();
@@ -279,9 +289,20 @@ impl Desktop {
                         b.click(x, y)
                     } else if let Some(editor) = &menu.editor {
                         editor.click(x, y)
+                    } else if let Some(by) = menu.bar(x, y) {
+                        dirty |= menu.scroll(by);
+                        None
                     } else {
                         menu.click(x, y)
                     }
+                }
+                Event::MouseWheel { y, .. } => {
+                    // A touch pad sends parts of a notch.
+                    wheel -= 2. * y;
+                    let rows = wheel.trunc();
+                    wheel -= rows;
+                    dirty |= menu.scroll(rows as i32);
+                    None
                 }
                 Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => {
                     self.connect();
@@ -433,6 +454,7 @@ impl Desktop {
         );
         ui.battle_ui(self.prefs.modern_battle_ui);
         ui.crt_speed(self.prefs.crt_speed);
+        ui.town_list(self.prefs.town_list);
         ui.bindings(self.prefs.bindings);
         if let Some(stream) = &self.audio {
             stream.set_gain(self.prefs.gain())?;

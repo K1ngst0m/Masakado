@@ -1,12 +1,13 @@
 //! Shop transactions. The guest owns prices, equipped items and debits.
 //! Keep the quantity editor separate from each later dialogue cursor.
 use crate::{
-    game::{choices, ptr, read_actions, string, Action, View},
+    game::{coming_choices, ptr, read_actions, string, Action, View},
     pages::{byte, half, table},
 };
 use zakuro_core::memory::Memory;
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Item {
     pub name: String,
     pub id: u16,
@@ -286,13 +287,20 @@ impl Shop {
             Some(View::Actions(a)) => a,
             _ => vec![],
         };
+        let mut equipped = Item::equipped(m, s, k);
+        if let Some(worn) = &mut equipped {
+            worn.worn = true;
+            for item in &mut items {
+                item.worn = item.id == worn.id;
+            }
+        }
         let mut page = Self {
             tag: "equipment",
             equipment: true,
             title: GEAR[k],
             money: m.plain_read32(s + 0x8c)?,
             items,
-            equipped: Item::equipped(m, s, k),
+            equipped,
             row: row as usize,
             start: start as usize,
             count: count as usize,
@@ -350,11 +358,15 @@ impl Shop {
             help: [0x4d0, 0x510].map(|o| string(m, r + o, 64).unwrap_or_default()),
             ..Self::default()
         };
+        // True while it still comes in, when its keys do not work yet.
         let prompt = |caption| {
-            let View::Choice { rows, row, .. } = choices(m)? else {
+            let View::Choice {
+                rows, row, opening, ..
+            } = coming_choices(m)?
+            else {
                 return None;
             };
-            Some(Menu { caption, rows, row })
+            Some((Menu { caption, rows, row }, opening))
         };
         match mode {
             2 if page.keys.iter().any(|a| a.1 == "Settle") => {
@@ -377,7 +389,11 @@ impl Shop {
                 page.item_help(m)?;
             }
             3 => {
-                page.menu = Some(prompt("Shop")?);
+                let (menu, opening) = prompt("Shop")?;
+                page.menu = Some(menu);
+                if opening {
+                    page.keys.clear();
+                }
                 page.tag = "shop_home";
                 return Some(page);
             }
@@ -501,7 +517,11 @@ impl Shop {
                             } else {
                                 "Purchase"
                             };
-                            page.menu = prompt(caption);
+                            let (menu, opening) = prompt(caption).unzip();
+                            page.menu = menu;
+                            if opening == Some(true) {
+                                page.keys.clear();
+                            }
                             page.tag = match (page.menu.is_some(), phase, page.sale) {
                                 (true, 10, _) => "shop_equip",
                                 (true, _, true) => "shop_sell",
@@ -649,15 +669,39 @@ mod tests {
         page.equipped = page.items.first().cloned();
         page.equipped.as_mut().unwrap().power = Some(80);
         ui.update(&View::Shop(page.clone()), 5, None);
-        assert_eq!(at(&ui, 21., 318.), None);
+        // The piece being worn, the columns' names, and then the list.
+        assert_eq!(at(&ui, 21., 305.), None);
         assert_eq!(at(&ui, 21., 336.), None);
         assert_eq!(at(&ui, 21., 355.), Some(Intent::Move(1)));
-        assert_eq!(at(&ui, 11., 579.), None);
-        assert_eq!(at(&ui, 11., 580.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 11., 560.), None);
+        assert_eq!(at(&ui, 11., 561.), Some(Intent::Move(10)));
         assert_eq!(at(&ui, 668., 580.), None);
         assert_eq!(at(&ui, 667., 580.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 516., 604.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 516., 605.), None);
+        assert_eq!(at(&ui, 516., 595.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 516., 596.), None);
+        // Nothing lies in the way of the light, which is painted by itself:
+        // once it has gone all the way along, the page is as it was.
+        for (n, len) in [10, 4].into_iter().enumerate() {
+            page.items.truncate(len);
+            page.items.iter_mut().for_each(|i| i.worn = true);
+            page.row = len - 1;
+            let view = View::Shop(page.clone());
+            let start = 1000 * (n as u64 + 1);
+            let mut run = |ticks: std::ops::RangeInclusive<u64>| {
+                for tick in ticks {
+                    ui.inspect(start + tick, &view, false, Pad::empty());
+                    ui.update(&view, start + tick, None);
+                }
+                ui.layer().data().to_vec()
+            };
+            let first = run(0..=40);
+            assert!(run(41..=80) != first);
+            assert!(run(81..=122) == first);
+            let mut again = Ui::new(None, 1.6).unwrap();
+            again.inspect(start + 40, &view, false, Pad::empty());
+            again.update(&view, start + 40, None);
+            assert!(again.layer().data() == &first[..]);
+        }
         page.equipment = false;
         page.fitting = true;
         page.row = 0;
@@ -679,7 +723,12 @@ mod tests {
             rows: vec!["Yes".into(), "No".into()],
             row: 0,
         });
-        ui.update(&View::Shop(page), 7, None);
+        // Still coming in, it takes no click.
+        page.keys.clear();
+        ui.update(&View::Shop(page.clone()), 7, None);
+        assert_eq!(at(&ui, 230., 415.), None);
+        page.keys = vec![Action(Pad::A, "OK")];
+        ui.update(&View::Shop(page), 8, None);
         assert_eq!(at(&ui, 230., 350.), None);
         assert_eq!(at(&ui, 610., 300.), None);
         assert_eq!(at(&ui, 610., 345.), None);
@@ -787,14 +836,14 @@ mod tests {
         };
         let mut ui = Ui::new(None, 1.6).unwrap();
         ui.update(&View::Shop(page.clone()), 1, None);
-        // Rows start at 345 and are 30 apart. The raised one reaches past both ends.
+        // Rows start at 342 and are 28 apart. The raised one reaches past both ends.
         let at = |ui: &Ui, y: f32| ui.hit((610. / 1280., y / 720.), false);
         assert_eq!(at(&ui, 355.), Some(Intent::Move(2)));
-        for y in [370., 390., 406.] {
+        for y in [366., 385., 401.] {
             assert_eq!(at(&ui, y), Some(Intent::Move(3)));
         }
-        assert_eq!(at(&ui, 420.), Some(Intent::Move(4)));
-        assert_eq!(at(&ui, 445.), None);
+        assert_eq!(at(&ui, 415.), Some(Intent::Move(4)));
+        assert_eq!(at(&ui, 435.), None);
 
         page.tag = "shop_quantity";
         page.quote = Quote::read(2, 1, 2, 800, 1844, false);

@@ -298,13 +298,14 @@ impl SignFade {
         let now = (self.fade, self.gate);
         std::mem::replace(&mut self.painted, now) != now
     }
-    fn apply(&self, canvas: &mut Pixmap) {
+    fn apply(&self, canvas: &mut impl Surface) {
         if self.fade == 0 && !self.always {
             return;
         }
         let t = f32::from(self.fade) / 12.;
         let fade = t * t * (3. - 2. * t);
-        let [x, y, w, h] = MINI_FRAME.map(|v| v as usize);
+        let (canvas, grid) = canvas.parts();
+        let [x, y, w, h] = grid.place(MINI_FRAME).map(|v| v as usize);
         // Keep the cached panel opaque. A gate covers only the rows below
         // its projected top. A ladder needs the entire panel clear.
         let cover = if self.see_through { 0.5 } else { 1. };
@@ -312,7 +313,8 @@ impl SignFade {
         let (dim, gate) = if self.always {
             (0.5, None)
         } else {
-            (fade * cover, self.gate)
+            let at = |top: i32| (top as f32 * grid.zoom).round() as i32;
+            (fade * cover, self.gate.map(at))
         };
         let alpha = 255 - (255. * dim).round() as u16;
         let stride = canvas.width() as usize * 4;
@@ -358,15 +360,14 @@ impl Ui {
         let browsing = c.viewed.is_some();
         // Composite the static IV backdrop and name once per floor.
         // Copy the rendered texels directly on subsequent movement ticks.
+        let [_, _, wide, high] = self.canvas.place(MINI_FRAME);
+        let size = (wide * high * 4) as usize;
         if let Some((_, _, bg)) = self
             .map_panel
             .as_ref()
-            .filter(|(t, other, _)| t == label && *other == browsing)
+            .filter(|(t, other, bg)| t == label && *other == browsing && bg.len() == size)
         {
-            for (idx, row) in bg.data().chunks_exact(300 * 4).enumerate() {
-                let start = ((CY as usize - 147 + idx) * 1280 + CX as usize - 150) * 4;
-                self.canvas.data_mut()[start..start + row.len()].copy_from_slice(row);
-            }
+            self.canvas.put(MINI_FRAME, bg);
         } else {
             self.rect(MINI_FRAME, 0, 255);
             self.art.sprite(
@@ -385,12 +386,8 @@ impl Ui {
             for y in [CY - 102, CY + 100] {
                 self.rect([CX - 148, y, 296, 2], 0xe8e8e8, 194);
             }
-            if let Some(bg) = self
-                .canvas
-                .clone_rect(tiny_skia::IntRect::from_xywh(CX - 150, CY - 147, 300, 253).unwrap())
-            {
-                self.map_panel = Some((label.clone(), browsing, bg));
-            }
+            let bg = self.canvas.copy(MINI_FRAME);
+            self.map_panel = Some((label.clone(), browsing, bg));
         }
         let mut pane = Pane::MINI;
         if let Some(viewed) = &c.viewed {
@@ -531,9 +528,11 @@ impl Ui {
         const Y: i32 = 110;
         self.rect([X - 2, Y - 2, 162, 204], 0, 255);
         self.rect([X, Y, 158, 200], 0x292929, 255);
-        let Some(loc) = self.terrain.city_overview(c, &mut self.canvas, [X, Y]) else {
+        let mut town = Pixmap::new(158, 200).unwrap();
+        let Some(loc) = self.terrain.city_overview(c, &mut town, [0, 0]) else {
             return;
         };
+        crate::iv_art::blit(&mut self.canvas, &town, [X, Y, 158, 200], 1.);
         if let Some([x, y, w, h]) = loc.window {
             let line = 2.min(w).min(h);
             for [u, v, a, b] in [
@@ -573,7 +572,26 @@ impl Ui {
         self.rect([1047, 500, 17, 9], 0x292929, 255);
         self.iv_name([1086, 493, 135, 22], 0, "View", 0.);
     }
+    // Its texels take whole pixels each. On a canvas between two sizes the
+    // map is made at the larger one, and laid down from there.
     fn plot(&mut self, c: &crate::chart::Chart, pane: Pane) {
+        let zoom = self.canvas.zoom;
+        let times = zoom.ceil().max(1.) as i32;
+        if times as f32 == zoom {
+            let mut canvas = std::mem::replace(&mut self.canvas.pixels, Pixmap::new(1, 1).unwrap());
+            self.plot_on(&mut canvas, c, pane, times);
+            self.canvas.pixels = canvas;
+            return;
+        }
+        let [rx, ry] = pane.half.map(|v| v * pane.scale);
+        let mut map = Pixmap::new((2 * rx * times) as u32, (2 * ry * times) as u32).unwrap();
+        let center = [rx, ry];
+        self.plot_on(&mut map, c, Pane { center, ..pane }, times);
+        let [x, y] = pane.center;
+        let area = [x - rx, y - ry, 2 * rx, 2 * ry];
+        crate::iv_art::blit(&mut self.canvas, &map, area, 1.);
+    }
+    fn plot_on(&self, out: &mut Pixmap, c: &crate::chart::Chart, pane: Pane, times: i32) {
         // Keep the facing sprites at their usual size over the shared anchor.
         let map = if self.close_minimap && c.local_minimap() {
             let scale = 3;
@@ -585,10 +603,11 @@ impl Ui {
         } else {
             pane
         };
-        self.terrain.draw(c, &mut self.canvas, map);
+        let [map, pane] = [map, pane].map(|p| p.finer(times));
+        self.terrain.draw(c, out, map);
         for &(id, bounds, tint) in &c.markers {
             if let Some(image) = self.art.map_glyph(id) {
-                map.glyph(&mut self.canvas, image, bounds, tint);
+                map.glyph(out, image, bounds, tint);
             }
         }
         let Some([px, py]) = c.player else {
@@ -635,12 +654,7 @@ impl Ui {
         };
         for (base, [x, y, w, h], alpha) in [(3009, cone[dir], 138), (3001, arrow[dir], 255)] {
             if let Some(image) = self.art.map_glyph(offset + base + dir as u16) {
-                pane.glyph(
-                    &mut self.canvas,
-                    image,
-                    [px + x, py + y, w, h],
-                    [255, 255, 255, alpha],
-                );
+                pane.glyph(out, image, [px + x, py + y, w, h], [255, 255, 255, alpha]);
             }
         }
     }
@@ -651,6 +665,35 @@ mod tests {
     use super::*;
     use zakuro_gpu::registers::{REG_TEXTURE0_DIMENSIONS, REG_TEXTURE_CONFIG};
     use zakuro_gpu::shader::ShaderUnit;
+
+    #[test]
+    fn a_finer_canvas_has_the_same_map() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let (terrain, mut chart) = crate::chart::sample();
+        ui.terrain = terrain;
+        for (open, close, pane) in [
+            (false, true, Pane::MINI),
+            (false, false, Pane::MINI),
+            (true, true, Pane::FULL),
+        ] {
+            chart.open = open;
+            ui.close_minimap = close;
+            let [one, two, odd] = [1., 2., 1.5].map(|zoom| {
+                ui.canvas.restart(zoom);
+                ui.plot(&chart, pane);
+                ui.canvas.pixels.clone()
+            });
+            assert!(one.data().iter().any(|&c| c != 0));
+            for (i, p) in two.pixels().iter().enumerate() {
+                let (x, y) = (i % 2560, i / 2560);
+                assert_eq!(*p, one.pixels()[y / 2 * 1280 + x / 2]);
+            }
+            // Covers the same area between two sizes, but for a softer edge.
+            let covered = |map: &Pixmap| map.pixels().iter().filter(|p| p.alpha() > 0).count();
+            let [now, due] = [covered(&odd) * 4, covered(&one) * 9];
+            assert!(now.abs_diff(due) * 100 < due, "{now} {due}");
+        }
+    }
 
     #[test]
     fn only_projected_signs_crossing_the_map_dim_it() {

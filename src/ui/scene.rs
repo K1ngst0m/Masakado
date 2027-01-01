@@ -2,7 +2,7 @@
 //! canvas for SDL, shared Vulkan presentation and offline captures.
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Region {
     pub source: Box2,
     pub dest: Box2,
@@ -19,8 +19,28 @@ pub(crate) fn sheet(view: &View) -> bool {
 
 // The level sheet slides out during the first two skill phases.
 // Keep the same crop until the guest switches to its central portrait.
-pub(super) fn growth_sheet(view: &View) -> bool {
+pub(crate) fn growth_sheet(view: &View) -> bool {
     matches!(view, View::Lesson(v) if v.stage==11 || (matches!(v.stage,13|14) && v.phase<=1))
+}
+
+/// Up to the portrait, on a screen this high.
+pub(crate) fn growth_width(high: i32) -> i32 {
+    1280 - (184 * high + 120) / 240
+}
+
+/// A demon's skills on its level page: below the stats, down to the line where
+/// the game's message begins.
+pub(crate) fn lesson_sheet(high: i32) -> Box2 {
+    let top = (720 - high) / 2;
+    let y = top + (36 * high + 120) / 240 + 132;
+    let end = top + 180 * high / 240;
+    [0, y, growth_width(high), end - y]
+}
+
+/// The question of a purchase is cut out of the game's picture and put over the
+/// list at its own proportions.
+pub(crate) fn scales_speech(view: &View) -> bool {
+    matches!(view, View::Apps(v) if matches!(v.mode, 4 | 7))
 }
 
 impl Ui {
@@ -30,89 +50,14 @@ impl Ui {
         (640 - 18 - (self.viewport[1] * clearance + 239) / 240).clamp(240, 362)
     }
 
-    pub(super) fn lesson_band(&self) -> Box2 {
-        let h = self.viewport[1];
-        let y = (720 - h) / 2 + (34 * h + 120) / 240;
-        let end = (720 - h) / 2 + (115 * h + 120) / 240;
-        [0, y, self.growth_width(), end - y]
-    }
-    pub(super) fn review_band(&self) -> Box2 {
-        let h = self.viewport[1];
-        let y = |line: i32| (720 - h) / 2 + (line * h + 120) / 240;
-        [0, y(115), self.growth_width(), y(177) - y(115)]
-    }
-    pub(super) fn growth_width(&self) -> i32 {
-        1280 - (184 * self.viewport[1] + 120) / 240
-    }
-
     pub(crate) fn regions(&self) -> Vec<Region> {
-        let [w, h] = self.viewport;
-        let (top, left) = ((720 - h) / 2, (1280 - w) / 2);
         let mut out = Vec::new();
         let mut add = |source, dest| out.push(Region { source, dest });
-        match &self.previous {
-            view if growth_sheet(view) => {
-                // An unlabelled system caption can slide over the bottom two
-                // stats in the middle of this phase. Preserve it in one piece.
-                let [_, y, w, dh] = self.lesson_band();
-                add([216, 0, 184, 240], [w, top, 1280 - w, h]);
-                add([0, 0, 216, 34], [0, top, w, y - top]);
-                add([0, 115, 216, 125], [0, y + dh, w, top + h - y - dh]);
-                add([0, 34, 190, 81], [0, y, 254, 108]);
-            }
-            View::Allot(..) => {
-                // The native question overlaps Luck. Retain the full portrait
-                // and caption, with the five final stats above the text.
-                let w = self.growth_width();
-                add([216, 0, 184, 240], [w, top, 1280 - w, h]);
-                add([0, 0, 216, 240], [0, top, w, h]);
-            }
-            View::Level(_) => {
-                // The editable rows already carry the five stats and their
-                // bonuses. Keep both weapon ratings at the same scale, even
-                // when a gun has not been equipped yet.
-                let seam = self.growth_width();
-                let y = top + (34 * h + 120) / 240;
-                add([216, 0, 184, 240], [seam, top, 1280 - seam, h]);
-                add([0, 0, 216, 34], [0, top, seam, y - top]);
-                let height = 216 - y;
-                let side = (190 * height + 40) / 81;
-                add([0, 34, 190, 81], [0, y, side, height]);
-                let mid = (side + seam) / 2;
-                let step = height / 3;
-                for (i, x) in [8, 112].into_iter().enumerate() {
-                    add(
-                        [x, 200, 100, 16],
-                        [mid - 100, y + i as i32 * step + (step - 32) / 2, 200, 32],
-                    );
-                }
-                let w = (seam - side - 20).min(260);
-                let dh = (w * 22 + 86) / 173;
-                add(
-                    [18, 218, 173, 22],
-                    [mid - w / 2, 216 - (step + dh) / 2, w, dh],
-                );
-            }
-            View::Apps(v) if matches!(v.mode, 4 | 7) => {
-                add([0, 163, 400, 77], [0, 474, 1280, 246]);
-            }
-            View::Files { .. } => {
-                // Retain the complete preview above two selectable files.
-                // Extend only the outermost background column in the margins.
-                let height = 598 - top;
-                let width = (height * 400 + 112) / 224;
-                let x = (1280 - width) / 2;
-                add([399, 0, 1, 224], [left, top, x - left, height]);
-                add([0, 0, 400, 224], [x, top, width, height]);
-                add(
-                    [399, 0, 1, 224],
-                    [x + width, top, 1280 - left - (x + width), height],
-                );
-            }
-            // Profile layers are arranged at draw time before the portrait,
-            // ribbons, attributes and caption become a single texture.
-            _ if sheet(&self.previous) => (),
-            _ => (),
+        // Profile layers are arranged at draw time before the portrait,
+        // ribbons, attributes and caption become a single texture.
+        if scales_speech(&self.previous) {
+            let [x, y, w, h] = self.speech_box();
+            add([0, 163, 400, 77], [x, y, w, h]);
         }
         out
     }
@@ -249,13 +194,18 @@ impl Ui {
     ) {
         // One heading for the operation, with the two records aligned below
         // the portrait. Keep the offset common to art and click rectangles.
+        // They cover the foot of the preview, which keeps its size and place
+        // while they rise from below.
+        let away = 1. - self.popups.opened(popup::Kind::Files) as f32 / popup::Popups::PAGE as f32;
+        let rise = 122. * away * away;
+        self.canvas.shift = [0, (rise * self.canvas.zoom).round() as i32];
         self.rect([0, 598, 1280, 122], 0x101010, 255);
         for (i, slot) in slots.iter().enumerate() {
             let x = 15 + 633 * i as i32;
             // The whole card rises together, by whole pixels.
             let y = 615;
             let lift = 9. * self.motion.lift(i);
-            self.canvas.shift = [0, -(lift * self.canvas.zoom).round() as i32];
+            self.canvas.shift = [0, ((rise - lift) * self.canvas.zoom).round() as i32];
             let on = row == i;
             let area = [x, y, 617, 100];
             self.rect(area, 0xf3efc7, 255);
@@ -398,6 +348,34 @@ mod tests {
                 step: frame as u8,
             };
         }
+    }
+
+    #[test]
+    fn files_rise_over_a_preview_that_never_changes_size() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        let view = View::Files {
+            slots: vec![None, None],
+            row: 0,
+            saving: false,
+            empty: String::new(),
+        };
+        let mut tops = Vec::new();
+        for frame in 1..=20 {
+            ui.animation[0] |= ui.popups.sample(&view, frame);
+            ui.inspect(frame, &view, true, Pad::empty());
+            ui.update(&view, frame, None);
+            assert!(ui.regions().is_empty());
+            // The first row of the strip behind the slots.
+            let row = ui.canvas.width() as usize * 4;
+            let half = ui.canvas.data().len() / row / 2;
+            let strip = ui.canvas.data()[half * row..].chunks_exact(row);
+            tops.push(strip.take_while(|line| line[3] == 0).count());
+            // A click lands where the slot settles.
+            assert_eq!(ui.hit((0.8, 0.9), true), Some(Intent::Files(1)));
+        }
+        assert!(tops.is_sorted_by(|a, b| a >= b), "{tops:?}");
+        assert!(tops[0] > tops[4] && tops[4] > tops[19], "{tops:?}");
+        assert_eq!(tops[19], 598 - 360);
     }
 
     #[test]
