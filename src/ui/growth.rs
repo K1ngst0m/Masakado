@@ -44,6 +44,12 @@ impl Farewell {
     }
 }
 
+/// The slots each list of a whisper has, and where the lists end.
+const WHISPERED: usize = 8;
+const COLUMNS_END: i32 = 87 + 38 * WHISPERED as i32;
+/// What a whisper is at while the first one of a game is explained.
+const INSTRUCTIONS: u32 = 20;
+
 /// Where the answers after a whisper begin.
 const ANSWERS: i32 = 560;
 
@@ -193,16 +199,29 @@ impl Ui {
     }
 
     fn whisper(&mut self, v: &Lesson) {
-        // Keep both inventories on either side of the teacher during
-        // instruction, selection, the transfer itself and both questions.
+        // The first lesson has its instructions right across the screen.
+        if v.phase != INSTRUCTIONS {
+            self.whisper_columns(v);
+        }
+        self.actions_at(&v.keys, 1262, 2);
+        if let Some((answers, at)) = &v.answers {
+            if answers.len() > 2 {
+                return self.choice(answers, *at, None, false);
+            }
+        }
+        self.whisper_answers(v.answers.as_ref(), COLUMNS_END + 4, 13);
+    }
+
+    /// Both inventories, on either side of the teacher.
+    fn whisper_columns(&mut self, v: &Lesson) {
         let modal = v.answers.is_some();
         // Napaea leans over the left column. Leave room for her
         // temple throughout the lesson, including the raised cursor.
         let width = self.skill_column_width(120);
         let teacher_width = self.skill_column_width(116);
         // Every slot there can be, as on the lower screen.
-        let rows = 8;
-        let end = 87 + 38 * rows as i32;
+        let rows = WHISPERED;
+        let end = COLUMNS_END;
         // The scene shows through them, and they come from the sides of the
         // screen where it ends there.
         let left = self.whisper_side([18, width]);
@@ -294,13 +313,6 @@ impl Ui {
                 self.column_lines([x, end, width, 61], &help);
             }
         }
-        self.actions_at(&v.keys, 1262, 2);
-        if let Some((answers, at)) = &v.answers {
-            if answers.len() > 2 {
-                return self.choice(answers, *at, None, false);
-            }
-        }
-        self.whisper_answers(v.answers.as_ref(), end + 4, 13);
     }
 
     /// Where the paper of a column begins, and how wide it is.
@@ -722,6 +734,22 @@ mod tests {
                 assert_eq!([alpha(from - 1, 460), alpha(to + 1, 460)], [0, 0]);
             }
         }
+    }
+
+    #[test]
+    fn nothing_lies_over_the_instructions_of_the_first_whisper() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let mut v = sample();
+        v.keys.clear();
+        let mut clear = |phase, tick| {
+            v.phase = phase;
+            ui.update(&View::Lesson(v.clone()), tick, None);
+            let [x, y, ..] = ui.canvas.place([60, 200, 1, 1]).map(|v| v as u32);
+            ui.canvas.pixel(x, y).unwrap().alpha() == 0
+        };
+        assert!(!clear(1, 1));
+        assert!(clear(INSTRUCTIONS, 2));
+        assert!(!clear(2, 3));
     }
 
     #[test]

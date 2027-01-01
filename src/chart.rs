@@ -427,7 +427,8 @@ impl Chart {
             }
         }
         let title = string(m, p + 0x122a8, 96)?;
-        if cells.is_empty() || title.is_empty() {
+        // An unexplored adjacent floor still has live floor controls.
+        if (player.is_some() && cells.is_empty()) || title.is_empty() {
             return None;
         }
         let viewed = player.is_none().then(|| {
