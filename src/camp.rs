@@ -27,17 +27,6 @@ pub struct Camp {
     pub macca: u32,
     pub keys: Vec<Action>,
 }
-// The section records the previous task, even after Skill has closed.
-// The active rail at +98 changes back to 1 before the next selection.
-// Root and Equip can both have five or seven entries, with Equip selected.
-fn command_section(rail: u8, section: u32) -> u32 {
-    if rail == 1 {
-        0
-    } else {
-        section
-    }
-}
-
 /// The label and the figures of the macca the game shows as Camp opens. Other things on
 /// their sheets lie elsewhere.
 const LABEL: Omission = Omission {
@@ -163,6 +152,7 @@ fn leaves(
         View::Skills(v) => v.sort.is_none() && (slides && !matches!(next, 14 | 21) || mode == 15),
         View::Shop(v) => v.equipment && v.menu.is_none() && slides && next != 26,
         View::PlayLog(_) => slides && next != 44,
+        View::Difficulty(_) => slides && next != 43,
         View::Challenges(v) => {
             v.sort.is_none() && (slides || matches!((mode, journal), (35 | 36, Some(0 | 3))))
         }
@@ -207,71 +197,125 @@ pub fn open(m: &Memory) -> bool {
     ptr(m, 0x43da90).is_some()
 }
 
-// The parent is a row of the root. Equip is the fourth, but the third until
-// Stock unlocks. Stock has that row later, with two commands.
-fn equip_parent(parent: u32, count: u32) -> bool {
-    parent == 3 || (parent, count) == (2, 5)
+/// The menu the row of commands belongs to. It is the same number wherever the
+/// root has it, which depends on what is unlocked.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq)]
+enum Rail {
+    Camp = 1,
+    Item = 3,
+    Stock,
+    Equip,
+    Status,
+    Quest,
+    Burroughs = 9,
 }
 
 fn commands(
-    section: u32,
-    parent: u32,
+    rail: u8,
     count: u32,
-) -> Option<(&'static str, &'static [&'static str])> {
-    // Closing Stock Sort leaves its task number in the section field
-    // until another command is opened. The cursor is already on the root.
-    let section = if section == 42 { 0 } else { section };
-    Some(match (section, parent, count) {
-        (0 | 3 | 5 | 20, _, 8) => (
+    [streetpass, difficulty]: [bool; 2],
+) -> Option<(&'static str, Vec<&'static str>)> {
+    const ROOT: [&str; 8] = [
+        "Skill",
+        "Item",
+        "Stock",
+        "Equip",
+        "Status",
+        "Quest",
+        "Mido",
+        "Burroughs",
+    ];
+    let without = |gone: &[&str]| {
+        let mut all = ROOT.to_vec();
+        all.retain(|name| !gone.contains(name));
+        all
+    };
+    let (name, list) = match rail {
+        r if r == Rail::Camp as u8 => (
             "Camp",
-            &[
-                "Skill",
-                "Item",
-                "Stock",
-                "Equip",
-                "Status",
-                "Quest",
-                "Mido",
-                "Burroughs",
-            ],
+            // Quest unlocks before Stock, and Mido after both.
+            match count {
+                8 => ROOT.to_vec(),
+                7 => without(&["Mido"]),
+                6 => without(&["Mido", "Stock"]),
+                _ => without(&["Mido", "Stock", "Quest"]),
+            },
         ),
-        (0 | 20, _, 7) | (3, 1 | 2 | 4..=6, 7) => (
-            "Camp",
-            &[
-                "Skill",
-                "Item",
-                "Stock",
-                "Equip",
-                "Status",
-                "Quest",
-                "Burroughs",
-            ],
-        ),
-        // Quest unlocks before Stock.
-        (0, _, 6) => (
-            "Camp",
-            &["Skill", "Item", "Equip", "Status", "Quest", "Burroughs"],
-        ),
-        (0, _, 5) => ("Camp", &["Skill", "Item", "Equip", "Status", "Burroughs"]),
-        (3 | 5, 2 | 3, 5) => (
+        r if r == Rail::Item as u8 => ("Item", vec!["Expendable", "Relic", "Valuable"]),
+        r if r == Rail::Stock as u8 => ("Stock", vec!["Summon", "Delete"]),
+        r if r == Rail::Equip as u8 => (
             "Equip",
-            &["Sword", "Head", "Upper Body", "Lower Body", "Accessory"],
+            match count {
+                7 => crate::shop::GEAR.to_vec(),
+                _ => vec!["Sword", "Head", "Upper Body", "Lower Body", "Accessory"],
+            },
         ),
-        (3 | 5, 3, 7) => ("Equip", &crate::shop::GEAR),
-        (3 | 5, 4 | 5, 2) => ("Quest", &["Main", "Challenge"]),
-        (3 | 5, 1, 3) => ("Item", &["Expendable", "Relic", "Valuable"]),
-        (3 | 20 | 24 | 25, 2, 2) => ("Stock", &["Summon", "Delete"]),
-        // The section is the preceding task. App and StreetPass return
-        // directly to the selected row, without reopening the root.
-        (3 | 5 | 34 | 52, 7, 5) => (
-            "Burroughs",
-            &["Save", "Load", "App", "StreetPass", "Play Log"],
-        ),
-        (3 | 5 | 34, 5..=7, 4) => ("Burroughs", &["Save", "Load", "App", "Play Log"]),
-        (3 | 5, 4..=7, 3) => ("Burroughs", &["Save", "Load", "Play Log"]),
+        // It opens the cards at once until the app for Analyze is there.
+        r if r == Rail::Status as u8 => ("Status", vec!["Party", "Analyze"]),
+        r if r == Rail::Quest as u8 => ("Quest", vec!["Main", "Challenge"]),
+        r if r == Rail::Burroughs as u8 => {
+            let mut list = vec!["Save", "Load", "App"];
+            if streetpass {
+                list.push("StreetPass");
+            }
+            if difficulty {
+                list.push("Difficulty");
+            }
+            list.push("Play Log");
+            if list.len() as u32 == count + 1 {
+                // There are no apps yet.
+                list.remove(2);
+            }
+            ("Burroughs", list)
+        }
         _ => return None,
-    })
+    };
+    (list.len() as u32 == count).then_some((name, list))
 }
+
+/// Two commands of Burroughs that not every save has.
+fn unlocked(m: &Memory, s: u32) -> Option<[bool; 2]> {
+    let flag = |at: u32, bit: u32| Some(m.plain_read32(s + at)? >> bit & 1 != 0);
+    Some([flag(0xba30, 4)?, flag(0xba4c, 22)?])
+}
+
+/// Fellow or Prentice, from Burroughs. It is there once Flynn has died twice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Difficulty {
+    pub row: usize,
+    pub help: [String; 2],
+    pub keys: Vec<Action>,
+}
+
+impl Difficulty {
+    pub const LABELS: [&str; 2] = ["Fellow", "Prentice"];
+
+    pub fn read(m: &Memory) -> Option<View> {
+        let c = ptr(m, 0x43da90)?;
+        if m.plain_read32(c + 0x18)? != 43 {
+            return None;
+        }
+        // While it asks whether to change it, the question has the screen.
+        let p = ptr(m, 0x43dc58)?;
+        let row = m.plain_read32(p + 0x80)? as usize;
+        let phase = m.plain_read32(p + 0x64)?;
+        if phase > 1 || row >= Self::LABELS.len() {
+            return None;
+        }
+        let root = ptr(m, 0x43da2c)?;
+        let keys = match crate::game::read_actions(m, true) {
+            Some(View::Actions(keys)) if phase == 1 => keys,
+            _ => Vec::new(),
+        };
+        Some(View::Difficulty(Self {
+            row,
+            help: [0x4d0, 0x510].map(|at| string(m, root + at, 64).unwrap_or_default()),
+            keys,
+        }))
+    }
+}
+
 // The guest rejects A without opening a list when this bank is empty.
 // The list cursor and its count are only refreshed after a successful open.
 const RELIC_QTY: u32 = 0x9fe0;
@@ -305,6 +349,7 @@ impl Camp {
             "Quest" => ("camp_quest", self.row),
             "Item" => ("camp_item", self.row),
             "Equip" => ("camp_equip", self.row),
+            "Status" => ("camp_status", self.row),
             "Stock" => ("camp_stock", self.row),
             "Summon" => ("summon", selected),
             "Use item" => ("recipient", selected),
@@ -319,7 +364,8 @@ impl Camp {
         // Reading the whole word loses the command rail on its second row.
         let parent_id = u32::from(byte(m, c + 0x9c)?);
         let section = m.plain_read32(c + 0x24)?;
-        let equip = equip_parent(parent_id, m.plain_read32(c + 0x6c)?);
+        let rail = byte(m, c + 0x98)?;
+        let equip = rail == Rail::Equip as u8;
         let root = ptr(m, 0x43da2c)?;
         // Returning from Have, the old All/Back strip outlives the sheet.
         if (mode, section) == (4, 21) && m.plain_read32(c + 0x20)? == 14 {
@@ -374,16 +420,12 @@ impl Camp {
             return None;
         }
         let (parent, labels, row) = match (mode, section) {
-            (6, section) | (42, section @ 6) => {
-                let (name, labels) = commands(
-                    if mode == 42 {
-                        0
-                    } else {
-                        command_section(byte(m, c + 0x98)?, section)
-                    },
-                    parent_id,
-                    m.plain_read32(c + 0x6c)?,
-                )?;
+            (6, _) | (42, 6) => {
+                // Sort is opened from the root.
+                let rail = if mode == 42 { Rail::Camp as u8 } else { rail };
+                let count = m.plain_read32(c + 0x6c)?;
+                let (name, labels) = commands(rail, count, unlocked(m, s)?)?;
+
                 let row = m.plain_read32(c + 0x7c)? as usize;
                 if row >= labels.len() {
                     return None;
@@ -564,6 +606,7 @@ mod tests {
             })
         };
         let turn = Turn {
+            tab: 1,
             back: false,
             to: None,
         };
@@ -656,90 +699,74 @@ mod tests {
         assert!(!group.accepts(true, false, 0));
     }
 
-    #[test]
-    fn sort_return_uses_the_unlocked_camp_rail_even_with_a_stale_parent() {
-        for count in [5, 7, 8] {
-            assert_eq!(commands(42, 3, count), commands(0, 0, count));
-        }
+    const BOTH: [bool; 2] = [true; 2];
+
+    fn names(rail: Rail, count: u32, more: [bool; 2]) -> Vec<&'static str> {
+        commands(rail as u8, count, more).unwrap().1
     }
 
     #[test]
-    fn root_rail_wins_over_a_closed_skill_or_equip_task() {
-        for section in [3, 5] {
-            for count in [5, 7, 8] {
-                for cursor in 0..count {
-                    assert_eq!(
-                        commands(command_section(1, section), cursor, count),
-                        commands(0, 0, count)
-                    );
-                }
-            }
-            for count in [5, 7] {
-                assert_eq!(
-                    commands(command_section(5, section), 3, count).unwrap().0,
-                    "Equip"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn equip_opens_from_the_short_root_before_stock_unlocks() {
-        let root = commands(0, 2, 5).unwrap().1;
-        assert_eq!(root[2], "Equip");
-        for section in [3, 5] {
-            assert_eq!(commands(section, 2, 5).unwrap().0, "Equip");
-            assert_eq!(commands(section, 2, 5), commands(section, 3, 5));
-            assert_eq!(commands(command_section(1, section), 2, 5).unwrap().1, root);
-        }
-        assert!(equip_parent(2, 5));
-        for count in [5, 7] {
-            assert!(equip_parent(3, count));
-        }
-        // The same row is Stock in the longer roots.
-        for count in [2, 7, 8] {
-            assert!(!equip_parent(2, count));
-        }
-        assert_eq!(commands(3, 2, 2).unwrap().0, "Stock");
-    }
-
-    #[test]
-    fn quest_unlocks_before_stock_and_moves_burroughs() {
-        let root = commands(0, 0, 6).unwrap().1;
+    fn the_root_grows_with_what_is_unlocked() {
+        let five = ["Skill", "Item", "Equip", "Status", "Burroughs"];
+        assert_eq!(names(Rail::Camp, 5, BOTH), five);
+        let six = ["Skill", "Item", "Equip", "Status", "Quest", "Burroughs"];
+        assert_eq!(names(Rail::Camp, 6, BOTH), six);
+        let seven = names(Rail::Camp, 7, BOTH);
         assert_eq!(
-            root,
-            ["Skill", "Item", "Equip", "Status", "Quest", "Burroughs"]
+            &seven[2..],
+            &["Stock", "Equip", "Status", "Quest", "Burroughs"]
         );
-        for section in [3, 5] {
-            // Each child opens from the row that its name has in this root.
-            for (row, count) in [(1, 3), (2, 5), (4, 2), (5, 3), (5, 4)] {
-                assert_eq!(commands(section, row, count).unwrap().0, root[row as usize]);
-            }
-            for cursor in 0..6 {
-                assert_eq!(
-                    commands(command_section(1, section), cursor, 6).unwrap().1,
-                    root
-                );
-            }
-        }
-        assert_eq!(commands(42, 5, 6).unwrap().1, root);
+        let eight = names(Rail::Camp, 8, BOTH);
+        assert_eq!(&eight[..6], &seven[..6]);
+        assert_eq!(&eight[6..], &["Mido", "Burroughs"]);
+        assert!(commands(Rail::Camp as u8, 4, BOTH).is_none());
+        assert!(commands(Rail::Camp as u8, 9, BOTH).is_none());
     }
 
     #[test]
-    fn equip_slots_and_return_to_camp() {
-        assert_eq!(commands(3, 3, 5).unwrap().1[1], "Head");
-        assert_eq!(commands(5, 3, 5).unwrap().0, "Equip");
-        assert_eq!(commands(3, 3, 8).unwrap().1[3], "Equip");
-        assert_eq!(commands(20, 4, 8).unwrap().1[4], "Status");
-        assert_eq!(commands(20, 2, 2).unwrap().1[1], "Delete");
-        assert_eq!(commands(25, 2, 2), commands(3, 2, 2));
+    fn equip_has_a_place_for_each_kind_of_gear() {
         for n in [5, 7] {
-            let labels = commands(3, 3, n).unwrap().1;
+            let labels = names(Rail::Equip, n, BOTH);
             for (&label, &slot) in labels.iter().zip(crate::shop::slots(n as usize).unwrap()) {
                 assert_eq!(label, crate::shop::GEAR[slot]);
             }
         }
     }
+
+    #[test]
+    fn status_and_quest_both_have_two_commands() {
+        assert_eq!(names(Rail::Status, 2, BOTH), ["Party", "Analyze"]);
+        assert_eq!(names(Rail::Quest, 2, BOTH), ["Main", "Challenge"]);
+        assert_eq!(names(Rail::Stock, 2, BOTH), ["Summon", "Delete"]);
+        // Mido has a page of his own.
+        assert!(commands(8, 4, BOTH).is_none());
+    }
+
+    #[test]
+    fn burroughs_shows_every_command_the_save_has() {
+        let list = |count, more| names(Rail::Burroughs, count, more);
+        assert_eq!(list(3, [false; 2]), ["Save", "Load", "Play Log"]);
+        assert_eq!(list(4, [false; 2]), ["Save", "Load", "App", "Play Log"]);
+        let five = ["Save", "Load", "App", "StreetPass", "Play Log"];
+        assert_eq!(list(5, [true, false]), five);
+        let five = ["Save", "Load", "App", "Difficulty", "Play Log"];
+        assert_eq!(list(5, [false, true]), five);
+        let six = [
+            "Save",
+            "Load",
+            "App",
+            "StreetPass",
+            "Difficulty",
+            "Play Log",
+        ];
+        assert_eq!(list(6, BOTH), six);
+        assert_eq!(
+            list(4, [false, true]),
+            ["Save", "Load", "Difficulty", "Play Log"]
+        );
+        assert!(commands(Rail::Burroughs as u8, 7, BOTH).is_none());
+    }
+
     #[test]
     fn equipment_shows_gun_coverage_and_ammo_attribute() {
         assert_eq!(gun_range(1, 0x11), Some(("All", "1".into())));
@@ -754,39 +781,6 @@ mod tests {
         assert_eq!(hit_range(0x11).as_deref(), Some("1"));
         assert_eq!(hit_range(0x31).as_deref(), Some("1~3"));
         assert_eq!(hit_range(0x13), None);
-    }
-    #[test]
-    fn mido_unlock_moves_burroughs_without_hiding_the_root() {
-        let before = commands(0, 0, 7).unwrap().1;
-        let after = commands(0, 0, 8).unwrap().1;
-        assert_eq!(before[6], "Burroughs");
-        assert_eq!(&after[6..], &["Mido", "Burroughs"]);
-        assert_eq!(commands(3, 6, 8).unwrap().1, after);
-        for row in [0, 7, 6] {
-            assert_eq!(commands(5, row, 8).unwrap().1, after);
-        }
-        assert_eq!(commands(3, 7, 4), commands(3, 6, 4));
-    }
-    #[test]
-    fn streetpass_moves_play_log_without_replacing_the_equipment_menu() {
-        for section in [3, 5, 34, 52] {
-            let (name, list) = commands(section, 7, 5).unwrap();
-            assert_eq!(name, "Burroughs");
-            assert_eq!(list, ["Save", "Load", "App", "StreetPass", "Play Log"]);
-        }
-        for section in [3, 5, 34] {
-            assert_eq!(commands(section, 7, 4).unwrap().1[3], "Play Log");
-        }
-    }
-    #[test]
-    fn parent_disambiguates_three_command_children() {
-        assert_eq!(commands(3, 3, 5).unwrap().0, "Equip");
-        assert_eq!(commands(5, 1, 3), commands(3, 1, 3));
-        assert_eq!(commands(5, 5, 2), commands(3, 5, 2));
-        assert_eq!(commands(3, 1, 3).unwrap().1[0], "Expendable");
-        assert_eq!(commands(3, 6, 3).unwrap().1[0], "Save");
-        assert_eq!(commands(3, 2, 2).unwrap().1[0], "Summon");
-        assert!(commands(3, 0, 3).is_none());
     }
 }
 

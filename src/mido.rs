@@ -7,14 +7,20 @@ use crate::{
 };
 use zakuro_core::memory::Memory;
 mod special;
+mod topics;
 pub(crate) use special::concealed;
+pub(crate) use topics::ROWS;
 
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(test, derive(Default))]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub tag: &'static str,
     pub heading: String,
     pub phase: u32,
+    /// This list is on its way out to the skills the new demon gets.
+    pub onward: bool,
+    /// The demon's own page the fusion was agreed to on. It stays in place of
+    /// the skills.
+    pub agreed: Option<Box<crate::status::Status>>,
     pub reveal: u8,
     pub pledge_fade: u8,
     pub horizontal: bool,
@@ -22,6 +28,8 @@ pub struct Page {
     pub start: usize,
     pub total: usize,
     pub values: Vec<String>,
+    /// The buttons below the recommended fusions, while one of those is chosen.
+    pub menu: Vec<String>,
     pub parent: Option<(Vec<String>, usize)>,
     pub unregistered: Vec<bool>,
     pub limit: u8,
@@ -35,16 +43,21 @@ pub struct Page {
     pub money: u32,
     pub capacity: usize,
     pub window: usize,
+    /// The first row and the chosen one of the list a sort box is over.
+    pub under: [usize; 2],
     pub upcoming: Vec<u16>,
     pub candidates: Vec<Entry>,
     pub staged: Vec<Entry>,
     pub inherited: [bool; 8],
     pub help: [String; 2],
     pub keys: Vec<Action>,
+    pub turn: Option<crate::status::Turn>,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Demon {
     pub stock: bool,
+    /// It is in the stock, but has no HP left.
+    pub fallen: bool,
     pub name: String,
     pub race: String,
     pub id: u16,
@@ -70,12 +83,17 @@ impl Demon {
         let level = byte(m, base + 3)?;
         Some(Demon {
             stock: false,
+            fallen: false,
             id,
             name: string(m, b + 32 * i, 32)?,
             race: string(m, r + 40 * race, 16)?,
             level,
         })
     }
+}
+
+fn in_stock(m: &Memory, s: u32, id: u16) -> bool {
+    (0..24).any(|slot| half(m, s + 0x604 * slot + 0x162) == Some(id))
 }
 
 // The scan controller owns its parents after they leave live stock.
@@ -109,6 +127,12 @@ impl ScanFrame {
         matches!(self.cards[0], Stamp::Error(_))
     }
 
+    /// Whether all of so many demons are scanned, and nothing went wrong.
+    pub fn complete(&self, n: usize) -> bool {
+        let cards = &self.cards[..n.min(3)];
+        !cards.is_empty() && cards.iter().all(|card| matches!(card, Stamp::Scanned(8..)))
+    }
+
     pub fn count(&self) -> usize {
         self.cards
             .iter()
@@ -118,6 +142,22 @@ impl ScanFrame {
 }
 
 impl Scan {
+    #[cfg(test)]
+    pub fn of(parents: Vec<Demon>, cards: [Stamp; 3]) -> Self {
+        let display = ScanFrame {
+            cards,
+            fade: 0,
+            current: None,
+            done: false,
+        };
+        Self {
+            parents,
+            display,
+            queued: [display; 3],
+            keys: vec![],
+        }
+    }
+
     pub fn read(m: &Memory) -> Option<Self> {
         let f = ptr(m, 0x43dd68)?;
         if m.plain_read32(f + 0x400)? != 23 {
@@ -582,8 +622,26 @@ impl Page {
         true
     }
 
+    /// What the page is called while one of the buttons is chosen. All three
+    /// menus have the recommended fusions above them.
+    pub(crate) fn lobby(&self) -> Option<&'static str> {
+        match (self.tag, self.menu.first().map(String::as_str)) {
+            ("fusion_recommended", Some("Search")) => Some("fusion_method"),
+            ("fusion_recommended", Some("View")) => Some("compendium_method"),
+            ("fusion_recommended", _) => Some("mido"),
+            (tag @ ("mido" | "fusion_method" | "compendium_method"), _) => Some(tag),
+            _ => None,
+        }
+    }
+
+    /// Whether a skill is on its way to the demon to be, or back. The page
+    /// itself stays.
+    pub(crate) fn handing(&self) -> bool {
+        self.tag == "fusion_inherit" && matches!(self.phase, 16..=18)
+    }
+
     pub(crate) fn transitioning(&self) -> bool {
-        matches!(self.phase, 9 | 16 | 31 | 33)
+        matches!(self.phase, 9 | 16..=18 | 31 | 33)
     }
 
     // The camp controller withdraws the list before publishing the
@@ -594,13 +652,13 @@ impl Page {
         match (self.tag, phase) {
             (_, Some(31 | 32)) => true,
             ("fusion_special", Some(15))
-            | ("fusion_inherit", Some(15 | 17..=19 | 27))
+            | ("fusion_inherit", Some(15 | 19 | 27))
             | ("fusion_confirm", Some(15))
                 if self.special =>
             {
                 true
             }
-            ("fusion_confirm" | "fusion_inherit", Some(0 | 2 | 18 | 33)) => {
+            ("fusion_confirm" | "fusion_inherit", Some(0 | 2 | 33)) => {
                 matches!(camp(), Some(2 | 32))
             }
             ("mido" | "fusion_method" | "compendium_method", Some(2)) => {
@@ -640,9 +698,12 @@ impl Page {
         let w = |off| m.plain_read32(f + off);
         let phase = w(0x400)?;
         let active = if phase == 33 { w(0x408)? } else { phase };
-        let shortcut = matches!(active, 15 | 16 | 19) && byte(m, f + 0x9431)? == 1;
+        if phase == 3 {
+            return topics::read(m, f, s, root);
+        }
+        let shortcut = matches!(active, 15..=19) && byte(m, f + 0x9431)? == 1;
         let special =
-            matches!(active, 26 | 27) || (matches!(active, 12 | 15 | 16 | 19) && w(0x420)? == 1);
+            matches!(active, 26 | 27) || (matches!(active, 12 | 15..=19) && w(0x420)? == 1);
         let current = if special && matches!(active, 12 | 26 | 27) {
             special::read(m, f, active)?
         } else if shortcut {
@@ -662,8 +723,11 @@ impl Page {
             return None;
         }
         let mut v = Self {
+            turn: None,
             tag: "mido",
             phase,
+            agreed: None,
+            onward: phase == 33 && matches!(active, 13 | 27) && w(0x40c)? == 15,
             reveal: 0,
             pledge_fade: 0,
             horizontal: false,
@@ -672,6 +736,7 @@ impl Page {
             start: 0,
             total: 0,
             values: vec![],
+            menu: vec![],
             parent: None,
             unregistered: vec![],
             limit: byte(m, s + 0x106)?,
@@ -684,6 +749,7 @@ impl Page {
             money: 0,
             capacity: 0,
             window: 0,
+            under: [0; 2],
             upcoming: vec![],
             results: vec![],
             candidates: vec![],
@@ -700,6 +766,7 @@ impl Page {
                     if half(m, at + 0x162) == Some(id) {
                         result.level = byte(m, at + 0x164)?;
                         result.stock = true;
+                        result.fallen = half(m, at + 0x146)? == 0;
                         break;
                     }
                 }
@@ -732,7 +799,8 @@ impl Page {
                     selected < list.len() && v.keys.iter().any(|key| key.1 == "Profile");
                 // On the way back the command rail is live while the
                 // Profile and Skill hints retract. Initial entry stays gated.
-                let back_on_rail = returning && selected == 3 && m.plain_read32(c + 0x6c)? == 4;
+                let back_on_rail =
+                    returning && selected == 3 && matches!(m.plain_read32(c + 0x6c)?, 2 | 4);
                 // The lower screen has it by the time its keys begin to come
                 // up, and takes them once they are there.
                 let strip = byte(m, root + 0x10)?;
@@ -766,10 +834,11 @@ impl Page {
                     v.pairs.push(parents(&r)?);
                     v.unregistered.push(unregistered(m, s, r.result)?);
                 }
-                if n == 4 && selected < v.results.len() {
+                if selected < v.results.len() {
                     v.tag = "fusion_recommended";
                     v.horizontal = false;
                     v.row = selected;
+                    v.menu = v.rows;
                     v.rows = v.results.iter().map(|d| d.name.clone()).collect();
                     v.help = crate::status::normal_attack_help(m);
                 }
@@ -792,6 +861,9 @@ impl Page {
                     .iter()
                     .map(|x| x.to_string())
                     .collect();
+                v.values = (v.start..v.start + visible)
+                    .map(|field| applied(m, s, field))
+                    .collect::<Option<_>>()?;
                 if let Some((i, n)) = child {
                     let field = v.start + row;
                     v.heading = FIELDS[field].into();
@@ -805,10 +877,6 @@ impl Page {
                         return None;
                     }
                     v.rows = dropdown(m, f, s, field, v.start..v.start + visible, n)?;
-                } else {
-                    v.values = (v.start..v.start + visible)
-                        .map(|field| applied(m, s, field))
-                        .collect::<Option<_>>()?;
                 }
             }
             Fusion::Result {
@@ -846,14 +914,6 @@ impl Page {
                     } else {
                         crate::status::normal_attack_help(m)
                     };
-                } else if modal {
-                    v.start = 0;
-                    v.tag = "fusion_sort";
-                    v.heading = "Sort".into();
-                    v.row = sort(4)?;
-                    v.rows = ["Race", "Level", "Unregistered", "Alphabetic"]
-                        .map(String::from)
-                        .to_vec();
                 } else {
                     v.tag = "fusion_result";
                     v.heading = "Search Results".into();
@@ -874,11 +934,24 @@ impl Page {
                         let d = if special {
                             special::entry(m, f, s, id)?
                         } else {
-                            demon(id, false)?
+                            Demon {
+                                stock: in_stock(m, s, id),
+                                ..demon(id, false)?
+                            }
                         };
                         v.rows.push(d.name.clone());
                         v.unregistered.push(unregistered(m, s, id)?);
                         v.results.push(d);
+                    }
+                    if modal {
+                        v.under = [v.start, v.row];
+                        v.start = 0;
+                        v.tag = "fusion_sort";
+                        v.heading = "Sort".into();
+                        v.row = sort(4)?;
+                        v.rows = ["Race", "Level", "Unregistered", "Alphabetic"]
+                            .map(String::from)
+                            .to_vec();
                     }
                 }
             }
@@ -900,7 +973,10 @@ impl Page {
                 v.heading = "Combination".into();
                 v.row = row;
                 let first = options.first()?;
-                v.results.push(demon(first.result, false)?);
+                v.results.push(Demon {
+                    stock: in_stock(m, s, first.result),
+                    ..demon(first.result, false)?
+                });
                 v.help = crate::status::normal_attack_help(m);
                 v.money = m.plain_read32(s + 0x8c)?;
                 let quote = w(0x418)?;
@@ -936,6 +1012,7 @@ impl Page {
                     )
                 }
                 if modal {
+                    v.under = [v.window, v.row];
                     v.start = 0;
                     v.tag = "fusion_sort";
                     v.heading = "Sort".into();

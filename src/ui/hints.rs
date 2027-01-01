@@ -1,6 +1,8 @@
 use super::*;
 
 const FADE: u64 = 12;
+/// How high a key on the game's black band is.
+const BAND_KEY: i32 = 36;
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(super) struct Hints {
@@ -39,16 +41,67 @@ enum Shape {
     Key,
 }
 
-/// Around the name on a framed key, with its badge to the left.
-const NAME_LEFT: i32 = 12;
-const NAME_RIGHT: i32 = 7;
-/// How high a row of names can be.
-const NAME_MOST: i32 = 28;
-const NAME_LEAST: i32 = 22;
-/// In a full row the names keep that height and get narrower, as "Zoom out"
-/// does on the lower screen. There is less around them too.
-const TIGHT_LEFT: i32 = 7;
-const TIGHT_RIGHT: i32 = 5;
+/// The slots a row of framed keys has. Each key always is in its own, so that
+/// neither another name nor another key next to it moves or resizes it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Slots {
+    /// All of the lower screen's, with a frame where there is no key.
+    All,
+    /// Those of a battle: five from R on, and that of L before them. Over a
+    /// scene, so the frames without a key are only there next to Auto.
+    Battle,
+    /// The same with one for Y and X, where only one of them is ever used.
+    Four,
+}
+
+/// From this width on, a name is in the middle of its key.
+const WIDE_SLOT: i32 = 140;
+
+/// Below this width, as beside Mido, there is hardly room for a name. The row
+/// is lower then, in the proportions of the lower screen.
+const NARROW_SLOT: i32 = 72;
+
+/// Where a name is and how wide, in the middle or as near to it as its room
+/// lets it be.
+fn name_area([from, room]: [i32; 2], middle: i32, wide: Option<i32>) -> [i32; 2] {
+    let wide = wide.unwrap_or(room).min(room);
+    [(middle - wide / 2).clamp(from, from + room - wide), wide]
+}
+
+/// Where a key is in the lower screen's row.
+fn slot_of(key: Pad) -> i32 {
+    let row = [Pad::L, Pad::R, Pad::Y, Pad::X, Pad::B, Pad::A];
+    row.iter().position(|k| *k == key).unwrap_or(0) as i32
+}
+
+impl Slots {
+    fn count(self) -> i32 {
+        match self {
+            Self::All => 6,
+            Self::Battle => 5,
+            Self::Four => 4,
+        }
+    }
+
+    /// The first slot of a key, and how many it takes.
+    fn place(self, Action(key, label): &Action) -> [i32; 2] {
+        match self {
+            // These two are as wide as two on the lower screen.
+            Self::All if *label == "Change Skill" => [2, 2],
+            Self::All if *label == "Run Search" => [0, 2],
+            Self::All => [slot_of(*key), 1],
+            Self::Battle => [slot_of(*key) - 1, 1],
+            Self::Four => [[0, 0, 1, 1, 2, 3][slot_of(*key) as usize], 1],
+        }
+    }
+}
+
+/// Where some of `count` slots are between two sides.
+fn slot_area([left, right]: [i32; 2], count: i32, [first, wide]: [i32; 2]) -> [i32; 2] {
+    const GAP: i32 = 4;
+    let at = |i: i32| left + ((right + GAP - left) * i + count / 2) / count.max(1);
+    [at(first), at(first + wide) - at(first) - GAP]
+}
 
 impl Ui {
     // During Hide text the outgoing box can still be presented for
@@ -214,113 +267,83 @@ impl Ui {
         x - 4
     }
 
-    fn badge(shape: bool, letters: i32, tight: bool) -> i32 {
-        if shape {
-            28
-        } else if tight {
-            (8 * letters + 8).clamp(28, 56)
-        } else {
-            (10 * letters + 8).clamp(28, 66)
+    /// The row between two sides, and how it is at this height.
+    fn framed_keys(&mut self, keys: &[Action], sides: [i32; 2], y: i32, slots: Slots) {
+        if keys.is_empty() {
+            return;
         }
-    }
-
-    /// The same for every key, as the lower screen has them. One with a long
-    /// legend takes what it needs from the others. Then the height of their
-    /// names, the most that leaves room for each, and how wide those are, of
-    /// their own width.
-    fn frame_widths(
-        &self,
-        keys: &[(Pad, &'static str, Option<Pad>)],
-        room: i32,
-    ) -> (Vec<i32>, i32, f32) {
-        let count = keys.len() as i32;
-        // Four are as wide as the cards.
-        let even = room / count.max(4) - 4;
-        let parts = |height: i32, tight: bool| -> Vec<[i32; 2]> {
-            let part = |&(key, label, pair): &(Pad, &'static str, Option<Pad>)| {
-                let mut letters = self.key(key).chars().count() as i32;
-                if let Some(second) = pair {
-                    letters += 1 + self.key(second).chars().count() as i32;
-                }
-                let shape = pair.is_none() && self.bindings.ps_tile(self.key(key)).is_some();
-                let name = self
-                    .strings
-                    .as_ref()
-                    .filter(|_| self.translate)
-                    .map_or(label.into(), |t| t.get(crate::i18n::binding(label)));
-                let name = self
-                    .iv_font
-                    .text_width(&name, height)
-                    .unwrap_or(name.chars().count() as i32 * height / 2);
-                let around = if tight {
-                    TIGHT_LEFT + TIGHT_RIGHT
-                } else {
-                    NAME_LEFT + NAME_RIGHT
-                };
-                [Self::badge(shape, letters, tight) + around, name]
-            };
-            keys.iter().map(part).collect()
+        let mut slots = slots;
+        let mut places: Vec<_> = keys.iter().map(|key| slots.place(key)).collect();
+        // None may hide another, though the game has no such row.
+        if (1..places.len()).any(|i| places[..i].contains(&places[i])) {
+            slots = Slots::All;
+            places = keys.iter().map(|key| slots.place(key)).collect();
+        }
+        let count = slots.count();
+        // The slot of L, and whether those without a key show.
+        let (first, empty) = match slots {
+            Slots::All => (0, true),
+            Slots::Battle => (-1, keys.iter().any(|key| key.0 == Pad::R)),
+            Slots::Four => (0, false),
         };
-        let free = room - 4 * count;
-        let needs = |height: i32| -> Vec<i32> {
-            let parts = parts(height, false);
-            parts.iter().map(|[a, b]| (a + b).max(44)).collect()
+        // All names are as high, by how wide the slots are.
+        let [_, each] = slot_area(sides, count, [0, 1]);
+        let tall = match each {
+            _ if self.banded => BAND_KEY,
+            ..NARROW_SLOT => 34,
+            _ => 40,
         };
-        let (height, narrow, needs) = (NAME_LEAST..=NAME_MOST)
-            .rev()
-            .map(|h| (h, 1., needs(h)))
-            .find(|(.., n)| n.iter().sum::<i32>() <= free)
-            .unwrap_or_else(|| {
-                let parts = parts(NAME_LEAST, true);
-                let [fixed, names] = [0, 1].map(|i| parts.iter().map(|p| p[i]).sum::<i32>());
-                let narrow = ((free - fixed) as f32 / names.max(1) as f32).clamp(0.4, 0.99);
-                let need = |[a, b]: &[i32; 2]| a + (*b as f32 * narrow) as i32;
-                (NAME_LEAST, narrow, parts.iter().map(need).collect())
+        // They come up one after another.
+        let rise = self.key_rise;
+        // From below the screen, or the height of the row if that is not
+        // at its bottom.
+        let way = match slots {
+            // All the way below what those of a battle come up from.
+            Slots::Battle => strip::HIGH + strip::FREE,
+            _ if self.plated => 46,
+            _ => (720 - y).max(46),
+        };
+        let down = |slot: i32| {
+            let below = rise.map_or(0., |ticks| {
+                let part = ((ticks - 2. * slot as f32) / 7.).clamp(0., 1.);
+                way as f32 * (1. - part) * (1. - part)
             });
-        let mut widths: Vec<_> = needs.iter().map(|&n| n.max(even)).collect();
-        let over = widths.iter().sum::<i32>() - free;
-        if over <= 0 {
-            return (widths, height, narrow);
-        }
-        let spare: i32 = needs.iter().map(|&n| (even - n).max(0)).sum();
-        for (wide, &need) in widths.iter_mut().zip(&needs) {
-            *wide = if spare >= over {
-                *wide - ((even - need).max(0) * over + spare - 1) / spare
-            } else {
-                need * free / needs.iter().sum::<i32>()
-            };
-        }
-        (widths, height, narrow)
-    }
-
-    fn framed_keys(&mut self, a: &[Action], [left, right, y]: [i32; 3]) {
-        let mut keys = Vec::new();
-        for (i, Action(key, label)) in a.iter().enumerate() {
-            if secondary(label) && !self.all_keys {
-                if self.hints.alpha != 0 && !self.secondary.contains(&a[i]) {
-                    self.secondary.push(a[i].clone());
+            y + below.round() as i32
+        };
+        self.keys_from = sides[1];
+        if empty {
+            let taken = |slot| places.iter().any(|[at, n]| (*at..at + n).contains(&slot));
+            for slot in (first..count).filter(|slot| !taken(*slot)) {
+                let [x, wide] = slot_area(sides, count, [slot, 1]);
+                if x < self.keys_under {
+                    continue;
                 }
-            } else if !a[..i].iter().any(|s| s.1 == *label) {
-                let pair = a[i + 1..].iter().find(|s| s.1 == *label).map(|s| s.0);
-                keys.push((*key, *label, pair));
+                self.key_frame([x, down(slot - first), wide, tall], self.plated);
+                self.keys_from = self.keys_from.min(x);
             }
         }
-        // Fewer keep to the right.
-        let mut x = right - 1;
-        let (widths, height, narrow) = self.frame_widths(&keys, right - 3 - left);
-        for (i, (&(key, label, pair), wide)) in keys.iter().zip(widths).enumerate().rev() {
-            x -= wide;
-            // They come up one after another.
-            let below = self.key_rise.map_or(0., |ticks| {
-                let part = ((ticks - 2. * i as f32) / 7.).clamp(0., 1.);
-                // From below the screen.
-                (720 - y).max(46) as f32 * (1. - part) * (1. - part)
-            });
-            let b = [x, y + below.round() as i32, wide, 40];
-            self.framed_key(b, (key, label, pair), height, narrow);
-            self.keys_from = x;
-            x -= 4;
+        for (key, place) in keys.iter().zip(places) {
+            let [x, wide] = slot_area(sides, count, place);
+            let order = if slots == Slots::Four {
+                slot_of(key.0)
+            } else {
+                place[0] - first
+            };
+            self.framed_key([x, down(order), wide, tall], key, each);
+            self.keys_from = self.keys_from.min(x);
         }
+    }
+
+    /// The keys on the game's own black band, in line with the cards. They
+    /// bring the grey of the backdrop along.
+    pub(super) fn band_keys(&mut self, wide: i32, keys: &[Action]) {
+        let [top, tall] = glass::BAND;
+        self.banded = true;
+        self.plated = true;
+        let y = top + (tall - BAND_KEY) / 2;
+        self.framed_keys(keys, [6, wide - 6], y, Slots::All);
+        self.plated = false;
+        self.banded = false;
     }
 
     /// Keys below a page of the lower screen, on its backdrop.
@@ -330,23 +353,20 @@ impl Ui {
         if let Some(strip) = strip {
             crate::iv_art::blit(&mut self.canvas, &strip, [x, y, w, 46], 1.);
         }
-        self.framed_strip([x, y + 3, w], keys);
+        self.framed_keys(keys, [x, x + w - 3], y + 3, Slots::All);
     }
 
     /// The same on the black border of the picture. Only the keys have the
     /// grey of the backdrop there, or their dark names would not show.
-    pub(super) fn border_keys(&mut self, [x, y, w]: [i32; 3], keys: &[Action]) {
+    pub(super) fn border_keys(&mut self, [x, y, w]: [i32; 3], keys: &[Action], slots: Slots) {
         self.plated = true;
-        self.framed_strip([x, y + 1, w], keys);
+        self.framed_keys(keys, [x, x + w - 3], y + 1, slots);
         self.plated = false;
     }
 
-    pub(super) fn framed_strip(&mut self, [x, y, w]: [i32; 3], keys: &[Action]) {
-        self.framed = Some(x);
-        self.all_keys = true;
-        self.actions_at(keys, x + w - 2, y);
-        self.all_keys = false;
-        self.framed = None;
+    /// All of them below a page as wide as the screen.
+    pub(super) fn wide_keys(&mut self, [x, y, w]: [i32; 3], keys: &[Action]) {
+        self.framed_keys(keys, [x, x + w], y, Slots::All);
     }
 
     /// The keys of a list. The game takes them away for two ticks each time
@@ -373,42 +393,67 @@ impl Ui {
     }
 
     /// A key as on the lower screen: its dark badge and its name, in a white
-    /// frame the backdrop shows through.
-    fn framed_key(
-        &mut self,
-        b: Box2,
-        (key, label, paired): (Pad, &'static str, Option<Pad>),
-        height: i32,
-        narrow: f32,
-    ) {
+    /// frame the backdrop shows through. A name that is too long is narrower,
+    /// as "Zoom out" is there.
+    fn framed_key(&mut self, b: Box2, &Action(key, label): &Action, slot: i32) {
         let [x, y, w, h] = b;
-        let mut legend = self.key(key).to_owned();
-        if let Some(second) = paired {
-            legend = format!("{legend}/{}", self.key(second));
-        }
+        let legend = self.key(key).to_owned();
         let letters = legend.chars().count() as i32;
-        let shape = self.key_shape(key, &legend, paired.is_some()) == Shape::Round;
-        let tight = narrow < 1.;
-        let (before, after) = if tight {
-            (TIGHT_LEFT, TIGHT_RIGHT)
-        } else {
-            (NAME_LEFT, NAME_RIGHT)
+        let round = self.key_shape(key, &legend, false) == Shape::Round;
+        // The height of names and badges, the room around those, the least
+        // and the most a badge takes, and a letter in it.
+        let (height, high, [before, between, after], [least, most, letter]) = match slot {
+            ..NARROW_SLOT => (20, 22, [4, 2, 5], [22, 32, 5]),
+            ..90 => (21, 24, [5, 3, 4], [24, 42, 7]),
+            90..WIDE_SLOT => (26, 28, [5, 5, 5], [28, 52, 9]),
+            _ => (28, 28, [6, 12, 7], [28, 66, 10]),
         };
-        let badge = Self::badge(shape, letters, tight);
-        let area = [x + if tight { 4 } else { 6 }, y + 6, badge, 28];
+        let high = high.min(h - 10);
+        let badge = if round {
+            high
+        } else {
+            (letter * letters + 8).clamp(least, most)
+        };
         self.key_frame(b, self.plated);
-        self.key_badge(area, key, &legend, paired.is_some());
-        let from = x + badge + before;
-        let name = [from, y + (h - height) / 2, x + w - after - from, height];
-        self.iv_narrow(name, 0x121212, label);
-        match paired {
-            Some(second) => {
-                self.hits.push(([x, y, w / 2, h], Intent::Key(key)));
-                let rest = [x + w / 2, y, w - w / 2, h];
-                self.hits.push((rest, Intent::Key(second)));
-            }
-            None => self.hits.push((b, Intent::Key(key))),
+        if matches!(label, "Run Search" | "Change Skill") {
+            self.key_light(b);
         }
+        self.key_badge(
+            [x + before, y + (h - high) / 2, badge, high],
+            key,
+            &legend,
+            false,
+        );
+        let from = x + before + badge + between;
+        let room = [from, x + w - after - from];
+        // On the lower screen a name is in the middle of what the badge
+        // leaves. With as much room as here that is far to the right.
+        let middle = if slot < WIDE_SLOT {
+            room[0] + room[1] / 2
+        } else {
+            x + w / 2
+        };
+        // That of the lower screen is short enough for a narrow slot.
+        let label = if label == "Hide text" && slot < 90 && !self.translate {
+            "MW Off"
+        } else {
+            label
+        };
+        let name = name_area(room, middle, self.name_width(label, height));
+        let name = [name[0], y + (h - height) / 2, name[1], height];
+        self.iv_narrow(name, 0x121212, label);
+        self.hits.push((b, Intent::Key(key)));
+    }
+
+    /// How wide a name is as it is shown.
+    pub(super) fn name_width(&self, label: &str, height: i32) -> Option<i32> {
+        let shown = self
+            .strings
+            .as_ref()
+            .filter(|_| self.translate)
+            .map_or(label.into(), |t| t.get(crate::i18n::binding(label)));
+        // With a little for the rounding of a larger canvas.
+        self.iv_font.text_width(&shown, height).map(|w| w + 2)
     }
 
     /// The white frame around a key and its name.
@@ -418,6 +463,17 @@ impl Ui {
         }
         self.rounded(b, [6.; 4], 0xffffff, 92, None);
         self.rounded(b, [6.; 4], 0xffffff, 255, Some(3.));
+    }
+
+    /// The yellow of those that go on with the fusion.
+    fn key_light(&mut self, [x, y, w, h]: Box2) {
+        let inner = [x + 3, y + 3, w - 6, h - 6];
+        self.rounded(inner, [3.; 4], 0xffee45, 255, None);
+        let fade = w / 4;
+        for i in 0..fade {
+            let part = 150 * (fade - i) / fade;
+            self.rect([x + 4 + i, y + 4, 1, h - 8], 0xff9a20, part as u8);
+        }
     }
 
     /// The buttons of the lower screen are round, and L and R have the shape
@@ -457,13 +513,27 @@ impl Ui {
 
     /// A plate with these corners, or a line this wide along the inside of
     /// its edge.
-    fn rounded(&mut self, b: Box2, corners: [f32; 4], color: u32, alpha: u8, line: Option<f32>) {
+    pub(super) fn rounded(
+        &mut self,
+        b: Box2,
+        corners: [f32; 4],
+        color: u32,
+        alpha: u8,
+        line: Option<f32>,
+    ) {
         let (dst, grid) = self.canvas.parts();
         let [x, y, w, h] = grid.line(b).map(|v| v as f32);
         let line = line.map(|v| v * grid.zoom);
         let by = line.unwrap_or(0.) / 2.;
         let (l, t, r, b) = (x + by, y + by, x + w - by, y + h - by);
-        let turns = corners.map(|radius| (radius * grid.zoom - by).max(0.));
+        // Two corners never take more than the side they share: past each
+        // other, their curves leave a flat piece at every side of a circle.
+        let [tl, tr, br, bl] = corners.map(|radius| radius * grid.zoom);
+        let fit = [(w, tl + tr), (h, tr + br), (w, br + bl), (h, bl + tl)]
+            .into_iter()
+            .filter(|(_, both)| *both > 0.)
+            .fold(1_f32, |fit, (side, both)| fit.min(side / both));
+        let turns = [tl, tr, br, bl].map(|radius| (radius * fit - by).max(0.));
         let [tl, tr, br, bl] = turns;
         // From here on how far the handles are from the corner.
         let [ta, tb, ba, bb] = turns.map(|round| round * 0.448);
@@ -533,9 +603,6 @@ impl Ui {
     }
 
     pub(super) fn actions_at(&mut self, a: &[Action], mut right: i32, y: i32) {
-        if let Some(left) = self.framed {
-            return self.framed_keys(a, [left, right, y]);
-        }
         let unique = a
             .iter()
             .enumerate()
@@ -626,24 +693,115 @@ mod tests {
     }
 
     #[test]
-    fn a_long_key_leaves_room_for_its_label() {
-        let ui = Ui::new(None, 5. / 3.).unwrap();
-        let keys = [
-            (Pad::L, "Profile", None),
-            (Pad::R, "Skill", None),
-            (Pad::Y, "Zoom out", None),
-            (Pad::X, "Sort", None),
-            (Pad::B, "Back", None),
-            (Pad::A, "Stock", None),
-        ];
-        for count in 1..=6 {
-            let (widths, height, narrow) = ui.frame_widths(&keys[..count], 512);
-            assert!((0.4..=1.).contains(&narrow));
-            assert!(count > 2 || narrow == 1.);
-            assert!((NAME_LEAST..=NAME_MOST).contains(&height));
-            assert_eq!(widths.len(), count);
-            assert!(widths.iter().sum::<i32>() <= 512, "{widths:?}");
-            assert!(widths.iter().all(|w| *w >= 60), "{widths:?}");
+    fn round_buttons_are_circles_at_every_size() {
+        for (zoom, side) in [(1., 22), (1., 24), (1., 28), (1.5, 22), (2., 24), (3., 22)] {
+            for line in [None, Some(2.)] {
+                let mut ui = Ui::new(None, 5. / 3.).unwrap();
+                ui.canvas.restart(zoom);
+                ui.rounded([8, 8, side, side], [14.; 4], 0xffffff, 255, line);
+                let half = side as f32 * zoom / 2.;
+                let mid = 8. * zoom + half;
+                let edge = (64. * zoom) as u32;
+                for (x, y) in (0..edge).flat_map(|y| (0..edge).map(move |x| (x, y))) {
+                    let [dx, dy] = [x, y].map(|at| at as f32 + 0.5 - mid);
+                    let away = dx.hypot(dy);
+                    let inner = line.map_or(-1., |line| half - line * zoom);
+                    let alpha = ui.canvas.pixel(x, y).unwrap().alpha();
+                    if away > half + 0.8 || away < inner - 0.8 {
+                        assert_eq!(alpha, 0, "{zoom} {side} {x} {y}");
+                    } else if away < half - 0.8 && away > inner + 0.8 {
+                        assert_eq!(alpha, 255, "{zoom} {side} {x} {y}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where each key of a row is.
+    fn row(keys: &[Action], slots: Slots) -> Vec<(Pad, Box2)> {
+        let mut ui = Ui::new(None, 5. / 3.).unwrap();
+        ui.framed_keys(keys, [6, 514], 660, slots);
+        let key = |(b, hit): &(Box2, Intent)| match hit {
+            Intent::Key(key) => (*key, *b),
+            _ => unreachable!(),
+        };
+        ui.hits.iter().map(key).collect()
+    }
+
+    #[test]
+    fn no_name_or_neighbour_moves_or_resizes_a_key() {
+        let full = ["Profile", "Skill", "Zoom out", "Sort", "Back", "OK"];
+        let pads = [Pad::L, Pad::R, Pad::Y, Pad::X, Pad::B, Pad::A];
+        let keys: Vec<_> = pads
+            .into_iter()
+            .zip(full)
+            .map(|(p, s)| Action(p, s))
+            .collect();
+        for slots in [Slots::All, Slots::Battle, Slots::Four] {
+            // Each alone, and the whole row next to those.
+            let whole: Vec<_> = keys.chunks(1).flat_map(|key| row(key, slots)).collect();
+            for mask in 1..64u32 {
+                // Any of them, with other names.
+                let some: Vec<_> = (0..6)
+                    .filter(|i| mask >> i & 1 == 1)
+                    .map(|i| Action(pads[i], ["Zoom in", "All"][i % 2]))
+                    .collect();
+                let both = |a: u32, b: u32| mask >> a & mask >> b & 1 == 1;
+                let shared = match slots {
+                    Slots::All | Slots::Battle => false,
+                    Slots::Four => both(0, 1) || both(2, 3),
+                };
+                if shared {
+                    // Never one over another.
+                    let keys = row(&some, slots);
+                    assert!(keys.windows(2).all(|k| k[0].1[0] + k[0].1[2] < k[1].1[0]));
+                    continue;
+                }
+                for (key, b) in row(&some, slots) {
+                    assert!(whole.contains(&(key, b)), "{key:?} {b:?}");
+                }
+            }
+        }
+        // From one side to the other, and all as wide.
+        let whole = row(&keys, Slots::All);
+        assert_eq!(whole[0].1[0], 6);
+        assert_eq!(whole[5].1[0] + whole[5].1[2], 514);
+        for pair in whole.windows(2) {
+            let ([x, _, w, _], [next, _, wide, _]) = (pair[0].1, pair[1].1);
+            assert_eq!(next, x + w + 4);
+            assert!((w - wide).abs() <= 1);
+        }
+        // This one takes the place of two.
+        let long = row(&[Action(Pad::X, "Change Skill")], Slots::All)[0].1;
+        assert_eq!(long[0], whole[2].1[0]);
+        assert_eq!(long[0] + long[2], whole[3].1[0] + whole[3].1[2]);
+    }
+
+    #[test]
+    fn a_name_is_in_the_middle_unless_the_badge_is_in_its_way() {
+        assert_eq!(name_area([40, 153], 100, Some(30)), [85, 30]);
+        // No nearer to the badge, and never out of its key.
+        assert_eq!(name_area([40, 53], 48, Some(44)), [40, 44]);
+        assert_eq!(name_area([40, 20], 30, Some(90)), [40, 20]);
+        assert_eq!(name_area([40, 20], 30, None), [40, 20]);
+    }
+
+    #[test]
+    fn only_a_row_of_the_lower_screen_shows_slots_without_a_key() {
+        for (slots, shown) in [
+            (Slots::All, true),
+            (Slots::Four, false),
+            (Slots::Battle, false),
+        ] {
+            let mut ui = Ui::new(None, 5. / 3.).unwrap();
+            ui.framed_keys(&[Action(Pad::A, "OK")], [6, 514], 660, slots);
+            assert_eq!(ui.hits.len(), 1);
+            let beside = ui.canvas.pixel(40, 680).unwrap().alpha() > 0;
+            assert_eq!(beside, shown);
+            // A page that has no keys yet has no row.
+            let mut ui = Ui::new(None, 5. / 3.).unwrap();
+            ui.framed_keys(&[], [6, 514], 660, slots);
+            assert!(ui.canvas.data().iter().all(|v| *v == 0));
         }
     }
 

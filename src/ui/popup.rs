@@ -5,6 +5,7 @@ use crate::{
     book::Book,
     mido::Page,
     shop::{Menu, Quote},
+    status::Content,
 };
 
 /// How far a page travels, in steps of the grid.
@@ -12,6 +13,8 @@ pub(super) const TRAVEL: f32 = 240.;
 const LEAVE: u64 = 8;
 /// Before it moves, as the lower screen first drops its cursor.
 const STAY: u64 = 4;
+/// Over how much of its way a page beside a portrait gets thinner.
+const SOFT: f32 = 70.;
 
 /// How far something has opened.
 #[derive(Clone, Copy, Default)]
@@ -74,6 +77,7 @@ pub(super) enum Kind {
     Files,
     /// Of Mido: his commands, the search and what it found.
     Lobby,
+    Topics,
     Search,
     Found,
 }
@@ -86,8 +90,11 @@ impl Kind {
             View::Shop(_) => Self::Goods,
             View::Town(_) => Self::Town,
             View::Files { .. } => Self::Files,
-            View::Mido(v) => Self::mido(v),
             View::Choice { battle: false, .. } => Self::Answers,
+            View::Status(v) => match &v.content {
+                Content::Dismiss { answers, .. } if !answers.is_empty() => Self::Answers,
+                _ => Self::Other,
+            },
             _ => Self::Other,
         }
     }
@@ -95,6 +102,7 @@ impl Kind {
     pub(super) fn mido(v: &Page) -> Self {
         match v.tag {
             "mido" | "fusion_method" | "compendium_method" => Self::Lobby,
+            "mido_topics" => Self::Topics,
             "fusion_conditions" | "fusion_filter" => Self::Search,
             "fusion_result" => Self::Found,
             "fusion_sort" if v.pairs.is_empty() => Self::Found,
@@ -105,7 +113,7 @@ impl Kind {
     pub(super) fn full(self) -> u32 {
         match self {
             Self::Town => Popups::TOWN,
-            Self::Home | Self::Answers | Self::Lobby | Self::Search | Self::Found => Popups::BOX,
+            Self::Home | Self::Answers => Popups::BOX,
             _ => Popups::PAGE,
         }
     }
@@ -115,7 +123,6 @@ impl Kind {
     fn wait(self) -> u32 {
         match self {
             Self::Home | Self::Answers => Popups::WAIT,
-            Self::Search | Self::Found => LEAVE as u32,
             _ => 0,
         }
     }
@@ -192,7 +199,7 @@ pub(super) fn dropped(level: f32, head: f32, step: f32, rows: usize, y: f32) -> 
 impl Popups {
     pub const PAGE: u32 = 10;
     pub const TOWN: u32 = 16;
-    /// Questions, the menu of a shop and the pages of Mido.
+    /// Questions and the menu of a shop.
     pub const BOX: u32 = 16;
     const WAIT: u32 = 3;
     pub const NUMBER: u32 = 8;
@@ -273,6 +280,14 @@ impl Popups {
                     self.asked.clone_from(&v.answers);
                 }
             }
+            View::SkillChange(v) => {
+                let open = v.answers.is_some();
+                let full = if open { Self::ASK } else { Self::ASKED };
+                changed |= self.ask.sample_after(open, full, Self::WAIT, tick);
+                if open {
+                    self.asked.clone_from(&v.answers);
+                }
+            }
             _ => {
                 self.talk = Slide::default();
                 self.ask = Slide::default();
@@ -283,6 +298,9 @@ impl Popups {
             View::Apps(v) => v.sort.is_some(),
             View::Inventory(v) => v.sort.is_some(),
             View::Skills(v) => v.sort.is_some(),
+            // The choices of a condition unroll in the same way.
+            View::Mido(v) => matches!(v.tag, "fusion_sort" | "fusion_filter"),
+            View::Book(v) => v.tag == "book_sort",
             View::Challenges(v) => v.sort.is_some(),
             View::Camp(c) => c.stock.sort.is_some(),
             View::Shop(v) => v.equipment && v.menu.is_some(),
@@ -348,7 +366,8 @@ impl Ui {
         let room = matches!(
             view,
             View::Actions(_) | View::Hidden | View::Shop(_) | View::Town(_) | View::Choice { .. }
-        ) || matches!(view, View::Mido(v) if Kind::mido(v) != Kind::Other);
+        ) || matches!(view, View::Mido(v) if Kind::mido(v) != Kind::Other)
+            || matches!(view, View::Status(v) if matches!(v.content, Content::Dismiss { .. }));
         if !room {
             self.popups.ghost = None;
             return;
@@ -455,16 +474,33 @@ impl Ui {
         let (l, r) = (x.max(0) as usize, (x + w).clamp(0, width as i32) as usize);
         let (t, b) = (y.max(0) as usize, (y + h).clamp(0, height as i32) as usize);
         let stride = width as usize * 4;
+        // A page beside a portrait has no edge of its own to go behind. It
+        // gets thinner where the portrait begins.
+        let soft = right != 0. && self.foot.is_some();
+        let reach = (SOFT * zoom).round().max(1.) as usize;
+        let left = self.viewport[0] > 1280;
+        let thin = |x: usize| {
+            let far = if soft { reach } else { 0 };
+            let end = (r - l - x).min(if left { x + 1 } else { usize::MAX });
+            if end >= far {
+                255
+            } else {
+                (255 * end / far) as u32
+            }
+        };
+        let across: Vec<u32> = (0..r.saturating_sub(l)).map(thin).collect();
         for row in t..b {
             let part = shown((row as f32 + 0.5) / zoom).clamp(0., 1.);
-            let part = (part * 255.).round() as u32;
-            if part == 0 || l >= r {
+            let whole = (part * 255.).round() as u32;
+            if whole == 0 || l >= r {
                 continue;
             }
             let span = row * stride + l * 4..row * stride + r * 4;
             let over = layer.data()[span.clone()].chunks_exact(4);
             let under = self.canvas.pixels.data_mut()[span].chunks_exact_mut(4);
-            for (d, s) in under.zip(over).filter(|(_, s)| s[3] != 0) {
+            let pixels = under.zip(over).zip(&across);
+            for ((d, s), thin) in pixels.filter(|((_, s), _)| s[3] != 0) {
+                let part = whole * thin / 255;
                 let rest = 255 - (u32::from(s[3]) * part + 127) / 255;
                 for (d, s) in d.iter_mut().zip(s) {
                     let v = (u32::from(*s) * part + u32::from(*d) * rest + 127) / 255;

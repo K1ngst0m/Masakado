@@ -4,10 +4,12 @@ use super::*;
 use crate::battle::Battle;
 
 /// How high a key is, and how much room the row takes with its gap.
-const HIGH: i32 = 40;
+pub(super) const HIGH: i32 = 40;
+/// What stays free below it.
+pub(super) const FREE: i32 = 12;
 pub(super) const ROOM: i32 = HIGH + 4;
-/// Ticks before new ones come up, once the old ones have gone.
-const BARE: i64 = 8;
+/// Ticks until the first slot, once the old ones have gone. R is the second.
+const BARE: i64 = 2;
 /// A menu that is away for less than this has the same ones still.
 const AWAY: u64 = 10;
 
@@ -35,11 +37,16 @@ impl Strip {
         let back = self.left.take();
         let new = self.keys.is_empty() || back.is_some_and(|left| tick - left > AWAY);
         if new || self.keys != keys {
-            let wait = if new { 0 } else { BARE };
-            // As if the row were full: OK always comes last.
-            self.since = tick as i64 + wait - 2 * (6 - keys.len() as i64).max(0);
+            // A new row is on its way as its page comes in.
+            let wait = if new { -6 } else { BARE };
+            self.since = tick as i64 + wait;
             self.keys = keys.to_vec();
         }
+    }
+
+    /// Where the keys of the last page began.
+    pub(super) fn top(&self) -> Option<i32> {
+        self.area.map(|[_, y, _]| y - 2)
     }
 
     /// Have them all there at once.
@@ -50,7 +57,7 @@ impl Strip {
     /// Ticks since they began to come up, until all are there.
     fn risen(&self, tick: u64) -> Option<i64> {
         let ticks = tick as i64 - self.since;
-        (ticks <= 2 * self.keys.len() as i64 + 7).then_some(ticks)
+        (ticks <= 2 * 6 + 7).then_some(ticks)
     }
 }
 
@@ -89,8 +96,13 @@ impl Ui {
         let keys = self.strip.keys.clone();
         let first = self.hits.len();
         self.key_rise = self.strip.risen(self.tick).map(|ticks| ticks as f32);
-        self.border_keys([x, y - 1, w], &keys);
-        self.key_rise = None;
+        self.border_keys([x, y - 1, w], &keys, Slots::Battle);
+        if self.key_rise.take().is_some() {
+            // They come up from behind a message, not across it.
+            let top = self.clearance.message_top(self.viewport[1]);
+            let from = self.keys_from;
+            self.canvas.wipe([from, top, x + w - from, 720 - top]);
+        }
         if !self.strip.live {
             self.hits.truncate(first);
         }
@@ -219,17 +231,73 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_auto_has_the_frames_beside_it() {
+        let drawn = |keys: &[Action]| {
+            let mut ui = Ui::new(None, 16. / 9.).unwrap();
+            ui.border_keys([702, 667, 531], keys, Slots::Battle);
+            // In the middle of each slot, from that of L on.
+            let at = |i: i32| (702 + 106 * i + 53) as u32;
+            let pixel = |i| ui.canvas.pixel(at(i), 690).unwrap().alpha() > 0;
+            ((-1..5).map(pixel).collect::<Vec<_>>(), ui.hits)
+        };
+        let (shown, hits) = drawn(&LIST);
+        assert_eq!(shown, [true; 6]);
+        assert_eq!(hits.len(), 4);
+        // Auto is where it was without them.
+        assert_eq!(hits[0].0[0], 702);
+        // Enemies to pick from are there when it is gone.
+        let (shown, hits) = drawn(&LIST[2..]);
+        assert_eq!(shown, [false, false, false, false, true, true]);
+        assert_eq!(hits.len(), 2);
+    }
+
+    #[test]
+    fn new_keys_never_cross_a_message() {
+        for height in [720, 768, 800] {
+            let mut ui = Ui::new(None, 1280. / height as f32).unwrap();
+            let mut b = list();
+            let run = |ui: &mut Ui, b: &Battle, ticks: std::ops::Range<u64>| {
+                for tick in ticks {
+                    ui.show_info();
+                    ui.update(&View::Battle(b.clone()), tick, None);
+                }
+            };
+            run(&mut ui, &b, 1..60);
+            b.keys.remove(2);
+            b.strip = b.keys.clone();
+            // The message begins at the 220th of 240 lines.
+            let top = 720 - height + height * 220 / 240;
+            let drawn = |ui: &Ui, rows: std::ops::Range<i32>| {
+                let area = [702, rows.start, 531, rows.end - rows.start];
+                ui.canvas.copy(area).chunks(4).any(|p| p[3] > 0)
+            };
+            for tick in 60..100 {
+                run(&mut ui, &b, tick..tick + 1);
+                assert!(!drawn(&ui, top..720), "{height} {tick}");
+                // Nor do they wait with an edge above it.
+                if tick < 62 {
+                    assert!(!drawn(&ui, top - 40..top), "{height} {tick}");
+                }
+            }
+            assert!(drawn(&ui, top - 40..top));
+            assert_eq!(pressed(&ui).len(), 3);
+            // Without a message the edge of the screen is the end.
+            assert_eq!(Ui::new(None, 1.6).unwrap().clearance.message_top(800), 720);
+        }
+    }
+
+    #[test]
     fn new_keys_come_up_from_the_left_after_the_old_ones() {
         let mut strip = Strip::default();
         strip.follow(&LIST, 100);
-        assert_eq!(strip.risen(100), Some(4));
+        assert_eq!(strip.risen(100), Some(6));
         assert_eq!(strip.risen(130), None);
         strip.follow(&LIST, 140);
         assert_eq!(strip.risen(140), None);
         // Others: the row is bare first.
         strip.follow(&LIST[2..], 200);
-        assert_eq!(strip.risen(200), Some(0));
-        assert!((0..24).all(|n| strip.risen(200 + n).is_some() || n > 11));
+        assert_eq!(strip.risen(200), Some(-BARE));
+        assert!((0..40).all(|n| strip.risen(200 + n).is_some() == (n < 22)));
         // The next member's menu has the same ones.
         strip.follow(&[], 300);
         strip.follow(&LIST[2..], 302);

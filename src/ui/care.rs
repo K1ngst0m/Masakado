@@ -513,6 +513,7 @@ mod tests {
         assert!(ui.damage.is_some() && ui.layer().data() != dark);
         page.tag = "status_transition";
         page.turn = Some(Turn {
+            tab: 1,
             back: false,
             to: None,
         });

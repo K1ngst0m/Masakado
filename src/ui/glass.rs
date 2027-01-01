@@ -16,8 +16,13 @@ pub struct Openings {
 
 /// All of the canvas.
 pub(super) const PAGE: Box2 = [0, 0, 1280, 720];
-/// The sheet beside a portrait.
-pub(super) const SHEET: Box2 = [0, 216, 520, 504];
+/// Top and height of the game's black band along the foot of its pages. It is
+/// like the one with the name, and has the keys on it.
+pub(crate) const BAND: [i32; 2] = [657, 42];
+/// The same with the clear rows its picture ends in.
+pub(crate) const BAND_PICTURE: i32 = 48;
+/// Where the list beside a portrait ends, and the box of help begins.
+pub(super) const FOOT: i32 = 597;
 
 /// How large a pixel of the lower screen is in a list with rows this high.
 fn column_unit(h: i32) -> f32 {
@@ -163,6 +168,38 @@ impl Ui {
         open.revision += 1;
     }
 
+    /// Make what is painted there darker, but not the scene behind it.
+    pub(super) fn darken(&mut self, area: Box2, by: u8) {
+        let mut paint = Paint {
+            blend_mode: tiny_skia::BlendMode::SourceAtop,
+            ..Paint::default()
+        };
+        paint.set_color_rgba8(0, 0, 0, by);
+        let [x, y, w, h] = place(area, self.canvas.zoom).map(|v| v as f32);
+        let area = Rect::from_xywh(x, y, w, h).unwrap();
+        self.canvas
+            .fill_rect(area, &paint, Transform::identity(), None);
+    }
+
+    /// A page beside a portrait is on the scene itself, and has no backdrop.
+    pub(super) fn sheet_page(&mut self) {
+        self.bare = None;
+        self.foot = Some(0);
+    }
+
+    /// The black plate with the name of a list beside a portrait. It comes
+    /// from the edge of the screen and is cut like those of the stats.
+    pub(super) fn sheet_head(&mut self) {
+        for i in 0..31 {
+            self.rect([0, 216 + i, 520 - (i - 20).max(0), 1], 0, 255);
+        }
+    }
+
+    /// The light paper below it, down to there.
+    pub(super) fn sheet_paper(&mut self, end: i32) {
+        self.glass([0, 247, 520, end - 247]);
+    }
+
     pub(super) fn drop_openings(&mut self) {
         self.openings.live = false;
         self.bare = None;
@@ -198,11 +235,22 @@ impl Ui {
 
     /// The same without the line above it.
     pub(super) fn help_paper(&mut self, [x, y, w, h]: Box2) {
-        self.rect([x, y, w, h], 0xf1eff1, 206);
-        for i in 0..(h - 6) / 4 {
+        self.lined_paper([x, y, w, h], (h - 6) / 4);
+        self.rect([x, y + h - 3, w, 3], 0x262626, 235);
+    }
+
+    fn lined_paper(&mut self, area @ [x, y, w, _]: Box2, lines: i32) {
+        self.rect(area, 0xf1eff1, 206);
+        for i in 0..lines {
             self.rect([x, y + 4 + 4 * i, w, 2], 0xffffff, 74);
         }
-        self.rect([x, y + h - 3, w, 3], 0x262626, 235);
+    }
+
+    /// The box of help on the scene. It ends at the band, whose black is all
+    /// there is below it.
+    pub(super) fn band_paper(&mut self, wide: i32) {
+        let tall = BAND[0] - FOOT;
+        self.lined_paper([0, FOOT, wide, tall], (tall - 2) / 4);
     }
 
     /// The black bar behind the chosen row, in the white glow around it. Its
@@ -403,58 +451,9 @@ impl Ui {
         }
     }
 
-    /// The paper of a list beside a speaker. The scene is right behind it, so
-    /// it brings the gray of the page along.
-    pub(super) fn column_paper(&mut self, area: Box2) {
-        self.rect(area, 0x818181, 255);
-        self.art
-            .sprite(&mut self.canvas, "commonbg", 0, 0, area, 1.);
-        self.glass(area);
-    }
-
-    /// The black bar over such a list.
-    pub(super) fn column_title(&mut self, [x, y, w, h]: Box2, title: &str, tail: &str) {
-        self.rect([x, y, w, h], 0, 255);
-        self.rect([x, y + h - 2, w, 2], 0xffa400, 255);
-        let mid = y + (h - 2) / 2;
-        let tail_width = if tail.is_empty() { 0 } else { w / 2 - 14 };
-        self.iv_text(
-            [x + 16, mid - 11, w - 28 - tail_width, 26],
-            0xffa000,
-            title,
-            0.,
-        );
-        if tail_width > 0 {
-            self.iv_text(
-                [x + w - 12 - tail_width, mid - 10, tail_width, 24],
-                PAPER,
-                tail,
-                1.,
-            );
-        }
-    }
-
-    /// A slot that is not open yet: plain gray, over a dark line.
-    pub(super) fn locked_row(&mut self, [x, y, w, h]: Box2) {
-        self.rect([x, y, w, h], 0x6f716f, 255);
-        self.rect([x, y + h - 2, w, 2], 0x2c2d2c, 255);
-    }
-
-    /// The rows of such a list, and the shade over those there is no use for.
-    pub(super) fn column_rows(&mut self, [x, y, w]: [i32; 3], step: i32, used: i32, rows: i32) {
-        self.rules([x + 6, y, w - 12], step, rows);
-        if used < rows {
-            self.rect(
-                [x + 6, y + used * step + 2, w - 12, (rows - used) * step - 4],
-                0,
-                132,
-            );
-        }
-    }
-
     /// One row of a narrow list. The chosen one is higher than the others and
-    /// begins further left, over the edge of the paper. `close` is for lists
-    /// that have another one beside them.
+    /// begins further left, over the edge of the paper. `close` is for the two
+    /// lists of a whisper, where all of the row comes out towards the middle.
     pub(super) fn column_row(
         &mut self,
         entry: &crate::battle::Entry,
@@ -463,13 +462,32 @@ impl Ui {
         color: u32,
         close: bool,
     ) {
+        // On the lower screen the raised bar has five pixels of black before the
+        // frame of its icon, and about three above and below it.
         let u = column_unit(h);
         let px = |v: f32| (v * u).round() as i32;
-        let end = x + w - 6;
-        let (from, mid) = if on {
+        let mut end = x + w - 6;
+        let (from, mid) = if on && close {
+            let ([side, wide], out) = (self.whisper_side([x, w]), px(8.));
+            let left = x < 640;
+            let bar = [
+                if left { side } else { side - out },
+                y - px(4.),
+                wide + out,
+                px(22.),
+            ];
+            self.edged_bar(bar, Glint::COLUMN);
+            let from = if left {
+                end = side + wide + out;
+                column_icon(area)[0] - px(5.)
+            } else {
+                bar[0] + px(6.)
+            };
+            (from, bar[1] + px(9.3))
+        } else if on {
             let bar = [x + 6 - px(7.), y - px(4.), w - 12 + px(7.), px(22.)];
             self.edged_bar(bar, Glint::COLUMN);
-            (bar[0] + px(2.), bar[1] + px(10.))
+            (bar[0] + px(6.), bar[1] + px(9.3))
         } else {
             (column_icon(area)[0], y + h / 2)
         };
@@ -517,9 +535,7 @@ impl Ui {
 
     /// The help below such a list. Its lines are as the game breaks them and
     /// of one size, also when one of them has to be made smaller.
-    pub(super) fn column_help(&mut self, area @ [x, y, w, h]: Box2, lines: &[&str]) {
-        self.rect(area, 0x818181, 255);
-        self.help_box(area);
+    pub(super) fn column_lines(&mut self, [x, y, w, h]: Box2, lines: &[&str]) {
         let room = w - 28;
         let widest = lines
             .iter()

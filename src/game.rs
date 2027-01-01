@@ -40,6 +40,7 @@ pub enum View {
     Scan(crate::mido::Scan),
     Camp(crate::camp::Camp),
     PlayLog(crate::play_log::PlayLog),
+    Difficulty(crate::camp::Difficulty),
     Inventory(crate::camp::Inventory),
     Skills(crate::camp::Skills),
     Battle(Battle),
@@ -174,8 +175,13 @@ pub(crate) fn entry_prompt(m: &Memory) -> bool {
 }
 
 pub(crate) fn dialogue_band_clear(m: &Memory, view: &View) -> bool {
-    let View::Actions(keys) = view else {
-        return false;
+    let keys = match view {
+        View::Actions(keys) => keys,
+        View::Mido(page) => match page.speech() {
+            Some(keys) => keys,
+            None => return false,
+        },
+        _ => return false,
     };
     if !keys.iter().any(|a| a.1 == "Next") || !keys.iter().any(|a| a.1 == "Hide text") || movie(m) {
         return false;
@@ -316,7 +322,8 @@ impl View {
     // X has many unrelated meanings. Only accelerate when the current
     // action strip offers FFWD, never while a choice owns that strip.
     pub fn fast_forward(&self, buttons: Pad) -> bool {
-        let keys = match self {
+        let keys: &[Action] = match self {
+            Self::Mido(page) => page.speech().unwrap_or_default(),
             Self::Actions(a) | Self::AppAward(_, a) | Self::Allot(Level { keys: a, .. }, None) => a,
             _ => return false,
         };
@@ -341,23 +348,37 @@ impl View {
     }
 
     pub fn refresh(&mut self, m: &Memory, file_menu: &mut Option<crate::camp::Camp>) {
-        let returning =
-            matches!(self, Self::Mido(v) if matches!(v.tag, "fusion_recommended" | "mido"));
+        let returning = matches!(self, Self::Mido(v) if v.lobby().is_some());
         let mut next = Self::read_after(m, returning);
-        self.pair_recipients(&mut next, crate::status::Status::heading_for(m));
+        let heading = crate::status::Status::heading_for(m);
+        self.pair_recipients(&mut next, heading);
+        self.keep_agreed(&mut next);
         // A tab stays as it was until the next one is in place. Note that one
         // too, for the way there.
-        let tabs = match (&*self, &next) {
-            (Self::Status(old), Self::Status(new)) => {
-                Some((old.clone(), Some(Box::new(new.clone()))))
+        let before = self.tab().map(|_| self.clone());
+        let to = next.tab().map(|_| Box::new(next.clone()));
+        if !self.hold_tab(&next, heading) {
+            self.accept(next, m, file_menu);
+        }
+        if let Some(before) = before {
+            self.follow(m, heading, &before, to);
+        }
+    }
+
+    /// A fusion can be agreed to from any of the demon's pages. The game then
+    /// has the skills again for a moment, but never shows them.
+    fn keep_agreed(&self, next: &mut Self) {
+        let Self::Mido(page) = next else { return };
+        if page.tag != "fusion_confirm" || page.phase != 33 {
+            return;
+        }
+        page.agreed = match self {
+            Self::Status(v) if matches!(v.content.tab(), Some((4 | 5, _))) => {
+                Some(Box::new(v.clone()))
             }
-            (Self::Status(old), _) => Some((old.clone(), None)),
+            Self::Mido(v) => v.agreed.clone(),
             _ => None,
         };
-        self.accept(next, m, file_menu);
-        if let (Self::Status(page), Some((old, new))) = (self, tabs) {
-            page.follow(m, &old, new);
-        }
     }
 
     /// Whom to use something on is a tab next to those of a demon. While one
@@ -633,6 +654,10 @@ impl View {
                         v.keys.clear();
                         return;
                     }
+                    (Self::Difficulty(v), Some(1 | 2 | 5), Some(43 | 5)) => {
+                        v.keys.clear();
+                        return;
+                    }
                     (Self::Status(v), Some(11 | 15 | 24 | 25), _)
                     | (Self::Status(v), Some(2), Some(24 | 25)) => {
                         v.tag = "status_transition";
@@ -742,6 +767,7 @@ impl View {
                 }
             })
             .or_else(|| crate::play_log::PlayLog::read(m))
+            .or_else(|| crate::camp::Difficulty::read(m))
             .or_else(|| crate::camp::Camp::read(m))
             .or_else(|| Battle::read(m))
             .or_else(|| title(m))
@@ -824,6 +850,7 @@ impl View {
             ),
             Self::Camp(c) => c.tag(),
             Self::PlayLog(v) => ("play_log", v.first),
+            Self::Difficulty(v) => ("difficulty", v.row),
             Self::Skills(v) => match v.sort {
                 Some(i) => ("skill_sort", i),
                 None if v.have => ("camp_have", v.row),

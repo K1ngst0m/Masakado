@@ -529,6 +529,7 @@ fn play_session(
                 game::View::Hidden | game::View::Actions(_) | game::View::Choice { .. } => {
                     Some((o.aspect, ui::observe_dialogue))
                 }
+                game::View::Mido(v) if v.topics() => Some((o.aspect, ui::observe_dialogue)),
                 game::View::Shop(v) if v.equipment => Some((o.aspect, projection::outfit::<true>)),
                 game::View::Shop(v) if v.fitting => Some((o.aspect, projection::outfit::<false>)),
                 game::View::Level(_) | game::View::Allot(..) => Some((o.aspect, projection::level)),

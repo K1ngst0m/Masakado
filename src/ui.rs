@@ -28,6 +28,7 @@ mod mido;
 mod navigator;
 mod popup;
 pub(crate) use navigator::observe_field;
+mod panel;
 mod paper;
 mod pause;
 mod play_log;
@@ -38,11 +39,17 @@ mod roster;
 mod scene;
 mod scenery;
 pub(crate) use fade::{Kind, Sheet};
+pub(crate) use glass::{BAND, BAND_PICTURE};
+use hints::Slots;
 pub(crate) use scene::{growth_sheet, lesson_sheet, sheet, Region};
 mod crt;
+mod deck;
+mod difficulty;
 mod fade;
+mod fusion;
 mod glass;
 
+mod heirs;
 mod shop;
 mod skills;
 mod sprites;
@@ -54,6 +61,7 @@ mod whisper;
 pub(crate) use surface::{place, Canvas, Surface};
 mod swap;
 mod title;
+mod topics;
 use crate::{
     controls::Intent,
     game::{Action, View},
@@ -135,9 +143,13 @@ pub struct Ui {
     actor_motion: crate::motion::Motion,
     reveal: shop::Reveal,
     rail: rail::Rail,
+    deck: deck::Deck,
+    scanned: mido::Scanned,
+    closing_list: mido::ClosingList,
+    panel_turn: panel::Panel,
     /// The way between large and small cards in Camp.
     zoom: camp::Zoom,
-    question: status::Question,
+    dismissal: status::Dismissal,
     list_motion: crate::motion::Motion,
     target_light: [u8; 3],
     app_flash: crate::motion::Flash<4>,
@@ -155,11 +167,10 @@ pub struct Ui {
     still: Option<usize>,
     // Show Back and OK beside the other keys, as the lower screen does.
     all_keys: bool,
-    /// Keys go in the lower screen's white frames, below a sheet's cards.
-    /// It is where their row begins.
-    framed: Option<i32>,
-    /// Those keys have a plate of their own.
+    /// The framed keys have a plate of their own.
     plated: bool,
+    // They are on the black band of a page, and lower.
+    banded: bool,
     /// Ticks since such keys began to come up.
     key_rise: Option<f32>,
     /// The keys last seen under a list.
@@ -193,6 +204,8 @@ pub struct Ui {
     strip: strip::Strip,
     // Where the first of the framed keys drawn last begins.
     keys_from: i32,
+    // Up to where something else stands in the slots without a key.
+    keys_under: i32,
     // What the chosen move would do to the gauges of each card.
     changes: [[i32; 2]; 4],
     feedback: crate::battle::FeedbackQueue,
@@ -229,6 +242,7 @@ pub struct Ui {
     lower: lower::Lower,
     reserve: reserve::Reserve,
     whispers: whisper::Whispers,
+    heirs: heirs::Heirs,
     smirk: Option<crate::smirk::Art>,
     card_pixels: Pixmap,
     // Each card as last drawn, and what it was drawn from.
@@ -279,8 +293,12 @@ impl Ui {
             actor_motion: Default::default(),
             reveal: Default::default(),
             rail: Default::default(),
+            deck: Default::default(),
+            scanned: Default::default(),
+            closing_list: Default::default(),
+            panel_turn: Default::default(),
             zoom: Default::default(),
-            question: Default::default(),
+            dismissal: Default::default(),
             list_motion: Default::default(),
             target_light: [0; 3],
             app_flash: Default::default(),
@@ -293,8 +311,8 @@ impl Ui {
             arriving: false,
             still: None,
             all_keys: false,
-            framed: None,
             plated: false,
+            banded: false,
             key_rise: None,
             steady: Vec::new(),
             steady_page: "",
@@ -316,6 +334,7 @@ impl Ui {
             lit_cards: Vec::new(),
             strip: Default::default(),
             keys_from: 0,
+            keys_under: 0,
             changes: Default::default(),
             feedback: Default::default(),
             impacts: Default::default(),
@@ -340,6 +359,7 @@ impl Ui {
             lower: Default::default(),
             reserve: Default::default(),
             whispers: Default::default(),
+            heirs: Default::default(),
             smirk: crate::smirk::Art::load(&art),
             card_pixels: Pixmap::new(77 * art.card_scale(), 128 * art.card_scale()).unwrap(),
             // As fine as the pack's digits.
@@ -667,6 +687,9 @@ impl Ui {
             },
             View::Level(v) => (606, v.row),
             View::Allot(_, Some((_, row))) => (607, *row),
+            View::Status(v) if matches!(v.content, crate::status::Content::Dismiss { .. }) => {
+                (608, v.row)
+            }
             View::Lesson(v) => (800 + v.stage as u64 * 128 + v.phase as u64, view.tag().1),
             View::FilePrompt(v) => (602, v.answers.as_ref().map_or(usize::MAX, |(_, i)| *i)),
             View::Files { row, .. } => (601, *row),
@@ -736,8 +759,10 @@ impl Ui {
         self.animation[1] |= self.list_motion.advance(list, entry, frame);
         self.animation[0] |= self.reveal.sample(view, frame);
         self.animation[0] |= self.rail.sample(view, frame);
+        self.hints_changed |= self.scanned.sample(view);
+        self.animation[0] |= self.closing_list.sample(view, frame);
+        self.animation[0] |= self.panel_turn.sample(view, frame);
         self.hints_changed |= self.zoom.sample(view, frame);
-        self.hints_changed |= self.question.sample(view, frame);
         self.animation[0] |= self.popups.sample(view, frame);
         self.animation[0] |= self.tabs.sample(view, frame);
         let actor = match view {
@@ -751,6 +776,9 @@ impl Ui {
         self.animation[0] |= self.actor_motion.advance(1, actor, frame);
         self.animation[0] |= self.resize_cards(view, frame);
         self.animation[0] |= self.entrance.sample(view, m, frame);
+        let away = self.effects_tail > 0 || self.entrance.offscreen();
+        let portraits = self.skills_on_portraits;
+        self.animation[0] |= self.deck.sample(view, away, portraits, frame);
         self.animation[0] |= self.departing.sample(view, m, frame);
         self.feedback.sample(view, m, frame);
         let cards = match view {
@@ -766,17 +794,29 @@ impl Ui {
         self.hints_changed |= self.conditions.sample(view, m, frame);
         self.hints_changed |= self.reserve.sample(view, m, frame);
         self.hints_changed |= self.whispers.sample(view, frame);
+        self.hints_changed |= self.heirs.sample(view, frame);
         self.terrain.prepare(title, m, self.art.pack.as_deref());
-        let members = match view {
-            View::Status(v) => {
-                let next = v.turn.as_ref().and_then(|t| t.to.as_deref());
-                for v in std::iter::once(v).chain(next) {
+        let next = view.turn().and_then(|t| t.to.as_deref());
+        for v in std::iter::once(view).chain(next) {
+            match v {
+                View::Status(v) => {
                     if let crate::status::Content::History { entries, first, .. } = &v.content {
                         for &(id, _) in entries.iter().skip(*first).take(36) {
                             self.art.prepare(title, id);
                         }
                     }
                 }
+                View::Mido(v) => v.species.iter().for_each(|&id| self.art.prepare(title, id)),
+                View::Book(v) => {
+                    for entry in &v.rows {
+                        self.art.prepare(title, entry.demon.id);
+                    }
+                }
+                _ => (),
+            }
+        }
+        let members = match view {
+            View::Status(v) => {
                 if let crate::status::Content::Roster { slots, .. }
                 | crate::status::Content::Dismiss { slots, .. } = &v.content
                 {
@@ -852,6 +892,12 @@ impl Ui {
             camp::COMMAND_END - 117
         };
         self.beat = (cards::beat(self.tick + self.clock), cards::dip(self.tick));
+        // Behind a list the chosen one neither shines nor moves.
+        let (light, dip) = if battle && !enabled {
+            (0, cards::DEEPEST)
+        } else {
+            self.beat
+        };
         // Those of Camp stand close, and the chosen one is over its neighbors.
         let mut order: Vec<_> = (0..labels.len()).collect();
         if !battle && selected < order.len() {
@@ -867,78 +913,30 @@ impl Ui {
             } else {
                 self.rail.way(i, self.tick)
             };
-            let active = i == selected && way == 0.;
+            let at = x + (way * 4.).round() as i32;
+            let active =
+                i == selected && way == 0. && !(battle && self.deck.arriving(i, self.tick));
             // The guest leaves an empty Relic command focused. Depress it on
             // confirm without moving the hit box or opening a synthetic page.
             let empty =
                 label == "Relic" && matches!(&self.previous, View::Camp(c) if c.relics_empty);
             let pressed = empty && self.hints.relic_press > 0;
             // The guest's choice jumps to the next button at once.
-            let lift = f32::from(active && !pressed);
-            let alive = active && !empty;
-            let side = if battle {
-                74. + 25. * lift
-            } else {
-                87. + 28. * lift
-            }
-            .round() as i32;
-            let floor = y + 112;
-            // The button and its icon bob; the word stays where it is.
-            let scale = if battle { 2.14 } else { 2.64 };
-            let bob = if alive {
-                ((cards::dip(self.tick) - 1) as f32 * scale).round() as i32
-            } else {
-                0
+            let how = [active, active && !pressed, empty];
+            let paint = |ui: &mut Self| {
+                ui.command(label, [at, step, y], battle, how, (light, dip));
             };
-            let top = floor - side + bob;
-            let cx = x + step / 2 + (way * 4.).round() as i32;
-            let box2 = [cx - side / 2, top, side, side];
-            let (bank, n) = if battle {
-                ("battlelow", 221)
+            if battle {
+                self.deck_button(i, [x - 6, y - 20, step + 12, 140], paint);
             } else {
-                ("commandmenu", 34)
-            };
-            let opacity = if empty { 0.6 } else { 1. };
-            if alive {
-                let light = cards::beat(self.tick + self.clock);
-                self.art
-                    .lit_sprite(&mut self.canvas, bank, n + 1, box2, light);
-            } else {
-                self.art
-                    .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, opacity);
-            }
-            // Its icon and word rise with it there, but stay the same size.
-            let (size, icon) = if battle {
-                (50, floor - 70 - 13 * active as i32 + bob)
-            } else {
-                (59, top + 5 + (16. * lift).round() as i32)
-            };
-            self.art.command(
-                &mut self.canvas,
-                label,
-                battle,
-                [cx - size / 2, icon, size, size],
-                active,
-            );
-            let (width, height, rise) = if battle {
-                (78, 26, 4 * active as i32)
-            } else {
-                let width = 92 + (30. * lift).round() as i32;
-                (width, 31 + (10. * lift).round() as i32, 0)
-            };
-            let bounds = [cx - width / 2, floor - height - 2 - rise, width, height];
-            if !self
-                .art
-                .caption(&mut self.canvas, label, battle, bounds, active)
-            {
-                self.iv_name(bounds, if active { 0 } else { 0xffffff }, label, 0.5);
+                paint(self);
             }
             if enabled {
                 self.hits.push((
                     if battle {
                         [x, y - 4, step, 116]
                     } else {
-                        [x, camp::COMMAND_TOP, step, floor - camp::COMMAND_TOP]
+                        [x, camp::COMMAND_TOP, step, y + 112 - camp::COMMAND_TOP]
                     },
                     if battle {
                         Intent::Battle(i)
@@ -947,6 +945,78 @@ impl Ui {
                     },
                 ))
             }
+        }
+        if battle {
+            self.retired_buttons();
+        }
+    }
+    /// One of them in the column at `x`, as wide as `step`, and whether it is
+    /// chosen, raised and empty.
+    pub(super) fn command(
+        &mut self,
+        label: &str,
+        [x, step, y]: [i32; 3],
+        battle: bool,
+        [active, raised, empty]: [bool; 3],
+        (light, dip): (u16, i32),
+    ) {
+        let lift = f32::from(raised);
+        let alive = active && !empty;
+        let side = if battle {
+            74. + 25. * lift
+        } else {
+            87. + 28. * lift
+        }
+        .round() as i32;
+        let floor = y + 112;
+        // The button and its icon bob; the word stays where it is.
+        let scale = if battle { 2.14 } else { 2.64 };
+        let bob = if alive {
+            ((dip - 1) as f32 * scale).round() as i32
+        } else {
+            0
+        };
+        let top = floor - side + bob;
+        let cx = x + step / 2;
+        let box2 = [cx - side / 2, top, side, side];
+        let (bank, n) = if battle {
+            ("battlelow", 221)
+        } else {
+            ("commandmenu", 34)
+        };
+        let opacity = if empty { 0.6 } else { 1. };
+        if alive {
+            self.art
+                .lit_sprite(&mut self.canvas, bank, n + 1, box2, light);
+        } else {
+            self.art
+                .sprite(&mut self.canvas, bank, 0, n + active as u16, box2, opacity);
+        }
+        // Its icon and word rise with it there, but stay the same size.
+        let (size, icon) = if battle {
+            (50, floor - 70 - 13 * active as i32 + bob)
+        } else {
+            (59, top + 5 + (16. * lift).round() as i32)
+        };
+        self.art.command(
+            &mut self.canvas,
+            label,
+            battle,
+            [cx - size / 2, icon, size, size],
+            active,
+        );
+        let (width, height, rise) = if battle {
+            (78, 26, 4 * active as i32)
+        } else {
+            let width = 92 + (30. * lift).round() as i32;
+            (width, 31 + (10. * lift).round() as i32, 0)
+        };
+        let bounds = [cx - width / 2, floor - height - 2 - rise, width, height];
+        if !self
+            .art
+            .caption(&mut self.canvas, label, battle, bounds, active)
+        {
+            self.iv_name(bounds, if active { 0 } else { 0xffffff }, label, 0.5);
         }
     }
     // Only the chosen command changes as it pulses and bobs.
@@ -1170,6 +1240,10 @@ impl Ui {
                 | View::SkillChange(_)
                 | View::Status(_) => self.step_light(),
                 View::Shop(_) => self.step_light(),
+                // The line comes with the list.
+                View::Mido(v) if v.topics() && self.panel_turn.settled() => self.step_light(),
+                View::Mido(v) if !v.topics() => self.step_mido(v),
+                View::Book(v) if v.away.is_none() => self.step_light(),
                 _ => (),
             }
             if old_glow != self.glow {
@@ -1215,6 +1289,7 @@ impl Ui {
             }
         }
         self.retire_page(view, frame);
+        self.hold_deck(view);
         self.outline = None;
         self.shines = None;
         if !matches!(view, View::Battle(_)) {
@@ -1234,6 +1309,9 @@ impl Ui {
         self.hint_hits.clear();
         self.arrow = None;
         self.paint_leaving(frame);
+        if !matches!(view, View::Mido(v) if popup::Kind::mido(v) != popup::Kind::Other) {
+            self.mido_rest();
+        }
         match view {
             View::FilePrompt(v) => self.file_prompt(v),
             View::FileTransfer { saving, step } => self.transfer(*saving, *step),
@@ -1251,6 +1329,7 @@ impl Ui {
             View::Challenges(v) => self.challenges(v),
             View::Camp(c) => self.camp(c),
             View::PlayLog(v) => self.play_log(v),
+            View::Difficulty(v) => self.difficulty(v),
             View::Inventory(v) => self.inventory(v),
             View::Status(v) => self.status(v),
             View::RosterExit { sheet, age } => self.roster_exit(sheet, *age),
@@ -1271,7 +1350,7 @@ impl Ui {
             View::Allot(v, answers) => {
                 self.points();
                 if let Some((rows, row)) = answers {
-                    self.points_answers(rows, *row);
+                    self.page_answers(rows, *row);
                 }
                 self.actions(&v.keys);
             }
@@ -1279,7 +1358,7 @@ impl Ui {
                 self.lower_points();
                 self.actions(keys);
             }
-            View::Hidden => (),
+            View::Hidden => self.leaving_deck(),
             View::Field(c, a) => {
                 self.chart(c, a);
                 if let Some((text, _)) = self.field_notice {
@@ -1292,6 +1371,7 @@ impl Ui {
                 self.actions_at(a, 1252, 660);
             }
             View::Actions(a) => {
+                self.leaving_deck();
                 self.actions(a);
                 self.prologue();
             }

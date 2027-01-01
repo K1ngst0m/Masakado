@@ -181,6 +181,9 @@ pub fn sheet_footer(
     let [right, bottom, _, _] = vertices[3][0];
     let [u, v, ..] = vertices[0][2];
     if footer_sprite([x, y, right, bottom], z, [u * 256., v * 256.]) {
+        if right - x == 444. && keep_band(vertices) {
+            return;
+        }
         for vertex in vertices {
             vertex[0][0] = x;
         }
@@ -195,9 +198,47 @@ fn cover_scene(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], depth: f32) {
     if z != depth / 256. || right - x != 444. || (y, bottom) != (33., 219.) {
         return;
     }
+    let framed = foot_band();
     for vertex in vertices {
-        vertex[0][1] = if vertex[0][1] == y { -4. } else { 244. };
+        vertex[0][1] = match (vertex[0][1] == y, framed) {
+            (true, None) => -4.,
+            (false, None) => 244.,
+            (true, Some(_)) => y,
+            (false, Some([top, _])) => top,
+        };
     }
+}
+
+thread_local! {
+    /// How high the screen is, while the page on it has the game's own band
+    /// along its foot, with the keys on it.
+    static FRAMED: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn frame(high: Option<i32>) {
+    FRAMED.set(high.map(|h| h as f32));
+}
+
+/// From where to where that band is. On a taller screen it goes up to the
+/// canvas, for its keys.
+fn foot_band() -> Option<[f32; 2]> {
+    use crate::ui::{BAND, BAND_PICTURE};
+    let high = FRAMED.get()?;
+    let at = |y: i32| (y as f32 - (720. - high) * 0.5) * 240. / high;
+    Some([at(BAND[0]), at(BAND[0] + BAND_PICTURE)])
+}
+
+/// The band itself, if there is one. Its arrows and dots go: what they say is
+/// on the keys.
+fn keep_band(vertices: &mut [[zakuro_gpu::shader::Vec4; 16]]) -> bool {
+    let Some([top, end]) = foot_band() else {
+        return false;
+    };
+    let y = vertices[0][0][1];
+    for vertex in vertices {
+        vertex[0][1] = if vertex[0][1] == y { top } else { end };
+    }
+    true
 }
 
 // The level's plate and the row of affinities each end in a clear texel, and
@@ -309,7 +350,9 @@ pub fn outfit<const GEAR: bool>(
         let [u, v, ..] = vertices[0][2];
         let deep = z == 127. / 256. || z == 255. / 256.;
         if deep && vertices[3][0][0] - x == 444. && [u, v * 256.] == [0., 24.] {
-            vertices.iter_mut().for_each(|a| a[0][0] = x);
+            if !keep_band(vertices) {
+                vertices.iter_mut().for_each(|a| a[0][0] = x);
+            }
             return;
         }
     }
@@ -367,9 +410,7 @@ pub fn profile<const BOOK: bool>(
     if vertices.len() != 4 || vs.float_uniforms[1] != [-0.005, 0., 0., 1.] {
         return;
     }
-    if !BOOK {
-        crate::ui::bars::drawn();
-    }
+    crate::ui::bars::drawn();
     let [x, y, z, _] = vertices[0][0];
     // Registration draws the signed stat comparisons against a black
     // plate on top of the portrait. Old entries omit it themselves.
@@ -393,9 +434,7 @@ pub fn profile<const BOOK: bool>(
         return;
     }
     position_bars(aspect, vertices, Beside::Sheet);
-    if !BOOK {
-        hand_over(aspect, regs, vertices);
-    }
+    hand_over(aspect, regs, vertices);
 }
 
 /// A demon's page after its level went up. The message covers the last of its
@@ -425,6 +464,42 @@ pub fn lesson(
 thread_local! {
     /// How far the plates of a new level are gathered in the middle.
     static GATHERED: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
+}
+
+thread_local! {
+    /// How far the plates of a demon are back where the game has them.
+    static SPREAD: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
+}
+
+pub fn spread(part: f32) {
+    SPREAD.set(part);
+}
+
+/// Their size there. The question whether to delete the demon would cover the
+/// last stat of the game's own page.
+const SPREAD_SIZE: f32 = 0.88;
+
+/// The stats first drop from beside the gauges, and then both grow. The other
+/// way around they would cross each other.
+fn spread_out(
+    part: f32,
+    stats: bool,
+    [left, dy, sx, sy]: [f32; 4],
+    own: f32,
+    h: f32,
+) -> (f32, f32, f32, f32) {
+    let smooth = |v: f32| {
+        let v = v.clamp(0., 1.);
+        v * v * (3. - 2. * v)
+    };
+    let (drop, grow) = (smooth(part / 0.45), smooth((part - 0.35) / 0.65));
+    let mix = |from: f32, to: f32, part: f32| from + (to - from) * part;
+    (
+        mix(left, 0., grow),
+        mix(dy, own, if stats { drop } else { grow }),
+        mix(sx, 3.2 * SPREAD_SIZE, grow),
+        mix(sy, h / 240. * SPREAD_SIZE, grow),
+    )
 }
 
 pub fn gather(part: f32) {
@@ -600,6 +675,12 @@ fn position_bars(aspect: f32, vertices: &mut [[zakuro_gpu::shader::Vec4; 16]], p
             36.,
         )
     };
+    let (left, dy, sx, sy) = if place == Beside::Sheet {
+        let own = top + h * (36. + (origin - 36.) * SPREAD_SIZE) / 240.;
+        spread_out(SPREAD.get(), origin == 115., [left, dy, sx, sy], own, h)
+    } else {
+        (left, dy, sx, sy)
+    };
     for v in vertices {
         let p = &mut v[0];
         p[0] = (left + p[0] * sx + (w - 1280.) * 0.5) * 400. / w;
@@ -628,6 +709,47 @@ mod profile_tests {
         quad[3][0] = [r, b, z / 256., 1.];
         profile::<false>(aspect, &regs, &vs, &mut quad);
         [quad[0][0][0], quad[0][0][1], quad[3][0][0], quad[3][0][1]]
+    }
+
+    #[test]
+    fn the_plates_never_cross_on_their_way() {
+        for aspect in [TALL, WIDE, ULTRA] {
+            for step in 0..=24 {
+                spread(step as f32 / 24.);
+                let at = |b, uv| draw(aspect, b, 40., uv, true);
+                let icons = at([0., 84., 170., 112.], [102., 70.]);
+                let gauge = at([100., 60., 190., 76.], [0., 0.]);
+                let first = at([-22., 115., 180., 131.], [0., 0.]);
+                let last = at([-22., 179., 180., 195.], [0., 0.]);
+                for [_, _, right, bottom] in [icons, gauge] {
+                    assert!(first[0] >= right || first[1] >= bottom, "{aspect} {step}");
+                }
+                // The question begins at 180.
+                assert!(last[3] < 179., "{aspect} {step} {last:?}");
+            }
+            spread(0.);
+        }
+    }
+
+    #[test]
+    fn a_framed_page_keeps_the_games_band_without_its_arrows() {
+        let (top, tall) = (crate::ui::BAND[0], crate::ui::BAND_PICTURE);
+        for (aspect, high) in [(TALL, 800), (WIDE, 720), (ULTRA, 720)] {
+            frame(Some(high));
+            let canvas = |y: f32| y * high as f32 / 240. - (high - 720) as f32 / 2.;
+            let near = |a: f32, b: i32| (a - b as f32).abs() < 0.01;
+            let band = draw(aspect, [-22., 219., 422., 235.], 127., [0., 24.], true);
+            assert_eq!([band[0], band[2]], [-22., 422.]);
+            assert!(near(canvas(band[1]), top) && near(canvas(band[3]), top + tall));
+            // The white ends there, and behind the one with the name.
+            let white = draw(aspect, [-22., 33., 422., 219.], 127., [0., 0.], false);
+            assert_eq!([white[1], white[3]], [33., band[1]]);
+            let arrow = draw(aspect, [16., 222., 32., 230.], 127., [26., 0.], true);
+            assert_eq!(arrow[0], arrow[2]);
+        }
+        frame(None);
+        let gone = draw(WIDE, [-22., 219., 422., 235.], 127., [0., 24.], true);
+        assert_eq!(gone[0], gone[2]);
     }
 
     #[test]

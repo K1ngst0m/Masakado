@@ -247,16 +247,6 @@ impl Ui {
             self.align([x + 12, top, w - 24, h / 2], PAPER, 30., line, 0.);
         }
     }
-    pub(super) fn destination(
-        &mut self,
-        b: Box2,
-        label: &str,
-        i: usize,
-        active: bool,
-        enabled: bool,
-    ) {
-        self.menu_row(b, label, i, [active, enabled], Look::Glossy);
-    }
     pub(super) fn menu_row(
         &mut self,
         [x, y, w, h]: Box2,

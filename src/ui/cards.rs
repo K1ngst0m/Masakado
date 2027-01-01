@@ -763,10 +763,13 @@ pub(super) fn beat(frame: u64) -> u16 {
     }) as u16
 }
 
+/// Where the chosen command stays while it does not bob.
+pub(super) const DEEPEST: i32 = 3;
+
 /// How far down the chosen command has dipped, in lower-screen pixels: a
 /// quick bob every 34 ticks, on a clock of its own.
 pub(super) fn dip(frame: u64) -> i32 {
-    const DIPS: [i32; 17] = [3, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2];
+    const DIPS: [i32; 17] = [DEEPEST, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2];
     DIPS[((frame / 2 + 9) % 17) as usize]
 }
 
@@ -1843,9 +1846,9 @@ mod tests {
                     (at(from)..at(to)).any(|x| ui.layer().pixel(x, y).unwrap().alpha() > 200)
                 })
             };
-            assert!(words(624, 918, 1230));
-            assert!(!words(624, 480, 918));
-            assert!(!words(668, 0, 918));
+            assert!(words(624, 702, 1230));
+            assert!(!words(624, 480, 702));
+            assert!(!words(668, 0, 702));
         }
     }
 

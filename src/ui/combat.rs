@@ -22,7 +22,7 @@ pub(super) fn command_left(n: usize) -> i32 {
 // Immediate draws run synchronously on the guest thread.
 thread_local! {
     static ACTION_LABEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static INFO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static INFO: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     static PLAYER_RIBBON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LEADER: std::cell::Cell<Leader> = const { std::cell::Cell::new(Leader::Idle) };
     static LEFT_PLATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -162,7 +162,7 @@ pub fn observe_battle(
         && (220. ..=244.).contains(&y)
         && bottom - y == 16.
     {
-        INFO.set(true);
+        INFO.set(Some(y));
         return;
     }
     if regs[REG_TEXTURE_CONFIG] & 1 == 0 || regs[REG_TEXTURE0_DIMENSIONS] != 0x01000100 {
@@ -204,19 +204,33 @@ pub(super) struct Clearance {
     offset: i32,
     info: u8,
     info_lift: i32,
+    /// How many lines of the strip with a message there are, for this tick
+    /// and the next two: it is on the screen that long after it was drawn.
+    strip: [f32; 3],
+    /// It is drawn every other tick.
+    drawn: bool,
 }
 impl Clearance {
     pub(super) fn sample(&mut self, view: &View, height: i32) -> bool {
         LEADER.set(Leader::Idle);
         PLAYER_RIBBON.set(false);
         let plate = LEFT_PLATE.replace(false);
-        let info = INFO.replace(false);
+        let drawn = INFO.replace(None);
+        let info = drawn.is_some();
         let label = ACTION_LABEL.replace(false);
         let View::Battle(b) = view else {
             let changed = self.offset != 0 || self.info_lift != 0;
             *self = Self::default();
             return changed;
         };
+        let [_, next, last] = self.strip;
+        let lines = match drawn {
+            Some(y) => (240. - y).max(0.),
+            None if self.drawn => last,
+            None => 0.,
+        };
+        self.strip = [next, last, lines];
+        self.drawn = info;
         // B can stop Auto in the middle of an attack. Keep its label in
         // the same place until both original and interpolated draws finish.
         if b.auto || info || (label && self.auto_label > 0) {
@@ -251,6 +265,10 @@ impl Clearance {
     pub(super) fn info_lift(&self) -> i32 {
         self.info_lift
     }
+    /// Where the strip with a message begins now, or the screen ends.
+    pub(super) fn message_top(&self, height: i32) -> i32 {
+        720 - (height as f32 * self.strip[0] / 240.).ceil() as i32
+    }
     fn bottom(&self) -> i32 {
         FOOT - self.offset
     }
@@ -269,6 +287,13 @@ fn target_help(help: &str, show_effect: bool) -> Option<(&str, &str)> {
 }
 
 impl Ui {
+    /// A tick with the strip of a message on the screen.
+    #[cfg(test)]
+    pub(super) fn show_info(&mut self) {
+        self.clearance.info = 6;
+        self.clearance.strip = [20.; 3];
+        self.hints_changed |= self.clearance.advance(false, self.viewport[1]);
+    }
     pub(crate) fn action_label_y(&self) -> f32 {
         if self.clearance.auto_label > 0 {
             179.
@@ -447,6 +472,7 @@ impl Ui {
         // Effects already draws one column per party member on the top screen.
         if b.mode == 2 && !b.auto {
             self.effect_vitals(b);
+            self.leaving_deck();
             // The effects go down to the foot of the screen.
             self.strip([EDGE - 528, 4, 531], b);
             return;
@@ -519,6 +545,12 @@ impl Ui {
         let lift = self.clearance.info_lift();
         // Below the help, as on the lower screen.
         self.strip([EDGE - 528, FOOT - 40 - lift, 531], b);
+        self.deck(b);
+    }
+
+    /// The commands or the chosen move, with their help.
+    pub(super) fn battle_side(&mut self, b: &Battle) {
+        let lift = self.clearance.info_lift();
         if b.auto {
             return;
         }
@@ -579,29 +611,41 @@ impl Ui {
                     self.hits.push((area, Intent::Key(Pad::A)));
                 }
             }
-        } else if !b.commands.is_empty() {
-            let root = b.mode == 1;
-            if root {
-                self.commands(&b.commands, b.row, true, true);
-            } else {
+        } else if !self.skills_on_portraits && matches!(b.mode, 9 | 11 | 13 | 16 | 17) {
+            // The list is not there yet, and it comes without the commands.
+        } else if !b.menu().is_empty() {
+            let waiting = b.commands.is_empty();
+            let root = b.mode == 1 || waiting;
+            // They stay behind a list, as on the lower screen, where its
+            // rows do not need their place.
+            let rail = root || self.skills_on_portraits;
+            if rail {
+                // The new menu has none chosen until all of them are there.
+                let none = matches!(b.mode, 16 | 17);
+                let row = if none { usize::MAX } else { b.row };
+                self.commands(b.menu(), row, true, root && !waiting);
+            }
+            if !root {
                 self.battle_grid(b);
             }
             // What the move does stays here, away from the cards.
-            let width = if root {
-                command_width(b.commands.len())
+            let width = if rail {
+                command_width(b.menu().len())
             } else {
                 312
             };
             let x = EDGE - width;
-            if !b.help.trim().is_empty() {
-                self.art.sprite(
-                    &mut self.canvas,
-                    "common",
-                    0,
-                    0,
-                    [x, REST - 64 - lift, width, 64],
-                    1.,
-                );
+            if rail || !b.help.trim().is_empty() {
+                self.deck_help(|ui| {
+                    ui.art.sprite(
+                        &mut ui.canvas,
+                        "common",
+                        0,
+                        0,
+                        [x, REST - 64 - lift, width, 64],
+                        1.,
+                    );
+                });
                 for (i, line) in b.help.lines().take(2).enumerate() {
                     if root && b.commands.get(b.row).is_some_and(|c| c == "Flee") {
                         if let Some((prefix, rate)) = line
@@ -641,7 +685,12 @@ impl Ui {
             .saturating_sub(limit - 1)
             .min(b.list.len().saturating_sub(limit));
         let rows = b.list.iter().enumerate().skip(skip).take(limit);
-        let bottom = REST - 70 - self.clearance.info_lift();
+        // Above the commands, where those stay.
+        let bottom = if self.skills_on_portraits {
+            COMMANDS + 6
+        } else {
+            REST - 70
+        } - self.clearance.info_lift();
         let top = bottom - 43 * rows.len() as i32;
         if b.total > rows.len() {
             let first = b.first + skip;
@@ -812,6 +861,68 @@ mod tests {
             assert_eq!(ui.hits.iter().filter(row).count(), 4);
         }
         assert!(patches > 40, "{patches}");
+    }
+
+    #[test]
+    fn the_commands_stay_still_behind_a_list() {
+        let mut ui = Ui::new(None, 1.6).unwrap();
+        ui.skills_on_portraits = true;
+        let mut b = Battle {
+            mode: 1,
+            commands: ["Skill", "Swap", "Flee", "Next"].map(String::from).to_vec(),
+            help: "Use a skill.".into(),
+            ..Default::default()
+        };
+        // The place of the commands, and a mark of where each is.
+        let place = [command_left(4), COMMANDS, 352, 117];
+        let marks = |ui: &Ui| ui.canvas.copy(place);
+        let empty = marks(&ui);
+        ui.battle(&b);
+        let root = marks(&ui);
+        assert!(root != empty);
+        assert!(ui.hits.iter().any(|h| h.1 == Intent::Battle(1)));
+        for mode in [8, 10, 12] {
+            b.mode = mode;
+            let shown: Vec<_> = (0..40)
+                .map(|tick| {
+                    ui.tick = tick;
+                    ui.canvas.wipe([0, 0, 1280, 720]);
+                    ui.hits.clear();
+                    ui.battle(&b);
+                    // The cursor is in the list.
+                    assert!(!ui.hits.iter().any(|h| matches!(h.1, Intent::Battle(_))));
+                    marks(&ui)
+                })
+                .collect();
+            assert!(shown[0] != empty, "{mode}");
+            assert!(shown.iter().all(|s| *s == shown[0]), "{mode}");
+        }
+        // Rows of a list beside the cards end above them.
+        let entry = crate::battle::Entry {
+            rank: 0,
+            name: "Scout".into(),
+            detail: String::new(),
+            id: None,
+            icon: Some(14),
+        };
+        b.list = vec![entry; 6];
+        ui.hits.clear();
+        ui.battle(&b);
+        let rows: Vec<_> = ui
+            .hits
+            .iter()
+            .filter(|h| matches!(h.1, Intent::Move(_)))
+            .collect();
+        assert_eq!(rows.len(), 6);
+        assert!(rows
+            .iter()
+            .all(|(r, _)| r[1] > 160 && r[1] + r[3] <= COMMANDS + 11));
+        // The plain layout has its own list there.
+        ui.skills_on_portraits = false;
+        ui.canvas.wipe([0, 0, 1280, 720]);
+        b.list.clear();
+        ui.battle(&b);
+        assert!(marks(&ui) == empty);
     }
 
     #[test]
@@ -1197,6 +1308,26 @@ mod tests {
     }
 
     #[test]
+    fn the_message_strip_counts_from_when_it_is_on_the_screen() {
+        INFO.set(None);
+        let mut c = Clearance::default();
+        let view = View::Battle(Battle::default());
+        let mut tops = vec![];
+        // As the game draws it: every other tick, from below the screen.
+        let draws = [244., 236., 228., 220., 220.].into_iter().map(Some);
+        for draw in draws.chain([None; 2]) {
+            for now in [draw, None] {
+                INFO.set(now);
+                c.sample(&view, 720);
+                tops.push(c.message_top(720));
+            }
+        }
+        let on = [720, 720, 720, 720, 708, 708, 684, 684, 660, 660, 660, 660];
+        assert_eq!(tops[..12], on);
+        assert_eq!(tops[12..], [720, 720]);
+    }
+
+    #[test]
     fn info_strip_clears_the_partner_and_moves_the_stop_auto_hit() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let auto = Battle {
@@ -1212,9 +1343,13 @@ mod tests {
             let boundary = 720 - height + height * 220 / 240;
             assert!(c.bottom() + 9 < boundary);
             let bottom = c.bottom();
+            ui.battle(&auto);
+            // Once it has come up.
+            ui.tick += 40;
             ui.hits.clear();
             ui.battle(&auto);
-            let at = |y: i32| ui.hit((1175. / 1280., y as f32 / 720.), false);
+            // In the place of B, next to the empty one of A.
+            let at = |y: i32| ui.hit((1070. / 1280., y as f32 / 720.), false);
             assert_eq!(at(bottom - 20), Some(Intent::Key(Pad::B)));
             assert_eq!(at(704), None);
             ui.clearance.info = 0;

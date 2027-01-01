@@ -32,6 +32,9 @@ pub struct Battle {
     pub mode: u32,
     pub row: usize,
     pub commands: Vec<String>,
+    /// The commands while they are only there to be looked at: as the menu of a
+    /// turn comes in, and while one of them opens its list or passes the turn on.
+    pub waiting: Vec<String>,
     pub list: Vec<Entry>,
     pub first: usize,
     pub total: usize,
@@ -711,6 +714,21 @@ fn auto_battle(m: &Memory) -> bool {
 }
 
 impl Battle {
+    /// The commands on the lower screen, whether it takes them or not.
+    pub(crate) fn menu(&self) -> &[String] {
+        if self.commands.is_empty() {
+            &self.waiting
+        } else {
+            &self.commands
+        }
+    }
+
+    /// Nothing can be chosen for a moment, though all of it is there: the turn
+    /// goes on to the next of them, or the items or the words are on their way.
+    fn busy(&self) -> bool {
+        !self.auto && self.actor < 4 && matches!(self.mode, 11 | 13 | 23)
+    }
+
     pub(crate) fn partner_acting(&self) -> bool {
         self.actor == 4
             && (self.mode == 31 || self.auto && self.mode == 32)
@@ -847,6 +865,7 @@ impl Battle {
             actor: actor as usize,
             row: 0,
             commands: Vec::new(),
+            waiting: Vec::new(),
             list: Vec::new(),
             first: 0,
             total: 0,
@@ -889,7 +908,18 @@ impl Battle {
             return Some(b);
         }
         let opening = b.opening_actor().is_some();
-        if b.auto || actor >= 4 || !(opening || matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34 | 35))
+        if opening {
+            // After a summon the keys can still be those of its strip.
+            if let Some(View::Actions(keys)) = crate::game::read_actions(m, true) {
+                if keys.iter().any(|key| key.1 == "Auto") {
+                    b.strip = keys;
+                }
+            }
+        }
+        let busy = b.busy();
+        if b.auto
+            || actor >= 4
+            || !(opening || busy || matches!(mode, 1 | 8 | 10 | 12 | 18 | 19 | 34 | 35))
         {
             return Some(b);
         }
@@ -902,6 +932,13 @@ impl Battle {
         let Some(&command) = commands.get(row) else {
             return Some(b);
         };
+        if opening || busy {
+            b.row = row;
+            b.waiting = commands.iter().map(|s| s.to_string()).collect();
+        }
+        if busy {
+            return Some(b);
+        }
         if opening {
             // Only to be looked at: there is nothing to choose from yet.
             if command == "Skill" {
@@ -968,7 +1005,10 @@ impl Battle {
 /// While the game takes orders. Its keys stay on the lower screen through the
 /// moves and the turn of the enemy too, when none of them does anything.
 fn strip_mode(mode: u32) -> bool {
-    matches!(mode, 1 | 2 | 4 | 8 | 10 | 12 | 13 | 18 | 19 | 34 | 35)
+    matches!(
+        mode,
+        1 | 2 | 4 | 8 | 10 | 11 | 12 | 13 | 18 | 19 | 23 | 34 | 35
+    )
 }
 
 /// What a move would heal, and what it takes. The game works both out for the

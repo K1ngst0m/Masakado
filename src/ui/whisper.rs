@@ -146,8 +146,10 @@ impl Ui {
             return false;
         }
         let [x, y, w, h] = b;
-        // The gray behind the list, until the skill is there.
-        self.rect([x, y, w, h], 0x6f6d6f, 255);
+        // Its place on the paper is dark until the skill is there.
+        let dark = 140. * (1. - look.shown);
+        let [from, wide] = self.whisper_side([x, w]);
+        self.rect([from, y + 2, wide, h - 4], 0, dark as u8);
         // It comes from the teacher's side, beyond the edge of the list.
         let clip = [x, y, 2 * w, h];
         self.popup(
@@ -155,8 +157,6 @@ impl Ui {
             look.away * w as f32,
             |_| look.shown,
             |ui| {
-                ui.rect([x, y, w, h], blend(0xe8e6e8, 0xffffff, look.lit), 255);
-                ui.rules([x + 6, y, w - 12], h, 1);
                 ui.column_row(e, b, false, blend(color, 0x55f51c, look.lit), true);
                 if look.lit > 0. {
                     let alpha = (look.lit * 190.) as u8;

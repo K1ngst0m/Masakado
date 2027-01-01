@@ -166,7 +166,11 @@ impl Squares {
 fn solid(view: &View) -> bool {
     match view {
         View::Camp(c) => !c.targeting(),
-        View::Inventory(_) | View::Challenges(_) | View::Apps(_) | View::PlayLog(_) => true,
+        View::Inventory(_)
+        | View::Challenges(_)
+        | View::Apps(_)
+        | View::PlayLog(_)
+        | View::Difficulty(_) => true,
         _ => false,
     }
 }
@@ -383,6 +387,11 @@ impl Ui {
         }
     }
 
+    /// Whether a part of a page is still there though the game shows nothing.
+    fn rests(&self) -> bool {
+        self.popups.leaving(&self.previous) || self.panel_turn.shows()
+    }
+
     /// Whether the page before is still to be seen, on its way out.
     pub fn leaving(&self) -> bool {
         let fade = &self.fade;
@@ -434,18 +443,17 @@ impl Ui {
         let leaving = self.leaving();
         let squares = self.fade.squares();
         let above = self.fade.held.as_ref().is_some_and(|held| held.above);
-        let live =
-            (self.previous != View::Hidden || self.popups.leaving(&self.previous)).then(|| Sheet {
-                pixels: self.layer(),
-                squares: if above { None } else { squares },
-                zoom: self.canvas.zoom,
-                inset: self.battle_inset(),
-                area: WHOLE,
-                opacity: 1.,
-                revision: self.revision,
-                damage: self.damage.map(|[area]| area),
-                kind: Kind::Page,
-            });
+        let live = (self.previous != View::Hidden || self.rests()).then(|| Sheet {
+            pixels: self.layer(),
+            squares: if above { None } else { squares },
+            zoom: self.canvas.zoom,
+            inset: self.battle_inset(),
+            area: WHOLE,
+            opacity: 1.,
+            revision: self.revision,
+            damage: self.damage.map(|[area]| area),
+            kind: Kind::Page,
+        });
         let held = self.fade.held.as_ref().map(|held| Sheet {
             pixels: &held.pixels,
             squares: if above { squares } else { None },

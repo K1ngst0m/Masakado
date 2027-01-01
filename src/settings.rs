@@ -443,6 +443,7 @@ pub struct Menu {
     pub prefs: Settings,
     pub editor: Option<crate::desktop::bindings::Editor>,
     pub index: usize,
+    first: usize,
     pub confirm: bool,
     pub quit: bool,
     pub interpolation_available: bool,
@@ -514,6 +515,7 @@ impl Menu {
             backups: None,
             editor: None,
             index: 0,
+            first: 0,
             confirm: false,
             quit: false,
             interpolation_available,
@@ -521,6 +523,16 @@ impl Menu {
         }
     }
     pub fn apply(&mut self, command: Command) -> Option<Exit> {
+        let page = self.rows().len();
+        let exit = self.act(command);
+        // A click leaves the list where it is, or the next one would land on
+        // another row.
+        if !matches!(command, Command::Click(..)) || self.rows().len() != page {
+            self.follow();
+        }
+        exit
+    }
+    fn act(&mut self, command: Command) -> Option<Exit> {
         use Command::*;
         if let Some(editor) = &mut self.editor {
             if editor.apply(command, &mut self.prefs.bindings) {
@@ -748,11 +760,60 @@ fn cycle(list: &[&'static str], current: &str, delta: i32) -> &'static str {
 }
 pub const TOP: i32 = 117;
 pub const STEP: i32 = 40;
+/// As many rows fit above the help strip. Longer pages scroll.
+pub const VISIBLE: usize = 12;
+/// Where the rows of a page that scrolls end, and its bar begins.
+pub const BAR: i32 = 722;
 impl Menu {
-    // Fit the system menu above the help strip, retaining the larger
-    // targets on the shorter Camera and Mods pages.
-    pub fn row_height(&self) -> i32 {
-        STEP.min(481 / self.rows().len() as i32)
+    fn last_first(&self) -> usize {
+        self.rows().len().saturating_sub(VISIBLE)
+    }
+    pub fn scrolls(&self) -> bool {
+        self.last_first() > 0
+    }
+    /// The first row on show. The chosen one always is.
+    pub fn first(&self) -> usize {
+        let least = (self.index + 1).saturating_sub(VISIBLE);
+        self.first.clamp(least, self.index).min(self.last_first())
+    }
+    /// Keep a row in view on either side of the chosen one.
+    fn follow(&mut self) {
+        let least = (self.index + 2).saturating_sub(VISIBLE);
+        let most = self.index.saturating_sub(1);
+        self.first = self.first().clamp(least, most).min(self.last_first());
+    }
+    /// Whether the rows of a page are on show, with nothing over them.
+    fn listed(&self) -> bool {
+        !self.confirm && !self.manager.active() && self.editor.is_none() && self.backups.is_none()
+    }
+    /// Move the list by rows, for the wheel and the bar. False if it stays.
+    pub fn scroll(&mut self, by: i32) -> bool {
+        if !self.listed() || !self.scrolls() {
+            return false;
+        }
+        let was = self.first();
+        self.first = (was as i32 + by).clamp(0, self.last_first() as i32) as usize;
+        self.index = self.index.clamp(self.first, self.first + VISIBLE - 1);
+        self.first != was
+    }
+    /// How far a click on the bar moves the list.
+    pub fn bar(&self, x: i32, y: i32) -> Option<i32> {
+        let tall = STEP * VISIBLE as i32;
+        if !self.listed()
+            || !self.scrolls()
+            || !(BAR..753).contains(&x)
+            || !(TOP..TOP + tall).contains(&y)
+        {
+            return None;
+        }
+        Some(match y - TOP {
+            ..=20 => -1,
+            d if d >= tall - 20 => 1,
+            d => {
+                let row = d * self.rows().len() as i32 / tall;
+                row - VISIBLE as i32 / 2 - self.first() as i32
+            }
+        })
     }
     pub fn click(&self, x: i32, y: i32) -> Option<Command> {
         if self.confirm {
@@ -762,11 +823,17 @@ impl Menu {
                 _ => None,
             };
         }
-        let step = self.row_height();
-        if !(55..745).contains(&x) || !(TOP..TOP + step * self.rows().len() as i32).contains(&y) {
+        // The manager's own pages do not scroll.
+        let (first, shown, end) = if self.manager.active() {
+            (0, VISIBLE, 745)
+        } else {
+            let end = if self.scrolls() { BAR } else { 745 };
+            (self.first(), self.rows().len().min(VISIBLE), end)
+        };
+        if !(55..end).contains(&x) || !(TOP..TOP + STEP * shown as i32).contains(&y) {
             return None;
         }
-        let index = ((y - TOP) / step) as usize;
+        let index = first + ((y - TOP) / STEP) as usize;
         let delta = if x < 580 { -1 } else { 1 };
         Some(Command::Click(index, delta))
     }
@@ -808,10 +875,9 @@ mod tests {
             (Row::Dlc, crate::addons::Kind::Dlc),
         ] {
             let idx = MOD_ROWS.iter().position(|r| *r == row).unwrap();
-            menu.apply(
-                menu.click(480, TOP + idx as i32 * menu.row_height() + 10)
-                    .unwrap(),
-            );
+            menu.scroll(1);
+            let y = TOP + (idx - menu.first()) as i32 * STEP;
+            menu.apply(menu.click(480, y + 10).unwrap());
             assert_eq!(menu.manager.content.take(), Some(kind));
         }
     }
@@ -904,8 +970,8 @@ mod tests {
         assert_eq!(Settings::load(data)?, original);
         let mut menu = Menu::new(original, false);
         let idx = ROWS.iter().position(|&r| r == Row::FontRendering).unwrap();
-        let step = menu.row_height();
-        assert!(TOP + step * ROWS.len() as i32 + 7 <= 611);
+        let step = STEP;
+        assert!(TOP + step * VISIBLE as i32 + 7 <= 611);
         let top = TOP + step * idx as i32;
         assert_eq!(menu.click(700, top - 1), Some(Command::Click(idx - 1, 1)));
         assert_eq!(
@@ -1059,6 +1125,78 @@ mod tests {
     }
 
     #[test]
+    fn every_row_of_a_long_page_can_be_reached() {
+        use Command::*;
+        for mods in [false, true] {
+            let mut menu = Menu::new(Settings::default(), true);
+            menu.mods_page = mods;
+            let total = menu.rows().len();
+            assert!(menu.scrolls());
+            // With the keys, twice around and back, one more row is in view.
+            for key in [Next, Previous] {
+                for _ in 0..2 * total {
+                    menu.apply(key);
+                    let (first, i) = (menu.first(), menu.index);
+                    assert!((first..first + VISIBLE).contains(&i));
+                    assert!(i == 0 || i > first);
+                    assert!(i == total - 1 || i + 1 < first + VISIBLE);
+                }
+            }
+            // With the wheel and a click, on the row under the pointer.
+            menu.scroll(-99);
+            assert_eq!(menu.first(), 0);
+            assert!(!menu.scroll(-1));
+            for first in 0..=total - VISIBLE {
+                assert_eq!(menu.first(), first);
+                for line in 0..VISIBLE {
+                    let y = TOP + STEP * line as i32;
+                    for y in [y, y + STEP - 1] {
+                        assert_eq!(menu.click(600, y), Some(Click(first + line, 1)));
+                    }
+                }
+                assert!(menu.click(BAR, TOP + 60).is_none());
+                assert_eq!(menu.scroll(1), first < total - VISIBLE);
+            }
+            // With the bar: its arrows, and where its track is clicked.
+            let end = TOP + STEP * VISIBLE as i32;
+            assert_eq!(menu.bar(735, TOP), Some(-1));
+            assert_eq!(menu.bar(735, end - 1), Some(1));
+            assert_eq!(menu.bar(BAR - 1, TOP), None);
+            menu.scroll(menu.bar(735, TOP + 30).unwrap());
+            assert_eq!(menu.first(), 0);
+            menu.scroll(menu.bar(735, end - 30).unwrap());
+            assert_eq!(menu.first(), total - VISIBLE);
+        }
+    }
+
+    #[test]
+    fn a_click_does_not_move_the_list_under_the_pointer() {
+        let mut menu = Menu::new(Settings::default(), true);
+        menu.scroll(3);
+        let volume = ROWS.iter().position(|&r| r == Row::Volume).unwrap();
+        let last = menu.first() + VISIBLE - 1;
+        for row in [volume, last, menu.first()] {
+            let y = TOP + STEP * (row - 3) as i32 + 5;
+            for _ in 0..3 {
+                let Some(click @ Command::Click(i, _)) = menu.click(650, y) else {
+                    unreachable!()
+                };
+                assert_eq!(i, row);
+                menu.apply(click);
+                menu.confirm = false;
+                if !menu.listed() {
+                    menu.backups = None;
+                    menu.editor = None;
+                }
+                assert_eq!((menu.first(), menu.index), (3, row));
+            }
+        }
+        // Behind a question it stays.
+        menu.confirm = true;
+        assert!(!menu.scroll(1) && menu.bar(735, TOP).is_none());
+    }
+
+    #[test]
     fn confirmation_replaces_the_menu_and_defaults_to_cancel() {
         use Command::*;
         let mut menu = Menu::new(Settings::default(), true);
@@ -1068,7 +1206,7 @@ mod tests {
         assert!(menu.confirm);
         // Pick the underlying row outside the modal button bounds.
         for i in 0..ROWS.len() {
-            let y = TOP + menu.row_height() * i as i32;
+            let y = TOP + STEP * i as i32;
             if !(390..=445).contains(&y) {
                 assert!(menu.click(442, y).is_none());
             }
@@ -1086,7 +1224,7 @@ mod tests {
     #[test]
     fn changes_stop_at_muted_and_unavailable_boundaries() {
         let mut menu = Menu::new(Settings::default(), false);
-        let y = |row| TOP + ROWS.iter().position(|&r| r == row).unwrap() as i32 * menu.row_height();
+        let y = |row| TOP + ROWS.iter().position(|&r| r == row).unwrap() as i32 * STEP;
         let (interpolation, volume) = (y(Row::Interpolation), y(Row::Volume));
         menu.apply(menu.click(700, interpolation).unwrap());
         assert!(menu.prefs.interpolation);

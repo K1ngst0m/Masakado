@@ -672,6 +672,22 @@ fn lesson_marks(
     Some((changed, boosted, blocked))
 }
 
+/// The name of the demon whose level went up, and how many skills it can have.
+pub(crate) fn learner(m: &Memory, l: u32) -> Option<(String, usize)> {
+    let stock = byte(m, reward(m, l)?)?;
+    if stock >= 24 {
+        return None;
+    }
+    let s = ptr(m, 0x43e2ac)?;
+    let id = u32::from(half(m, s + 0x604 * u32::from(stock) + 0x162)?);
+    let (names, n) = table(m, 1, 1, 32)?;
+    if id == 0 || id >= n {
+        return None;
+    }
+    let capacity = 4 + (byte(m, s + 0x982d)? & 0x78).count_ones() as usize;
+    Some((string(m, names + id * 32, 32)?, capacity))
+}
+
 pub fn lesson(m: &Memory) -> Option<View> {
     let l = ptr(m, 0x44dc20)?;
     let stage = m.plain_read32(l + 0x352c)?;
@@ -687,13 +703,8 @@ pub fn lesson(m: &Memory) -> Option<View> {
     let s = ptr(m, 0x43e2ac)?;
     let p = s + 0x604 * u32::from(stock);
     let id = u32::from(half(m, p + 0x162)?);
-    let (names, n) = table(m, 1, 1, 32)?;
-    if id == 0 || id >= n {
-        return None;
-    }
-    let teacher = string(m, names + id * 32, 32)?;
+    let (teacher, capacity) = learner(m, l)?;
     let pupil = Hero::read(m)?.name;
-    let capacity = 4 + (byte(m, s + 0x982d)? & 0x78).count_ones() as usize;
     let mut future = Vec::new();
     let mut learning = false;
     let mut pending = false;

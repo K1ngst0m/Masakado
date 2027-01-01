@@ -75,8 +75,8 @@ impl Ui {
         alignment: &str,
         keys: &[Action],
     ) {
-        self.page(glass::SHEET);
-        self.rect([0, 216, 520, 31], 0, 255);
+        self.sheet_page();
+        self.sheet_head();
         let mut stamp = |id, x, y, w, h| {
             self.art
                 .sprite(&mut self.canvas, "status", 1, id, [x, y, w, h], 1.)
@@ -103,8 +103,7 @@ impl Ui {
             self.iv_name([290, 222, 96, 22], 0xffffff, alignment, 1.);
         }
         self.tab_arrows(keys);
-        self.glass([6, 250, 508, 388]);
-        self.rect([6, 638, 508, 3], 0x262626, 235);
+        self.sheet_paper(glass::BAND[0]);
         if total > 0 {
             self.scroll_track([481, 259, 28, 367], first, 8, total);
         }

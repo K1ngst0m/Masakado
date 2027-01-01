@@ -7,7 +7,9 @@ use std::cmp::Ordering;
 pub(super) const WIDE: i32 = 700;
 const TONE: u32 = 0xf79600;
 const FIRST: i32 = 353;
-const FOOT: i32 = 612;
+const FOOT: i32 = glass::FOOT;
+/// How tall the rows are together.
+const ROWS: i32 = FOOT - FIRST - 1;
 const RIGHT: i32 = 668;
 /// The tabs' row, in lower-screen pixels.
 const TABS: Lower = Lower {
@@ -66,7 +68,7 @@ fn tone(value: u32, base: Option<u32>, plain: u32, on: bool) -> u32 {
 
 impl Ui {
     pub(super) fn gear(&mut self, v: &Shop) {
-        self.page([0, TOP, WIDE, 720 - TOP]);
+        self.sheet_page();
         let cols = Columns::of(v);
         self.rect([0, TOP, WIDE, 22], 0, 255);
         self.gear_tabs(v);
@@ -83,10 +85,10 @@ impl Ui {
         if let Some(worn) = &v.equipped {
             self.gear_row(worn, None, cols, [0, TOP + 23, 33], false);
         }
-        let step = 28.min(252 / v.items.len().max(1) as i32);
-        self.rules([14, FIRST, RIGHT - 14], step, 252 / step);
+        let step = 27.min(ROWS / v.items.len().max(1) as i32);
+        self.rules([14, FIRST, RIGHT - 14], step, ROWS / step);
         self.scroll_track(
-            [RIGHT + 5, FIRST - 1, 24, 252],
+            [RIGHT + 5, FIRST - 1, 24, ROWS],
             v.start,
             v.items.len(),
             v.count,

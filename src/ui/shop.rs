@@ -780,11 +780,15 @@ impl Ui {
                 action.1 = if v.sale { "Sell" } else { "Buy" };
             }
         }
+        if v.tag == "shop_quantity" && v.quote.is_some() {
+            self.keys_under = o.x + Self::total_columns(v.sale)[2] + 92;
+        }
         if v.fitting {
-            self.border_keys([x, y + h, w], &keys);
+            self.border_keys([x, y + h, w], &keys, Slots::All);
         } else {
             self.page_keys([x, y + h, w], &keys);
         }
+        self.keys_under = 0;
         if let Some(q) = v.quote {
             let hung = o.down(first - 44. + 16. * v.row as f32);
             self.popups.counted = Some((hung, q));
@@ -802,10 +806,19 @@ impl Ui {
 
     // What the lower screen leaves out: the most that can change hands, and
     // the money it would leave.
+    /// Where the label of the total is, its width, and where the sum is.
+    fn total_columns(sale: bool) -> [i32; 3] {
+        // The page for possessions is narrow, and its keys need the rest.
+        if sale {
+            [86, 82, 174]
+        } else {
+            [92, 140, 238]
+        }
+    }
+
     fn ware_total(&mut self, o: Lower, y: i32, q: crate::shop::Quote, sale: bool) {
         let x = o.x;
-        // The page for possessions is narrow, and its keys need the rest.
-        let [label_x, label_w, left_x] = if sale { [86, 82, 174] } else { [92, 140, 238] };
+        let [label_x, label_w, left_x] = Self::total_columns(sale);
         self.rect([x, y, left_x + 92, 34], INK, 235);
         self.iv_name(
             [x + 10, y + 6, 80, 22],

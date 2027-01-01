@@ -219,6 +219,10 @@ impl Ui {
             }
         }
     }
+    /// Those of a demon that has fallen.
+    pub(super) fn dark_eye(&mut self, species: u16, b: Box2) {
+        self.eye_in(species, b, [FALLEN; 3], 1.);
+    }
     pub(super) fn unit_eye(&mut self, h: &Hero, b: Box2) {
         self.unit_eye_at(h, b, 1.)
     }
@@ -229,18 +233,21 @@ impl Ui {
             h.tint(self.conditions.visible)
         };
         if let Some(tone) = tone {
-            self.eye.fill(tiny_skia::Color::TRANSPARENT);
-            let area = [0, 0, self.eye.width() as i32, self.eye.height() as i32];
-            self.art.eye(&mut self.eye, h.species, area, 1.);
-            for p in self.eye.data_mut().chunks_exact_mut(4) {
-                for (c, weight) in p[..3].iter_mut().zip(tone) {
-                    *c = ((u16::from(*c) * u16::from(weight) + 127) / 255) as u8;
-                }
-            }
-            crate::iv_art::blit(&mut self.canvas, &self.eye, b, opacity);
+            self.eye_in(h.species, b, tone, opacity);
         } else {
             self.art.eye(&mut self.canvas, h.species, b, opacity);
         }
+    }
+    fn eye_in(&mut self, species: u16, b: Box2, tone: [u8; 3], opacity: f32) {
+        self.eye.fill(tiny_skia::Color::TRANSPARENT);
+        let area = [0, 0, self.eye.width() as i32, self.eye.height() as i32];
+        self.art.eye(&mut self.eye, species, area, 1.);
+        for p in self.eye.data_mut().chunks_exact_mut(4) {
+            for (c, weight) in p[..3].iter_mut().zip(tone) {
+                *c = ((u16::from(*c) * u16::from(weight) + 127) / 255) as u8;
+            }
+        }
+        crate::iv_art::blit(&mut self.canvas, &self.eye, b, opacity);
     }
     pub(super) fn roster_card(
         &mut self,

@@ -31,7 +31,51 @@ pub(crate) struct Piece {
     pub adds: bool,
 }
 
+/// Where the page beside a portrait begins.
+const PAGE: f32 = 216.;
+
 impl Piece {
+    /// What of it is outside a page that ends at `edge`. That one is of glass,
+    /// and this would show between the cards.
+    fn beside(&self, edge: f32) -> impl Iterator<Item = Self> {
+        let [l, t, r, b] = self.area;
+        [[l, t, r, b.min(PAGE)], [l.max(edge), t.max(PAGE), r, b]]
+            .map(|part| self.cut(part))
+            .into_iter()
+            .flatten()
+    }
+
+    fn cut(&self, part: [f32; 4]) -> Option<Self> {
+        if part[2] <= part[0] || part[3] <= part[1] {
+            return None;
+        }
+        let [l, t, r, b] = self.area;
+        let u = |x: f32| (x - l) / (r - l);
+        let v = |y: f32| (y - t) / (b - t);
+        let mix = |a: f32, b: f32, part: f32| a + (b - a) * part;
+        let tint = |x: f32, y: f32| {
+            std::array::from_fn(|c| {
+                let [a, b, d, e] = self.colors.map(|color| color[c]);
+                mix(mix(a, b, u(x)), mix(d, e, u(x)), v(y))
+            })
+        };
+        let [x, y, right, end] = part;
+        Some(Self {
+            area: part,
+            from: self.from.map(|(sheet, [l, t, r, b])| {
+                let from = [
+                    mix(l, r, u(x)),
+                    mix(t, b, v(y)),
+                    mix(l, r, u(right)),
+                    mix(t, b, v(end)),
+                ];
+                (sheet, from)
+            }),
+            colors: [tint(x, y), tint(right, y), tint(x, end), tint(right, end)],
+            adds: self.adds,
+        })
+    }
+
     /// The dark cell a change is shown in, while there is none.
     fn is_empty_cell(&self, all: &[Self]) -> bool {
         // Its left side is cut while it slides in.
@@ -99,15 +143,20 @@ impl Ui {
     /// Before each frame of the game.
     pub(crate) fn watch_bars(&mut self, view: &View) {
         self.step_allot(view);
+        self.step_dismissal(view);
         let page = match view {
             View::Shop(v) => v.fitting || v.equipment,
             View::Lesson(_) => scene::growth_sheet(view),
-            // The Compendium and fusion keep the game's own.
-            View::Book(_) | View::Mido(_) => false,
             // On its way out it still has them.
             View::RosterExit { sheet, .. } => sheet.plain(),
             _ => scene::sheet(view),
         };
+        let framed = match view {
+            View::Shop(v) => v.equipment,
+            View::RosterExit { .. } => true,
+            _ => scene::sheet(view),
+        };
+        crate::projection::frame(framed.then_some(self.viewport[1]));
         let on = page && self.art.has_bars();
         WATCH.with_borrow_mut(|w| {
             w.on = on;
@@ -151,14 +200,22 @@ impl Ui {
     /// goes first, as the others are behind it.
     pub(super) fn draw_bars(&mut self) {
         let zoom = self.canvas.zoom;
+        let page = self.stock_edge();
         let spare = match &self.previous {
             View::Shop(v) => v.equipment,
-            View::Lesson(_) => true,
+            View::Lesson(_) | View::Mido(_) | View::Book(_) => true,
             _ => false,
         };
         let (bars, left) = match &self.bars_gone {
             Some((_, gone)) => (gone, self.bars_left),
             None => (&self.bars, 1.),
+        };
+        let clear: Vec<_>;
+        let bars = if let Some(edge) = page {
+            clear = bars.iter().flat_map(|p| p.beside(edge)).collect();
+            &clear
+        } else {
+            bars
         };
         // What only lights the others goes over all of them.
         let (lights, solid): (Vec<_>, Vec<_>) = bars.iter().rev().partition(|p| p.adds);
@@ -340,6 +397,29 @@ mod tests {
             }
             assert!((sum - 8. * wide).abs() < 1., "{wide} {sum}");
         }
+    }
+
+    #[test]
+    fn a_page_of_glass_hides_what_is_behind_it() {
+        let ramp = [[0., 0., 0., 1.], [1.; 4], [0., 0., 0., 1.], [1.; 4]];
+        let piece = Piece {
+            area: [100., 206., 300., 226.],
+            from: Some((0, [0., 0., 100., 10.])),
+            colors: ramp,
+            adds: false,
+        };
+        let parts: Vec<_> = piece.beside(200.).collect();
+        assert_eq!(parts[0].area, [100., 206., 300., 216.]);
+        assert_eq!(parts[0].from, Some((0, [0., 0., 100., 5.])));
+        assert_eq!(parts[1].area, [200., 216., 300., 226.]);
+        assert_eq!(parts[1].from, Some((0, [50., 5., 100., 10.])));
+        assert_eq!(parts[1].colors.map(|c| c[0]), [0.5, 1., 0.5, 1.]);
+        // One above the page stays as it is.
+        let above = Piece {
+            area: [0., 100., 50., 120.],
+            ..piece
+        };
+        assert_eq!(above.beside(520.).collect::<Vec<_>>(), [above.clone()]);
     }
 
     #[test]

@@ -673,12 +673,12 @@ mod tests {
         assert_eq!(at(&ui, 21., 305.), None);
         assert_eq!(at(&ui, 21., 336.), None);
         assert_eq!(at(&ui, 21., 355.), Some(Intent::Move(1)));
-        assert_eq!(at(&ui, 11., 569.), None);
-        assert_eq!(at(&ui, 11., 570.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 11., 560.), None);
+        assert_eq!(at(&ui, 11., 561.), Some(Intent::Move(10)));
         assert_eq!(at(&ui, 668., 580.), None);
         assert_eq!(at(&ui, 667., 580.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 516., 605.), Some(Intent::Move(10)));
-        assert_eq!(at(&ui, 516., 606.), None);
+        assert_eq!(at(&ui, 516., 595.), Some(Intent::Move(10)));
+        assert_eq!(at(&ui, 516., 596.), None);
         // Nothing lies in the way of the light, which is painted by itself:
         // once it has gone all the way along, the page is as it was.
         for (n, len) in [10, 4].into_iter().enumerate() {

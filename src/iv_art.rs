@@ -579,7 +579,7 @@ impl Atlas {
                         continue;
                     }
                     if bank == "fusion"
-                        && !matches!(index, 90 | 91 | 494 | 495 | 497 | 498 | 518 | 521 | 522 | 524 | 528..=530 | 533..=535 | 537 | 541..=543)
+                        && !matches!(index, 84 | 86 | 89..=91 | 101 | 102 | 143..=145 | 148 | 149 | 156 | 160 | 224..=226 | 233..=235 | 365 | 470 | 494 | 495 | 497 | 498 | 518 | 521 | 522 | 524 | 528..=530 | 533..=535 | 537 | 541..=543)
                     {
                         continue;
                     }
@@ -865,6 +865,8 @@ impl Atlas {
             ("Lower Body", 52),
             ("Accessory", 53),
             ("Status", 54),
+            ("Party", 55),
+            ("Analyze", 56),
             ("Quest", 59),
             ("Main", 59),
             ("Challenge", 62),
@@ -874,13 +876,14 @@ impl Atlas {
             ("Register", 69),
             ("Search", 66),
             ("Special", 67),
-            ("Fusion", 37),
+            ("Fusion", 208),
             ("Talk", 78),
             ("Burroughs", 72),
             ("Save", 73),
             ("Load", 74),
             ("App", 57),
             ("StreetPass", 253),
+            ("Difficulty", 241),
             ("Play Log", 77),
             ("Expendable", 39),
             ("Relic", 40),
@@ -945,7 +948,7 @@ impl Atlas {
             (false, "Quest") => [144, 187],
             (false, "Challenge") => [148, 191],
             (false, "StreetPass") => [255, 256],
-            (false, "Register") => return self.command_icon(label, battle, bank, id),
+            (false, "Difficulty") => [243, 244],
             _ => [id + 86, id + 129],
         };
         self.captions.insert((label, battle), pair);

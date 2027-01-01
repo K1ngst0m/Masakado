@@ -1,32 +1,37 @@
 use super::*;
 impl Ui {
     pub(super) fn sheet_label(&mut self, title: &str) {
-        self.page(glass::SHEET);
-        self.rect([0, 216, 520, 31], 0, 255);
+        self.sheet_page();
+        self.sheet_head();
         self.iv_title([0, 221, 520, 22], 0xffa000, title);
-        self.glass([0, 247, 520, 365]);
+        self.sheet_paper(glass::FOOT);
     }
 
     pub(super) fn learnable(&mut self, future: &[Option<u16>]) {
-        self.rect([0, 538, 520, 26], 0xffa400, 255);
-        self.iv_title([0, 540, 520, 22], 0, "Learnable Skills");
-        self.art
-            .sprite(&mut self.canvas, "common", 0, 0, [0, 564, 520, 38], 1.);
+        let top = glass::FOOT - 64;
+        self.rect([0, top, 520, 26], 0xffa400, 255);
+        self.iv_title([0, top + 2, 520, 22], 0, "Learnable Skills");
         if future.is_empty() {
-            self.iv_name([16, 572, 480, 22], 0, "None", 0.);
+            self.iv_name([16, top + 34, 480, 22], 0, "None", 0.);
         }
         for (i, icon) in future.iter().enumerate() {
             let x = 9 + 64 * i as i32;
             if let Some(icon) = icon {
-                self.art
-                    .sprite(&mut self.canvas, "icon", 1, *icon, [x, 569, 28, 28], 1.);
+                self.art.sprite(
+                    &mut self.canvas,
+                    "icon",
+                    1,
+                    *icon,
+                    [x, top + 31, 28, 28],
+                    1.,
+                );
             }
-            self.iv_text([x + 31, 569, 24, 28], 0, "?", 0.5);
+            self.iv_text([x + 31, top + 31, 24, 28], 0, "?", 0.5);
         }
     }
 
     pub(super) fn sheet_sort(&mut self, labels: &[&str], row: usize) {
-        self.sort_over([0, 247, 520, 367], labels, row);
+        self.sort_over([0, 247, 520, glass::FOOT - 247], labels, row);
     }
     pub(super) fn sort_over(&mut self, area: Box2, labels: &[&str], row: usize) {
         let [x, y, w, _] = area;
@@ -60,7 +65,13 @@ impl Ui {
         let settled = level >= (2 * labels.len() as u32 + 6).min(popup::Popups::UNFOLD);
         let level = level as f32;
         let shown = |y: f32| popup::dropped(level, top as f32, step as f32, labels.len(), y);
-        self.rect(shade, 0, (154. * (level / 4.).min(1.)) as u8);
+        let dark = (154. * (level / 4.).min(1.)) as u8;
+        // What Mido found is in two parts, with the scene between them.
+        if self.foot.is_some() || matches!(self.previous, View::Mido(_)) {
+            self.darken(shade, dark);
+        } else {
+            self.rect(shade, 0, dark);
+        }
         let rows = step * labels.len() as i32;
         let all = [
             x - fit(12),
@@ -115,38 +126,47 @@ impl Ui {
     /// Under a sheet the box has the sheet's last line above it. With the
     /// backdrop behind them its sides show some of that.
     fn footer_at(&mut self, wide: i32, sheet: bool, lines: &[String; 2], keys: &[Action]) {
-        self.footer_box(wide, sheet, lines);
+        // A page on its way in has nothing to say yet. On its way out it
+        // still has the box.
+        let empty = self.foot.is_some()
+            && !matches!(self.previous, View::RosterExit { .. })
+            && keys.is_empty()
+            && lines.iter().all(String::is_empty);
+        if sheet || !empty {
+            self.footer_box(wide, sheet, lines);
+        }
         self.footer_keys(wide, keys);
     }
     pub(super) fn footer_box(&mut self, wide: i32, sheet: bool, lines: &[String; 2]) {
-        let bare = self.bare.is_some();
-        let (side, indent) = match wide {
-            _ if !bare => (0, 9),
-            520 => (6, 16),
-            _ => (9, 21),
+        let (indent, top) = if self.foot.is_some() {
+            self.band_paper(wide);
+            (17, glass::FOOT)
+        } else {
+            self.help_paper([0, 612, wide, 60]);
+            (9, 612)
         };
-        self.help_paper([side, 612, wide - 2 * side, 60]);
         if sheet {
-            self.rect([0, 612, wide, 3], 0x262626, 235);
+            self.rect([0, top, wide, 3], 0x262626, 235);
         }
         for (i, s) in lines.iter().enumerate() {
-            let x = side + indent;
             self.iv_text(
-                [x, 616 + 26 * i as i32, wide - 7 - side - x, 26],
+                [indent, top + 4 + 26 * i as i32, wide - 7 - indent, 26],
                 0x201e20,
                 s,
                 0.,
             );
         }
     }
-    /// In frames only where the backdrop is behind them.
+    /// On the band of a page that is on the scene.
     pub(super) fn footer_keys(&mut self, wide: i32, keys: &[Action]) {
-        self.framed = self.bare.is_some().then_some(0);
         // The lower screen always has Back and OK among them.
         let all = std::mem::replace(&mut self.all_keys, true);
-        self.actions_at(keys, wide - 5, 676);
+        if self.foot.is_some() {
+            self.band_keys(wide, keys);
+        } else {
+            self.actions_at(keys, wide - 5, 676);
+        }
         self.all_keys = all;
-        self.framed = None;
     }
     pub(super) fn skills(&mut self, v: &crate::camp::Skills) {
         if self.turn_skills(v) {
@@ -165,10 +185,10 @@ impl Ui {
         self.sheet_label(if v.have { "SKILLS" } else { "Skill" });
         let demon = v.have && v.list.first().is_some_and(|s| s.caster.species != 0);
         let (eye, step, right) = if v.have {
-            (0, if demon { 36 } else { 45 }, 510)
+            (0, if demon { 35 } else { 43 }, 510)
         } else {
-            self.scroll_track([492, 255, 24, 349], v.start, v.list.len(), v.count);
-            (67, 33, 490)
+            self.scroll_track([492, 255, 24, 335], v.start, v.list.len(), v.count);
+            (67, 31, 490)
         };
         if demon {
             self.learnable(&v.future);
@@ -176,7 +196,7 @@ impl Ui {
         self.rules(
             [14, 249, right - 14],
             step,
-            if demon { 8 } else { 360 / step },
+            if demon { 8 } else { 346 / step },
         );
         // No row is raised behind the box that sorts them.
         let up = v.sort.is_none().then_some(v.row);

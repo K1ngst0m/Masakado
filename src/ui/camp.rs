@@ -173,6 +173,7 @@ impl Ui {
                 | View::Challenges(_)
                 | View::Apps(_)
                 | View::PlayLog(_)
+                | View::Difficulty(_)
         ) {
             if let Some(bg) = &self.panel.full {
                 return bg;
@@ -232,7 +233,8 @@ impl Ui {
             | View::Inventory(_)
             | View::Challenges(_)
             | View::Apps(_)
-            | View::PlayLog(_) => {
+            | View::PlayLog(_)
+            | View::Difficulty(_) => {
                 let sized = &self.panel.sized;
                 if (full.width(), full.height()) != (sized.width(), sized.height()) {
                     *full = sized.clone();
@@ -328,7 +330,7 @@ impl Ui {
     pub(super) fn camp(&mut self, c: &Camp) {
         if super::tabs::is_tab(c)
             && self.tabs.changing()
-            && self.turn_tabs(&crate::status::Status::recipients(c))
+            && self.turn_tabs(&View::Status(crate::status::Status::recipients(c)))
         {
             if c.keys.is_empty() || c.target_opening() {
                 self.hits.clear();
@@ -702,7 +704,7 @@ impl Ui {
         if matches!(self.previous, View::Camp(_)) {
             // Every key of the lower screen, in its frames.
             self.key_rise = self.zoom.risen(self.tick);
-            self.framed_strip(keys_area(keys), keys);
+            self.wide_keys(KEYS, keys);
             self.key_rise = None;
         } else {
             self.actions_at(keys, 1238, 677);
@@ -710,11 +712,8 @@ impl Ui {
     }
 }
 
-/// Where the keys of Camp are, no wider than they need to be.
-fn keys_area(keys: &[Action]) -> [i32; 3] {
-    let wide = 176 * keys.len().min(6) as i32;
-    [1240 - wide, 676, wide]
-}
+/// Where the keys of Camp are, as wide as the help above them.
+const KEYS: [i32; 3] = [42, 676, 1196];
 
 /// Where a line of help starts in its box, clear of the rules at both edges.
 fn help_line(height: i32, two: bool, i: usize) -> i32 {
@@ -912,12 +911,11 @@ pub(crate) mod tests {
                 assert!(ui.damage.is_none());
                 assert!(ui.layer().data() == partial.data(), "{phase} {compact} {n}");
             }
-            // The page is solid down to its last corner.
-            let wide = ui.canvas.width() as usize;
-            let rows = ui.canvas.data().chunks_exact(4 * wide).skip(216);
-            for row in rows {
-                assert!(row[..4 * 520].chunks_exact(4).all(|p| p[3] == 255));
+            // The scene is behind the cards, with nothing in between.
+            for y in [560, 580] {
+                assert_eq!(ui.canvas.pixel(260, y).unwrap().alpha(), 0);
             }
+            assert!(ui.openings().is_none() && ui.over_scene());
         }
     }
 

@@ -103,6 +103,7 @@ impl Desktop {
         let mut pix = crate::ui::Canvas::new();
         let mut dirty = true;
         let mut held = [false; 2];
+        let mut wheel = 0.;
         let mut shown = None;
         log::debug!("Settings opened");
         loop {
@@ -288,9 +289,20 @@ impl Desktop {
                         b.click(x, y)
                     } else if let Some(editor) = &menu.editor {
                         editor.click(x, y)
+                    } else if let Some(by) = menu.bar(x, y) {
+                        dirty |= menu.scroll(by);
+                        None
                     } else {
                         menu.click(x, y)
                     }
+                }
+                Event::MouseWheel { y, .. } => {
+                    // A touch pad sends parts of a notch.
+                    wheel -= 2. * y;
+                    let rows = wheel.trunc();
+                    wheel -= rows;
+                    dirty |= menu.scroll(rows as i32);
+                    None
                 }
                 Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => {
                     self.connect();

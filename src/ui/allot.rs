@@ -6,7 +6,7 @@ use super::*;
 use crate::pages::Level;
 
 /// Ticks they take to come in, and to go.
-const IN: u8 = 10;
+pub(super) const IN: u8 = 10;
 /// What the game draws is on its screen this many ticks later.
 const LATER: u8 = 2;
 /// The points left stand beside his name, where the App Points come next.
@@ -67,7 +67,7 @@ impl Allot {
 }
 
 /// Quick at first, and slower to its place, like the bars of the game.
-fn ease(at: u8) -> f32 {
+pub(super) fn ease(at: u8) -> f32 {
     let rest = 1. - f32::from(at) / f32::from(IN);
     1. - rest * rest
 }
@@ -120,7 +120,7 @@ impl Ui {
             let y = (line + (own.y(240.) - line - 46) / 2).min(676);
             let down = ((1. - part) * 70.).round() as i32;
             let [l, r] = [204., 398.].map(|x| own.x(x));
-            self.border_keys([l, y + down, r - l], &v.keys);
+            self.border_keys([l, y + down, r - l], &v.keys, Slots::Four);
         }
         if self.allot.row < IN {
             self.hits.clear();
@@ -128,8 +128,8 @@ impl Ui {
         self.allot.last = Some(v);
     }
 
-    /// Under his face, and above the question.
-    pub(super) fn points_answers(&mut self, rows: &[String], row: usize) {
+    /// Under the face on the page, and above the question.
+    pub(super) fn page_answers(&mut self, rows: &[String], row: usize) {
         let (w, step) = (270, 50);
         let end = Own(self.viewport[1]).y(180.) - 14;
         let labels: Vec<_> = rows.iter().map(|s| vec![s.as_str()]).collect();

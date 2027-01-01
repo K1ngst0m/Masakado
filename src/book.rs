@@ -10,7 +10,11 @@ use zakuro_core::{memory::Memory, services::hid::PadState as Pad};
 pub struct Row {
     pub demon: Demon,
     pub price: Option<u32>,
+    /// HP and MP, which Analyze has in place of the cost.
+    pub vitals: Option<[u32; 2]>,
     pub old: u32,
+    /// Its level is higher than the one on record.
+    pub grown: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Book {
@@ -28,6 +32,7 @@ pub struct Book {
     pub keys: Vec<Action>,
     /// Ticks since it was left for Mido, if it was.
     pub away: Option<u8>,
+    pub turn: Option<crate::status::Turn>,
 }
 fn window(count: u32, first: u32, row: u32) -> Option<u32> {
     let visible = count.checked_sub(first)?.min(10);
@@ -40,7 +45,50 @@ fn quote(value: &str) -> Option<u32> {
     }
     digits.parse().ok()
 }
+/// What the list is doing, in the numbers of the Compendium, and whether it is
+/// that of Analyze in Camp. The game has one class for each of the two.
+pub(crate) fn phase(m: &Memory, p: u32) -> Option<(u32, bool)> {
+    let updated = crate::game::updated_tables(m);
+    let [book, analyze] = if updated {
+        [0x4223cc, 0x422400]
+    } else {
+        [0x422014, 0x422048]
+    };
+    let phase = m.plain_read32(p + 0x14)?;
+    match m.plain_read32(p)? {
+        class if class == book => Some((phase, false)),
+        class if class == analyze => Some((
+            match phase {
+                0..=2 => phase,
+                // Sort, a tab of one demon, back from that, and out of here.
+                3 => 6,
+                4 => 9,
+                5 => 10,
+                6..=8 => phase + 5,
+                _ => return None,
+            },
+            true,
+        )),
+        _ => None,
+    }
+}
+
+/// HP and MP as Analyze has them, from the record of the demon.
+fn vitals(m: &Memory, id: u16) -> Option<[u32; 2]> {
+    let (base, n) = crate::pages::table(m, 0, 1, 168)?;
+    let at = base + u32::from(id) * 168;
+    if u32::from(id) >= n || half(m, at)? != id {
+        return None;
+    }
+    Some([m.plain_read32(at + 4)?, m.plain_read32(at + 8)?])
+}
+
 impl Book {
+    /// Whether it is the list of Analyze, where nothing is for sale.
+    pub fn analyzes(&self) -> bool {
+        self.title == "Analyze"
+    }
+
     pub fn movement(&self, to: usize) -> Option<(usize, usize)> {
         if !self.menu.is_empty() {
             (to < self.menu.len()).then_some((self.focus, to))
@@ -55,16 +103,7 @@ impl Book {
     pub fn read(m: &Memory) -> Option<Self> {
         let p = ptr(m, ptr(m, 0x43da10)? + 0x18)?;
         let w = |off| m.plain_read32(p + off);
-        if w(0)?
-            != if crate::game::updated_tables(m) {
-                0x4223cc
-            } else {
-                0x422014
-            }
-        {
-            return None;
-        }
-        let phase = w(0x14)?;
+        let (phase, analyze) = phase(m, p)?;
         if !matches!(phase, 2..=8 | 10..=13) || !matches!(w(0x30)?, 6 | 7) {
             return None;
         }
@@ -76,9 +115,10 @@ impl Book {
             return None;
         }
         let s = ptr(m, 0x43e2ac)?;
-        let reg = byte(m, p + 0x5a4)? == 1;
+        let reg = !analyze && byte(m, p + 0x5a4)? == 1;
         let current = reg && byte(m, p + 0x5a5)? == 1;
         let (tag, title) = match (reg, current) {
+            _ if analyze => ("book", "Analyze"),
             (false, _) => ("book", "Demon Compendium"),
             (true, true) => ("register", "Register   /   Current stock"),
             (true, false) => ("registered", "Register   /   Previous entry"),
@@ -103,7 +143,14 @@ impl Book {
             } else {
                 Some(old)
             };
-            rows.push(Row { demon, price, old });
+            let grown = current && demon.level > byte(m, at + 12)?;
+            rows.push(Row {
+                demon,
+                price,
+                vitals: if analyze { vitals(m, id) } else { None },
+                old,
+                grown,
+            });
         }
         let help = crate::status::normal_attack_help(m);
         let mut page = Self {
@@ -119,6 +166,7 @@ impl Book {
             help,
             keys,
             away: matches!(phase, 11..=13).then_some(0),
+            turn: None,
             money: m.plain_read32(s + 0x8c)?,
         };
         match phase {
@@ -129,13 +177,17 @@ impl Book {
                 let z = ptr(m, 0x43dd24)?;
                 let root = ptr(m, 0x43da2c)?;
                 let cursor = m.plain_read32(z + 0x7a8)?;
-                if m.plain_read32(z + 0x798)? != 4 || cursor >= 4 {
+                let orders: &[&str] = if analyze {
+                    &["Race", "Level", "HP", "MP", "Alphabetic"]
+                } else {
+                    &["Race", "Level", "Price", "Alphabetic"]
+                };
+                let count = orders.len() as u32;
+                if m.plain_read32(z + 0x798)? != count || cursor >= count {
                     return None;
                 }
                 page.focus = cursor as usize;
-                page.menu = ["Race", "Level", "Price", "Alphabetic"]
-                    .map(String::from)
-                    .to_vec();
+                page.menu = orders.iter().map(|s| s.to_string()).collect();
                 page.help = [0x4d0, 0x510].map(|o| string(m, root + o, 64).unwrap_or_default());
                 page.tag = "book_sort";
                 page.caption = "Sort";

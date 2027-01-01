@@ -122,7 +122,8 @@ impl Fusion {
                     sort: phase == 14,
                 }
             }
-            15 | 16 | 19 => {
+            // 16 hands a skill down, 17 takes it back, and 18 the last one.
+            15..=19 => {
                 // Special fusion bypasses the pair grid. The normal cursor and
                 // its count can both survive the switch to a special recipe.
                 let result = if w(0x420)? == 1 {
@@ -295,7 +296,7 @@ mod tests {
                 })
             })
         };
-        for phase in [15, 16, 19] {
+        for phase in 15..=19 {
             for count in [0, 1] {
                 assert_eq!(
                     read(phase, count, 331),

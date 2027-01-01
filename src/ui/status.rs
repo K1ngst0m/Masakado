@@ -1,3 +1,4 @@
+use super::allot::{ease, IN};
 use super::care::Shine;
 use super::*;
 use crate::{
@@ -9,15 +10,16 @@ use crate::{
 // Status sprite 26/1000 runs continuously while browsing History, including
 // cursor moves. Its additive light is visible three display ticks later.
 pub(super) fn history_intensity(view: &View, m: &zakuro_core::memory::Memory) -> Option<f32> {
-    let View::Status(Status {
-        content:
-            Content::History {
-                entries,
-                sort: None,
-                ..
-            },
+    let page = match view {
+        View::Status(v) => v,
+        View::Mido(v) => v.agreed.as_deref()?,
+        _ => return None,
+    };
+    let Content::History {
+        entries,
+        sort: None,
         ..
-    }) = view
+    } = &page.content
     else {
         return None;
     };
@@ -31,66 +33,84 @@ pub(super) fn history_intensity(view: &View, m: &zakuro_core::memory::Memory) ->
     Some(f32::from_bits(m.plain_read32(h + 0x160)?))
 }
 
-/// The answers over the stock. They come in from the right, slowing down,
-/// and leave to the left.
+/// The stock on its way out while the game asks whether to delete a demon, and
+/// back in once it is answered. The page is the demon's own in the meantime.
 #[derive(Default)]
-pub(super) struct Question {
-    last: Option<(Vec<String>, usize)>,
-    open: bool,
-    since: u64,
+pub(super) struct Dismissal {
+    /// Steps it is out, and those the plates of the demon are in its place.
+    at: u8,
+    plates: u8,
+    /// Until it may come back. The game's dialogue is closing then.
+    wait: u8,
+    out: bool,
+    asked: bool,
+    /// As it was before the question.
+    stock: Option<Status>,
 }
 
-impl Question {
-    /// Guest display ticks until the box is in its place and has its text,
-    /// until it has its arrow as well, and until it has gone.
-    const THERE: u64 = 17;
-    const READY: u64 = 21;
-    const GONE: u64 = 8;
+impl Dismissal {
+    /// Past the frame of the outermost cards.
+    const WIDE: f32 = 530.;
+    const PLATES: u8 = 12;
+    const WAIT: u8 = 4;
 
     /// Pass every tick. True while there is a step to repaint.
-    pub(super) fn sample(&mut self, view: &View, tick: u64) -> bool {
-        let View::Status(Status {
-            content: Content::Dismiss { answers, .. },
-            row,
-            ..
-        }) = view
-        else {
-            *self = Self::default();
-            return false;
+    fn step(&mut self, view: &View) -> bool {
+        self.out = match view {
+            View::Status(v) => match &v.content {
+                Content::Dismiss { answers, .. } => {
+                    // Without answers it is still ahead, or over.
+                    let open = !answers.is_empty();
+                    self.asked |= open;
+                    open || !self.asked
+                }
+                Content::Roster { .. } => {
+                    self.asked = false;
+                    if v.tag != "delete_demon" {
+                        self.stock = None;
+                    } else if self.stock.as_ref() != Some(v) {
+                        self.stock = Some(v.clone());
+                    }
+                    false
+                }
+                _ => return self.end(),
+            },
+            _ => return self.end(),
         };
-        let open = !answers.is_empty();
-        if open {
-            self.last = Some((answers.clone(), *row));
+        let before = self.at;
+        if self.out {
+            self.wait = Self::WAIT;
+            self.at = (self.at + 1).min(IN);
+            self.plates = (self.plates + 1).min(Self::PLATES);
+        } else if self.wait > 0 {
+            self.wait -= 1;
+        } else {
+            self.at = self.at.saturating_sub(1);
+            self.plates = self.plates.saturating_sub(1);
         }
-        if open != self.open {
-            (self.open, self.since) = (open, tick);
-            return true;
-        }
-        let passed = tick.saturating_sub(self.since);
-        if !open && passed > Self::GONE {
-            return self.last.take().is_some();
-        }
-        self.last.is_some() && passed <= Self::READY
+        self.at != before
     }
 
-    /// Pixels of the lower screen to the right of its place, and how much of
-    /// it shows.
-    fn way(&self, passed: u64) -> (f32, f32) {
-        if self.open {
-            let part = (passed + 1) as f32 / 10.;
-            (rail::to_go(passed as i64), part.min(1.))
+    fn end(&mut self) -> bool {
+        std::mem::take(self).at > 0
+    }
+
+    /// How much of the way it has gone. It slows down at either end.
+    fn part(&self) -> f32 {
+        if self.out {
+            ease(self.at)
         } else {
-            (-40. * passed as f32, 1.)
+            1. - ease(IN - self.at)
         }
     }
 }
 
 fn history_rect(i: usize, first: usize) -> Box2 {
     [
-        3 + (i % 4) as i32 * 122,
-        250 + ((i - first) / 4) as i32 * 40,
-        120,
-        38,
+        8 + (i % 4) as i32 * 121,
+        253 + ((i - first) / 4) as i32 * 38,
+        118,
+        35,
     ]
 }
 
@@ -102,13 +122,13 @@ pub(super) fn left(age: u8) -> usize {
 
 impl Ui {
     fn history_cell(&mut self, b @ [x, y, ..]: Box2, id: u16, times: u16, on: bool) {
-        self.rect(
-            b,
-            if on { 0x73e329 } else { 0xdddddd },
-            if on { 255 } else { 226 },
-        );
+        // A plate with an edge, as nothing but the scene is behind it.
+        let [.., w, h] = b;
+        self.rect(b, if on { 0xd6ff8c } else { 0x5c5c62 }, 255);
+        let face = [x + 2, y + 2, w - 4, h - 4];
+        self.rect(face, if on { 0x73e329 } else { 0xeceaee }, 255);
         self.art
-            .eye(&mut self.canvas, id, [x + 3, y + 3, 64, 32], 1.);
+            .eye(&mut self.canvas, id, [x + 4, y + 3, 58, 29], 1.);
         if on {
             let light = self.history_flash.intensity;
             let mut paint = Paint {
@@ -116,7 +136,7 @@ impl Ui {
                 ..Paint::default()
             };
             paint.set_color_rgba8(123, 240, 41, light);
-            let [x, y, w, h] = place(b, self.canvas.zoom).map(|v| v as f32);
+            let [x, y, w, h] = self.canvas.place(b).map(|v| v as f32);
             self.canvas.fill_rect(
                 Rect::from_xywh(x, y, w, h).unwrap(),
                 &paint,
@@ -124,7 +144,7 @@ impl Ui {
                 None,
             );
         }
-        self.iv_number([x + 69, y + 8, 48, 22], 0, &format!("×{times}"), 1.);
+        self.iv_number([x + 64, y + 7, 46, 22], 0, &format!("×{times}"), 1.);
     }
 
     // The selected cell is opaque. Repaint only that cell while the rest
@@ -186,19 +206,26 @@ impl Ui {
     }
 
     pub(super) fn status(&mut self, v: &Status) {
-        if self.turn_tabs(v) {
+        if self.tabs.changing() && self.turn_tabs(&View::Status(v.clone())) {
             return;
+        }
+        if let Content::Dismiss { answers, .. } = &v.content {
+            return self.dismiss(v, answers);
         }
         self.status_body(v);
         self.status_footer(v);
+        if self.dismissal.at > 0 {
+            self.slide_stock();
+        }
     }
 
     pub(super) fn status_body(&mut self, v: &Status) {
         match &v.content {
             Content::Enemies(grid) => {
-                self.rect([0, 216, 520, 504], 0, 255);
+                self.sheet_page();
+                self.sheet_head();
                 self.iv_name([0, 220, 520, 22], LIME, "Analyze", 0.5);
-                self.silver_paper([0, 247, 520, 365]);
+                self.sheet_paper(glass::FOOT);
                 let n = grid.cells() as i32;
                 let step = (500 / n.max(1)).min(100);
                 for i in 0..n {
@@ -215,26 +242,7 @@ impl Ui {
                     self.hits.push((b, Intent::Enemy(slot)));
                 }
             }
-            Content::Dismiss {
-                slots,
-                grid,
-                answers,
-            } => {
-                // The stock stays, but takes no clicks and has no frame. It
-                // ends at the top edge of the game's dialogue, which has the
-                // question.
-                let first = self.hits.len();
-                self.sheet_roster(slots.iter().map(Option::as_ref), grid);
-                self.hits.truncate(first);
-                self.lit_cards.clear();
-                let bottom = self.dialogue_top();
-                let from = place([0, bottom, 1280, 0], self.canvas.zoom)[1] as usize;
-                let stride = 4 * self.canvas.width() as usize;
-                self.canvas.data_mut()[from * stride..].fill(0);
-                self.page([0, 216, 520, bottom - 216]);
-                self.answer_question(answers, v.row, bottom);
-            }
-            Content::Roster { slots, grid } => {
+            Content::Roster { slots, grid } | Content::Dismiss { slots, grid, .. } => {
                 self.sheet_roster(slots.iter().map(Option::as_ref), grid);
             }
             Content::Skills { entries, .. } | Content::Equipment(entries) => {
@@ -251,9 +259,9 @@ impl Ui {
                 self.tab_arrows(&v.keys);
                 let step = if let Some(icons) = future {
                     self.learnable(icons);
-                    36
+                    35
                 } else {
-                    45
+                    43
                 };
                 // An empty row has a rule on IV's paper, but no cursor or
                 // click target. Analyze may reveal just one move.
@@ -288,15 +296,20 @@ impl Ui {
                 first,
                 sort,
             } => {
-                self.page(glass::SHEET);
-                self.rect([0, 216, 520, 31], 0, 255);
-                self.art
-                    .sprite(&mut self.canvas, "status", 1, 184, [164, 222, 192, 18], 1.);
+                self.sheet_page();
+                self.sheet_head();
+                // As text: the y of the game's picture stands higher than
+                // its other letters.
+                for aside in [0, 1] {
+                    let b = [aside, 221, 519, 22];
+                    let small = ink::Strike::Small;
+                    self.iv_strike(b, 0xffa000, "History", 0.5, small, 1.14);
+                }
                 if sort.is_none() {
                     self.tab_arrows(&v.keys);
                 }
                 self.scroll_track(
-                    [493, 254, 24, 350],
+                    [493, 252, 24, 338],
                     first / 4,
                     9,
                     entries.len().div_ceil(4).max(1),
@@ -335,83 +348,45 @@ impl Ui {
         }
     }
 
-    /// Where the dialogue of the upper screen begins.
-    fn dialogue_top(&self) -> i32 {
-        let h = self.viewport[1];
-        (720 - h) / 2 + (181 * h + 120) / 240
+    pub(super) fn step_dismissal(&mut self, view: &View) {
+        self.hints_changed |= self.dismissal.step(view);
+        let plates = f32::from(self.dismissal.plates) / f32::from(Dismissal::PLATES);
+        crate::projection::spread(plates);
     }
 
-    /// The answers in a box of glass across the whole page.
-    fn answer_question(&mut self, answers: &[String], row: usize, bottom: i32) {
-        const STEP: i32 = 46;
-        const EDGE: i32 = 4;
-        const MARGIN: i32 = 24;
-        let live = !answers.is_empty();
-        let passed = self.tick.saturating_sub(self.question.since);
-        // A still picture has everything in its place.
-        let passed = if live && !self.question.open {
-            u64::MAX
-        } else {
-            passed
-        };
-        let last = self.question.last.clone();
-        let Some((labels, row)) = (if live {
-            Some((answers.to_vec(), row))
-        } else {
-            last
-        }) else {
-            return;
-        };
-        let rows = labels.len() as i32 * STEP;
-        let tall = rows + 2 * (MARGIN + EDGE);
-        let y = (250 + bottom - 50 - tall) / 2;
-        let top = y + EDGE + MARGIN;
-        let (right, part) = if passed == u64::MAX {
-            (0., 1.)
-        } else {
-            self.question.way(passed)
-        };
-        if right <= -320. {
-            return;
-        }
-        let right = right * 520. / 320.;
-        self.popup(
-            [0, y, 520, tall],
-            right,
-            |_| part,
-            |ui| {
-                ui.rect([0, y, 520, tall], 0xffffff, 203);
-                for y in [y, y + tall - EDGE] {
-                    ui.rect([0, y, 520, EDGE], 0, 255);
+    /// The question is in the game's dialogue. The answers go where those of
+    /// a new level are.
+    fn dismiss(&mut self, v: &Status, answers: &[String]) {
+        if self.dismissal.at < IN {
+            let stock = self.dismissal.stock.take();
+            match stock.as_ref().filter(|_| self.dismissal.out) {
+                Some(page) => {
+                    self.status_body(page);
+                    self.status_footer(page);
                 }
-                for (i, label) in labels.iter().enumerate() {
-                    let [bar, middle] = [top + STEP * i as i32, top + STEP * i as i32 + STEP / 2];
-                    if i == row {
-                        ui.rect([0, bar, 520, STEP], 0, 255);
-                        ui.rect([0, bar + STEP - 3, 520, 3], 0x525152, 255);
-                    }
-                    if live && passed >= Question::THERE {
-                        let ink = if i == row {
-                            destinations::GREEN
-                        } else {
-                            0x101010
-                        };
-                        ui.iv_text([104, middle - 18, 400, 34], ink, label, 0.);
-                    }
-                }
-            },
-        );
-        if live {
-            let middle = top + STEP * row as i32 + STEP / 2;
-            if passed >= Question::READY {
-                let at = [70, middle - 13, 13, 24];
-                self.arrow(at, destinations::Motion::Sways);
+                None => self.status_body(v),
             }
-            for i in 0..labels.len() {
-                let bar = [0, top + STEP * i as i32, 520, STEP];
-                self.hits.push((bar, Intent::Choice(i)));
-            }
+            self.dismissal.stock = stock;
+            self.slide_stock();
         }
+        if !answers.is_empty() {
+            self.page_answers(answers, v.row);
+        }
+        // In the last line of the dialogue, before the game's own sign.
+        self.border_keys([700, 674, 440], &v.keys, Slots::Four);
+    }
+
+    /// Where the stock ends that the plates of the demon may be behind. They
+    /// are painted a little later than they move.
+    pub(super) fn stock_edge(&self) -> Option<f32> {
+        let shown = self.dismissal.stock.is_some() && self.dismissal.at < IN;
+        shown.then(|| 520. - self.dismissal.part() * Dismissal::WIDE)
+    }
+
+    fn slide_stock(&mut self) {
+        let gone = self.dismissal.part() * Dismissal::WIDE;
+        self.slide_sheet(gone.round() as usize);
+        self.lit_cards.clear();
     }
 
     fn status_footer(&mut self, v: &Status) {
@@ -419,11 +394,10 @@ impl Ui {
             if v.tag == "lite_place" {
                 self.actions_at(&v.keys, 518, 216);
             }
-        } else if matches!(v.content, Content::Dismiss { .. }) {
-            let y = self.dialogue_top() - 46;
-            let wide = 130 * v.keys.len().min(4) as i32;
-            self.framed_strip([518 - wide, y, wide], &v.keys);
-        } else if matches!(v.content, Content::Profile { .. }) {
+        } else if tabs::bare(v) {
+            self.footer_keys(520, &v.keys);
+        } else if matches!(v.content, Content::History { .. }) {
+            self.history_box(&v.help);
             self.footer_keys(520, &v.keys);
         } else if let Content::Roster { grid, .. } = &v.content {
             let live = self.hits.len();
@@ -459,14 +433,13 @@ impl Ui {
         // What the band between the party and the stock takes.
         let band = if place { 26 } else { 31 };
         // Every card has the same size there, too.
-        let room = if place { 473 } else { 609 } - party_top - band;
+        let room = if place { 473 } else { glass::FOOT - 1 } - party_top - band;
         let limit = if grid.compact { 47 } else { 84 };
         let step = (room / (grid.rows() as i32 + 1)).min(limit);
         let bar = party_top + step - if place { gap } else { 0 };
         let top = party_top + step + band;
         let shown = grid.shown();
-        let end = if place { 474 } else { 720 };
-        self.page([0, 216, 520, end - 216]);
+        self.sheet_page();
         self.sheet_band([216, party_top - 220], "Party", None);
         let n = grid.order.iter().flatten().count();
         self.sheet_band([bar, 27], "Stock", Some((n, usize::from(grid.capacity))));
@@ -689,7 +662,9 @@ mod tests {
             // Back and OK are in the row with the others, held or not.
             assert!(keys.iter().all(|k| ui.hits.iter().any(|hit| hit.1 == *k)));
             assert!(ui.hint_hits.is_empty());
-            let strip = |ui: &Ui| ui.canvas.data()[216 * 1280 * 4..672 * 1280 * 4].to_vec();
+            // Down to the band, which the game takes away by itself.
+            let end = glass::BAND[0] as usize;
+            let strip = |ui: &Ui| ui.canvas.data()[216 * 1280 * 4..end * 1280 * 4].to_vec();
             let old = strip(&ui);
             controls.apply(&v, &mut input, Some(Intent::Roster(Cell::Stock(2))));
             assert_eq!(input.buttons, Pad::RIGHT);
@@ -861,7 +836,7 @@ mod tests {
                 (phase != 4).then_some(Intent::Roster(Cell::Stock(if small { 6 } else { 2 })))
             );
             assert_eq!(
-                at(468., if small { 570. } else { 590. }),
+                at(468., if small { 560. } else { 580. }),
                 (phase != 4).then_some(Intent::Roster(Cell::Stock(if small { 23 } else { 11 })))
             );
             assert_eq!(at(377., 630.), None);
@@ -899,7 +874,7 @@ mod tests {
             });
             grid.recipients = Some(1 << 2);
             ui.update(&view, tick as u64, None);
-            let sy = if compact { 328 } else { 364 };
+            let sy = if compact { 327 } else { 360 };
             let pixel = |x, y| ui.canvas.pixel(x, y).unwrap();
             let green = pixel(272, 254);
             let yellow = pixel(265, sy);
@@ -914,43 +889,42 @@ mod tests {
     }
 
     #[test]
-    fn the_sheet_goes_on_to_the_end_of_the_screen_and_leaves_with_it() {
-        let sheet = swap(8, Cell::Stock(0), false);
-        let below = |ui: &Ui, height: u32| {
-            let shot = ui.capture(
-                &(vec![0; 400 * 240 * 4].into(), 400, 240),
-                1280. / height as f32,
-                1280. / height as f32,
-            );
-            let row = height - 3;
-            (0..1280)
-                .filter(|&x| shot.pixel(x, row).unwrap().red() > 0)
-                .count()
-        };
-        for (aspect, height) in [(5. / 3., 768), (1.6, 800)] {
-            let mut ui = Ui::new(None, aspect).unwrap();
-            ui.update(&sheet, 1, None);
-            assert_eq!(below(&ui, height), 520, "{aspect}");
-            let View::Status(s) = &sheet else {
+    fn the_keys_are_on_the_games_band_and_only_the_scene_is_below_it() {
+        let keys = [
+            Action(Pad::L, "Profile"),
+            Action(Pad::R, "Skill"),
+            Action(Pad::Y, "Zoom out"),
+            Action(Pad::X, "Sort"),
+            Action(Pad::B, "Back"),
+            Action(Pad::A, "OK"),
+        ];
+        let [top, tall] = glass::BAND;
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            let mut view = swap(8, Cell::Stock(0), false);
+            let View::Status(s) = &mut view else {
                 unreachable!()
             };
-            let mut last = 520;
-            for age in 0..12 {
-                let view = View::RosterExit {
-                    sheet: s.clone(),
-                    age,
-                };
-                ui.update(&view, 2 + u64::from(age), None);
-                let now = below(&ui, height);
-                assert!(now <= last, "{age}");
-                last = now;
+            s.keys = keys.to_vec();
+            let mut ui = Ui::new(None, aspect).unwrap();
+            ui.update(&view, 1, None);
+            for Action(key, _) in &keys {
+                let mut own = ui.hits.iter().filter(|hit| hit.1 == Intent::Key(*key));
+                let [x, y, w, h] = own.next().unwrap().0;
+                assert!(x >= 0 && x + w <= 524, "{aspect} {key:?}");
+                assert!(y >= top && y + h <= top + tall);
             }
-            assert_eq!(last, 0);
+            // No backdrop goes on below the canvas either.
+            assert_eq!(ui.sheets().count(), 1);
+            assert!(ui.over_scene());
+            for row in ui
+                .canvas
+                .data()
+                .chunks(4 * 1280)
+                .skip((top + tall) as usize)
+            {
+                assert!(row.iter().all(|&v| v == 0));
+            }
         }
-        // There is no room below it here.
-        let mut ui = Ui::new(None, 16. / 9.).unwrap();
-        ui.update(&sheet, 1, None);
-        assert_eq!(ui.sheets().count(), 1);
     }
 
     #[test]
@@ -978,6 +952,48 @@ mod history_tests {
     use super::*;
 
     #[test]
+    fn the_history_says_whom_the_cursor_is_on_and_shows_the_scene() {
+        let shot = |help: [&str; 2], sort| {
+            let mut ui = Ui::new(None, 1.6).unwrap();
+            let view = View::Status(Status {
+                turn: None,
+                tag: "history",
+                name: String::new(),
+                row: 0,
+                help: help.map(String::from),
+                keys: vec![],
+                content: Content::History {
+                    first: 0,
+                    entries: vec![(17, 1)],
+                    selected: 0,
+                    sort,
+                },
+            });
+            ui.update(&view, 1, None);
+            ui.canvas.clone()
+        };
+        let named = shot(["Raptor    Fuxi", ""], None);
+        let at = |x, y| named.pixel(x, y).unwrap();
+        // Nothing is between the plates and the box.
+        assert_eq!(at(200, 450).alpha(), 0);
+        assert!(at(450, 625).red() > 240);
+        // The race is brown and the name dark.
+        let ink = |area: [u32; 2]| {
+            let spots = (area[0]..area[1]).flat_map(|x| (606..646).map(move |y| (x, y)));
+            let dark = spots.map(|(x, y)| at(x, y)).filter(|p| p.green() < 110);
+            dark.fold([0; 2], |[all, brown], p| {
+                [all + 1, brown + u32::from(p.red() > p.blue() + 60)]
+            })
+        };
+        let [all, brown] = ink([20, 60]);
+        assert!(all > 20 && brown * 2 > all, "{all} {brown}");
+        let other = shot(["Raptor    Angel", ""], None);
+        assert!(other.data() != named.data());
+        let sorted = shot(["Sort by race.", "Or not."], Some(0));
+        assert!(sorted.pixel(450, 625).unwrap().red() > 240);
+    }
+
+    #[test]
     fn history_pulse_repaints_only_the_visible_selection_and_leaves_clicks_intact() {
         let mut ui = Ui::new(None, 1.6).unwrap();
         let page = |selected, sort| {
@@ -997,17 +1013,17 @@ mod history_tests {
             })
         };
         let last = page(39, None);
-        let point = (486. / 1280., 605. / 720.);
+        let point = (486. / 1280., 575. / 720.);
         for t in 1..=4 {
             ui.animation[1] |= ui.history_flash.sample(t, Some(0.8));
             ui.update(&last, t, None);
             assert_eq!(ui.hit(point, false), Some(Intent::History(39)));
             assert_eq!(
-                ui.hit((4. / 1280., 251. / 720.), false),
+                ui.hit((10. / 1280., 255. / 720.), false),
                 Some(Intent::History(4))
             );
         }
-        assert_eq!(ui.damage, Some([[369, 570, 489, 608]]));
+        assert_eq!(ui.damage, Some([[371, 557, 489, 592]]));
         let patched = ui.canvas.clone();
         ui.hints_changed = true;
         ui.update(&last, 5, None);
@@ -1016,8 +1032,8 @@ mod history_tests {
         ui.update(&page(4, None), 6, None);
         assert_eq!(ui.damage, None);
         let pixel = |x, y| &ui.canvas.data()[(y * 1280 + x) * 4..][..3];
-        assert!(pixel(4usize, 251usize)[1] > 240);
-        assert!(pixel(370usize, 571usize)[1] < 230);
+        assert!(pixel(120usize, 258usize)[1] > 220);
+        assert!(pixel(371usize, 575usize)[1] < 120);
         assert!(ui.history_flash.sample(7, None));
         ui.update(&page(4, Some(0)), 7, None);
         assert_ne!(ui.hit(point, false), Some(Intent::History(39)));
@@ -1058,52 +1074,90 @@ mod dismissal_tests {
         })
     }
 
+    fn show(ui: &mut Ui, view: &View, tick: u64) {
+        ui.watch_bars(view);
+        ui.animation[0] |= ui.popups.sample(view, tick);
+        ui.tick = tick;
+        ui.update(view, tick, None);
+    }
+
+    fn roster() -> View {
+        let View::Status(mut page) = question(0, false) else {
+            unreachable!()
+        };
+        let Content::Dismiss {
+            slots, mut grid, ..
+        } = page.content
+        else {
+            unreachable!()
+        };
+        grid.phase = 3;
+        page.keys = vec![Action(Pad::B, "Back"), Action(Pad::A, "OK")];
+        page.tag = "delete_demon";
+        page.content = Content::Roster { slots, grid };
+        View::Status(page)
+    }
+
+    /// The first column of the page beside the portrait that is empty.
+    fn edge(ui: &Ui) -> usize {
+        let row = &ui.canvas.data()[300 * 4 * 1280..][..4 * 560];
+        row.chunks(4).rposition(|p| p[3] != 0).map_or(0, |x| x + 1)
+    }
+
     #[test]
-    fn dismiss_buttons_require_live_answers() {
-        let mut ui = Ui::new(None, 1.6).unwrap();
-        for (i, open) in [false, true, false].into_iter().enumerate() {
-            ui.update(&question(0, open), i as u64 + 1, None);
-            let live: Vec<_> = ui.hits.iter().map(|h| h.1).collect();
-            // Never a card of the stock behind the box.
+    fn only_live_answers_can_be_clicked_and_the_question_stays_free() {
+        for aspect in [1.6, 16. / 9., 21. / 9.] {
+            let mut ui = Ui::new(None, aspect).unwrap();
             let answers = [Intent::Choice(0), Intent::Choice(1)];
-            assert_eq!(live, if open { &answers[..] } else { &[] });
-            let bars: Vec<_> = ui.hits.iter().map(|h| h.0).collect();
-            for (j, [x, y, w, h]) in bars.into_iter().enumerate() {
-                let point = ((x + w / 2) as f32 / 1280., (y + h / 2) as f32 / 720.);
-                assert_eq!(ui.hit(point, false), Some(Intent::Choice(j)));
+            for tick in 1..=60 {
+                let open = (20..40).contains(&tick);
+                show(&mut ui, &question(0, open), tick);
+                let live: Vec<_> = ui.hits.iter().map(|h| h.1).collect();
+                // Never a card of the stock.
+                assert_eq!(live, if open { &answers[..] } else { &[] }, "{tick}");
+                assert!(ui.lit_cards.is_empty());
+                if tick == 39 {
+                    let bars: Vec<_> = ui.hits.iter().map(|h| h.0).collect();
+                    for (j, [x, y, w, h]) in bars.into_iter().enumerate() {
+                        let point = ((x + w / 2) as f32 / 1280., (y + h / 2) as f32 / 720.);
+                        assert_eq!(ui.hit(point, false), Some(Intent::Choice(j)));
+                    }
+                    // Its text is on the left, up to the line of the keys.
+                    for row in ui.canvas.data().chunks(4 * 1280).skip(560) {
+                        assert!(row[..4 * 700].iter().all(|&v| v == 0), "{aspect}");
+                    }
+                }
             }
-            // The game's dialogue is below, and nothing covers it.
-            let from = ui.dialogue_top() as usize * 4 * ui.canvas.width() as usize;
-            assert!(ui.canvas.data()[from..].iter().all(|&v| v == 0));
-            assert!(ui.lit_cards.is_empty());
         }
     }
 
     #[test]
-    fn the_answers_come_from_the_right_and_leave_to_the_left() {
+    fn the_stock_leaves_for_the_question_and_comes_back_after_it() {
         let mut ui = Ui::new(None, 16. / 9.).unwrap();
-        let show = |ui: &mut Ui, open: bool, tick: u64| {
-            let view = question(1, open);
-            ui.hints_changed |= ui.question.sample(&view, tick);
-            ui.tick = tick;
-            ui.update(&view, tick, None);
-            // How much of the lower rule there is at either side.
-            let [_, y, _, h] = [0, (250 + ui.dialogue_top() - 50 + 148) / 2 - 3, 0, 1];
-            let row = &ui.canvas.data()[y as usize * 4 * 1280..][..4 * 520 * h as usize];
-            let dark = |x: usize| row[4 * x..][..3].iter().all(|&v| v < 8);
-            [dark(2), dark(517)]
+        for tick in 1..=3 {
+            show(&mut ui, &roster(), tick);
+        }
+        let full = edge(&ui);
+        assert!(full >= 510);
+        let mut pass = |ticks: std::ops::Range<u64>, view: &View| -> Vec<_> {
+            let step = |tick| {
+                show(&mut ui, view, tick);
+                edge(&ui)
+            };
+            ticks.map(step).collect()
         };
-        let still = show(&mut ui, false, 1);
-        assert_eq!(still, [false; 2]);
-        let coming: Vec<_> = (2..40).map(|tick| show(&mut ui, true, tick)).collect();
-        assert_eq!(coming[14], [false, true]);
-        assert_eq!(coming[30], [true; 2]);
-        assert!(coming.is_sorted_by_key(|side| side[0]));
-        let leaving: Vec<_> = (40..60).map(|tick| show(&mut ui, false, tick)).collect();
-        assert_eq!(leaving[3], [true, false]);
-        assert_eq!(leaving[12], [false; 2]);
-        let before = ui.revision;
-        show(&mut ui, false, 60);
-        assert_eq!(ui.revision, before);
+        let going = pass(4..20, &question(0, false));
+        assert!(going[0] < full && going.is_sorted_by(|a, b| a >= b));
+        assert_eq!(going[IN as usize - 1..], [0; 7]);
+        // It stays away while the answers are up.
+        assert!(pass(20..40, &question(1, true)).iter().all(|&x| x == 0));
+        // The game takes twelve ticks from the answer to its page.
+        let mut back = pass(40..52, &question(1, false));
+        back.extend(pass(52..60, &roster()));
+        assert_eq!(back[..Dismissal::WAIT as usize], [0; 4]);
+        assert!(back.is_sorted() && back[Dismissal::WAIT as usize + 1] > 0);
+        assert_eq!(back.last(), Some(&full));
+        assert_eq!((ui.dismissal.at, ui.dismissal.plates), (0, 0));
+        assert!(!ui.hits.is_empty());
     }
 }

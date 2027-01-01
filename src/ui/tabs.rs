@@ -2,17 +2,35 @@
 //! to one side and the next one follows it, over a backdrop that stays. The
 //! box of help empties, and the new keys come up one after another.
 use super::*;
+use crate::book::Book;
 use crate::camp::Skills;
-use crate::status::{Content, Status};
+use crate::mido::Page;
+use crate::status::{Content, Status, Turn};
 
 /// Ticks for the old one to leave, at an even pace.
 const OUT: u64 = 8;
 /// Ticks for the next one to come in, slower and slower.
 const IN: u64 = 20;
 /// The sheet from its heading down to the box of help.
-const BODY: Box2 = [0, 216, 520, 396];
+const BODY: Box2 = [0, 216, 520, glass::FOOT - 216];
+/// The same of one without a box, down to the band.
+const WHOLE: Box2 = [0, 216, 520, glass::BAND[0] - 216];
 
-struct Change<T = Status> {
+/// Whether a page has no box of help.
+pub(super) fn bare(v: &Status) -> bool {
+    matches!(v.content, Content::Profile { .. })
+}
+
+fn unboxed(v: &View) -> bool {
+    matches!(v, View::Status(v) if bare(v))
+}
+
+/// Whether it is the cards of the party.
+fn carded(v: &View) -> bool {
+    matches!(v, View::Status(v) if matches!(v.content, Content::Roster { .. }))
+}
+
+struct Change<T = View> {
     from: T,
     /// The next one as it was last there. The game goes without it for a
     /// moment before it takes over.
@@ -34,6 +52,29 @@ fn enters(back: bool) -> u64 {
         2
     } else {
         OUT
+    }
+}
+
+/// Ticks until the old one leaves, and from then until the next one comes.
+fn pace(from: &View, turn: &Turn, back: bool, listed: bool) -> [u64; 2] {
+    let tag = |v: &View| match v {
+        View::Mido(v) => v.tag,
+        _ => "",
+    };
+    let confirms = |v: &View| tag(v) == "fusion_confirm";
+    if tag(from) == "fusion_inherit" {
+        return [2, OUT + 4];
+    }
+    let to = turn.to.as_deref();
+    match (from.listed(), turn.tab) {
+        // The skills before a fusion have the demon's pages made first.
+        (true, 0) => [2, 4],
+        (true, _) if confirms(from) => [0, OUT + 2],
+        (false, _) if to.is_some_and(confirms) => [0, OUT + 2],
+        (true, _) if tag(from) == "fusion_recommended" && !to.is_some_and(confirms) => [4, OUT],
+        (true, _) => [2, OUT],
+        (false, 0) if listed && !back => [0, 4],
+        _ => [0, enters(back)],
     }
 }
 
@@ -62,10 +103,12 @@ pub(super) struct Tabs {
     keys: Vec<Action>,
     /// The cards as they were left, for the way back.
     cards: Option<Status>,
+    /// The list at Mido's as it was left. The game is late to have it again.
+    list: Option<View>,
     /// The skills of one demon, and those of all of them.
     skills: Option<Change<Skills>>,
-    /// The last press of L or R, and whether it was L.
-    pressed: Option<(u64, bool)>,
+    /// The last press of L, R or B.
+    pressed: Option<(u64, Pad)>,
     held: Pad,
 }
 
@@ -83,10 +126,11 @@ impl Tabs {
     pub(super) fn sample(&mut self, view: &View, tick: u64) -> bool {
         let cards;
         let v = match view {
-            View::Status(v) => v,
+            View::Status(_) => view,
+            View::Mido(_) | View::Book(_) if view.tab().is_some() => view,
             // The cards are on their way back to whom something is used on.
             View::Camp(c) if is_tab(c) && self.change.is_some() => {
-                cards = Status::recipients(c);
+                cards = View::Status(Status::recipients(c));
                 &cards
             }
             View::Camp(c) if is_tab(c) => {
@@ -109,50 +153,70 @@ impl Tabs {
             }
         };
         self.skills = None;
-        let begins = v.turn.is_some() && !self.turning;
-        self.turning = v.turn.is_some();
-        if let (true, Some(turn)) = (begins, &v.turn) {
-            if matches!(v.content, Content::Roster { .. }) {
-                self.cards = Some(v.clone());
+        let begins = v.turn().is_some() && !self.turning;
+        self.turning = v.turn().is_some();
+        if let (true, Some(turn)) = (begins, v.turn()) {
+            if let View::Status(cards) = v {
+                if carded(v) {
+                    self.cards = Some(cards.clone());
+                }
             }
+            let mut from = v.clone();
+            from.set_turn(None);
+            let keys = std::mem::take(&mut self.keys);
+            if from.tab_keys().is_empty() {
+                from.set_tab_keys(keys);
+            }
+            if from.listed() && turn.tab != 0 {
+                self.list = Some(from.clone());
+            }
+            let listed = self.list.is_some();
+            // Back to the list it goes on to the left, as if by R.
+            let closed = self
+                .pressed
+                .is_some_and(|(since, key)| key == Pad::B && tick - since <= NOTICE);
+            let back = turn.back && !(closed && listed);
+            let [wait, enters] = pace(&from, turn, back, listed);
             self.change = Some(Change {
-                from: Status {
-                    turn: None,
-                    keys: std::mem::take(&mut self.keys),
-                    ..v.clone()
-                },
+                from,
                 seen: None,
-                back: turn.back,
-                since: tick,
-                enters: enters(turn.back),
+                back,
+                since: tick + wait,
+                enters,
                 risen: None,
             });
             return true;
         }
-        if v.turn.is_none() && !v.keys.is_empty() {
-            self.keys.clone_from(&v.keys);
+        if v.turn().is_none() && !v.tab_keys().is_empty() {
+            self.keys = v.tab_keys().to_vec();
         }
+        let list = self.list.as_ref();
         let Some(change) = &mut self.change else {
             return false;
         };
         let passed = tick.saturating_sub(change.since);
-        let next = v.turn.as_ref().map_or(Some(v), |t| t.to.as_deref());
-        if let Some(next) = next {
-            let mut next = next.clone();
-            next.keep_keys(change.seen.as_ref());
+        if let Some(next) = change.next(v, list) {
+            // The choice of skills takes the game longer to fill.
+            let choice = matches!(&next, View::Mido(v) if v.tag == "fusion_inherit");
+            if choice && change.seen.is_none() {
+                change.enters = change.enters.max(OUT + 2);
+            }
             change.seen = Some(next);
+        } else if change.seen.is_none() {
+            change.enters = change.enters.max(passed + 1);
         }
         let next = change.seen.as_ref();
         // The game has the old ones a little longer.
         if passed >= change.enters + 2
-            && next.is_some_and(|v| !v.keys.is_empty() && v.keys != change.from.keys)
+            && next
+                .is_some_and(|v| !v.tab_keys().is_empty() && v.tab_keys() != change.from.tab_keys())
         {
             change.risen.get_or_insert(tick);
         }
         let up = change
             .risen
-            .map_or(v.turn.is_none(), |since| tick >= since + RISE);
-        if passed >= change.end() && up && v.turn.is_none() {
+            .map_or(v.turn().is_none(), |since| tick >= since + RISE);
+        if passed >= change.end() && up && v.turn().is_none() {
             self.change = None;
             return true;
         }
@@ -162,10 +226,10 @@ impl Tabs {
     /// Both keys of the Skill page say the same, so only the one pressed
     /// tells the side.
     pub(super) fn press(&mut self, tick: u64, buttons: Pad) {
-        let new = buttons & !self.held & (Pad::L | Pad::R);
+        let new = buttons & !self.held & (Pad::L | Pad::R | Pad::B);
         self.held = buttons;
         if !new.is_empty() {
-            self.pressed = Some((tick, new.contains(Pad::L)));
+            self.pressed = Some((tick, new));
         }
     }
 
@@ -173,10 +237,12 @@ impl Tabs {
         self.change = None;
         let begins = v.keys.is_empty() && !self.turning && !self.keys.is_empty();
         self.turning = v.keys.is_empty();
-        let pressed = self
-            .pressed
-            .filter(|(since, _)| begins && v.sort.is_none() && tick - since <= NOTICE);
-        if let Some((_, back)) = pressed {
+        let pressed = self.pressed.filter(|(since, key)| {
+            let turns = key.intersects(Pad::L | Pad::R);
+            begins && turns && v.sort.is_none() && tick - since <= NOTICE
+        });
+        if let Some((_, key)) = pressed {
+            let back = key.contains(Pad::L);
             self.skills = Some(Change {
                 from: Skills {
                     keys: std::mem::take(&mut self.keys),
@@ -212,12 +278,22 @@ impl Tabs {
     }
 }
 
-impl Status {
-    /// The game can be without them for a moment as a tab takes over.
-    fn keep_keys(&mut self, seen: Option<&Self>) {
-        if let Some(seen) = seen.filter(|_| self.keys.is_empty()) {
-            self.keys.clone_from(&seen.keys);
+impl Change {
+    /// The page that comes, as far as there is one.
+    fn next(&self, v: &View, list: Option<&View>) -> Option<View> {
+        let mut next = match v.turn() {
+            None => v,
+            Some(turn) => {
+                let known = list.filter(|_| turn.tab == 0 && !self.from.listed());
+                turn.to.as_deref().or(known)?
+            }
         }
+        .clone();
+        // The game can be without them for a moment as a tab takes over.
+        if let Some(seen) = self.seen.as_ref().filter(|_| next.tab_keys().is_empty()) {
+            next.set_tab_keys(seen.tab_keys().to_vec());
+        }
+        Some(next)
     }
 }
 
@@ -228,7 +304,12 @@ pub(super) fn is_tab(c: &crate::camp::Camp) -> bool {
 
 /// The sheet without the row the cursor is on, which it leaves for the way.
 fn plain(v: &Status) -> Status {
+    let mut content = v.content.clone();
+    if let Content::History { selected, .. } = &mut content {
+        *selected = usize::MAX;
+    }
     Status {
+        content,
         row: match v.content {
             Content::Skills { .. } | Content::Equipment(_) => usize::MAX,
             _ => v.row,
@@ -256,40 +337,35 @@ fn remember(page: &mut Status, cards: Option<&Status>) {
 
 impl Ui {
     /// Paint a sheet that is changing. False if it is not.
-    pub(super) fn turn_tabs(&mut self, v: &Status) -> bool {
+    pub(super) fn turn_tabs(&mut self, v: &View) -> bool {
         let Some(change) = self.tabs.change.take() else {
             return false;
         };
+        // It may stand for a moment before it leaves.
+        let waits = self.tick < change.since;
         let passed = self.tick.saturating_sub(change.since);
-        let next = match &v.turn {
-            Some(turn) => turn.to.as_deref(),
-            None => Some(v),
-        };
-        let next = next.or(change.seen.as_ref()).cloned().map(|mut page| {
-            remember(&mut page, self.tabs.cards.as_ref());
-            page.keep_keys(change.seen.as_ref());
+        let next = change.next(v, self.tabs.list.as_ref());
+        let next = next.or(change.seen.clone()).map(|mut page| {
+            if let View::Status(page) = &mut page {
+                remember(page, self.tabs.cards.as_ref());
+            }
             page
         });
         let next = next.as_ref();
-        let there = v.turn.is_none() && passed >= change.end();
+        let there = v.turn().is_none() && passed >= change.end();
         let [old, new] = change.places(passed);
-        self.page(glass::SHEET);
+        self.sheet_page();
         let first = self.hits.len();
-        for (page, at) in [(Some(&change.from), old), (next, new)] {
+        for (page, at, lit) in [(Some(&change.from), old, waits), (next, new, there)] {
             self.hits.truncate(first);
             let (Some(page), Some(at)) = (page, at) else {
                 continue;
             };
-            let mut clip = BODY;
-            if matches!(page.content, Content::Profile { .. }) {
-                // It has no box below it.
-                clip[3] += 30;
-            }
+            let clip = if unboxed(page) { WHOLE } else { BODY };
             let right = at * BODY[2] as f32;
-            let page = if there { page.clone() } else { plain(page) };
-            self.popup(clip, right, |_| 1., |ui| ui.status_body(&page));
+            self.popup(clip, right, |_| 1., |ui| ui.tab_body(page, lit));
         }
-        if !there {
+        if !there && !waits {
             self.edge = None;
             // The light on a card waits until it is in its place.
             self.lit_cards.clear();
@@ -297,44 +373,82 @@ impl Ui {
         // The box and the keys keep their place.
         let coming = passed >= change.enters;
         let below = if coming { next } else { Some(&change.from) };
-        if let Some(page) = below {
-            let sheet = !matches!(page.content, Content::Roster { .. });
-            let empty = Default::default();
-            // Only of the cards does the game say something on the way.
-            let help = if coming && (!sheet || there) {
-                &page.help
-            } else {
-                &empty
-            };
-            let bare = |v: &Status| matches!(v.content, Content::Profile { .. });
-            if !bare(page) && !(old.is_some() && bare(&change.from)) {
-                self.footer_box(520, sheet, help);
+        let empty = Default::default();
+        match below {
+            Some(View::Status(page)) => {
+                let sheet = !matches!(page.content, Content::Roster { .. });
+                // Only of the cards does the game say something on the way.
+                let told = waits || coming && (!sheet || there);
+                let help = if told { &page.help } else { &empty };
+                let history = matches!(page.content, Content::History { .. });
+                if bare(page) || old.is_some() && unboxed(&change.from) {
+                } else if history {
+                    let [top, tall] = glass::BAND;
+                    self.rect([0, top, 520, tall], 0, 255);
+                    self.history_box(help);
+                } else {
+                    self.footer_box(520, sheet, help);
+                }
             }
-        } else {
-            self.footer_box(520, false, &Default::default());
+            Some(View::Mido(Page { help, .. }) | View::Book(Book { help, .. })) => {
+                let [top, tall] = glass::BAND;
+                self.rect([0, top, 520, tall], 0, 255);
+                // Of some lists it does so, too.
+                let early = matches!(below, Some(View::Mido(v)) if match v.tag {
+                    "fusion_pairs" | "fusion_inherit" => true,
+                    "fusion_recommended" => change.from.listed(),
+                    _ => false,
+                });
+                // That of the fusions stays until there are skills to choose.
+                let kept = matches!(below, Some(View::Mido(v)) if v.onward);
+                let told = waits || kept || coming && (there || early);
+                if !(old.is_some() && unboxed(&change.from)) {
+                    self.fusion_box(if told { help } else { &empty });
+                }
+            }
+            _ => self.footer_box(520, false, &empty),
         }
-        // Those of the cards stay until the cards are gone.
-        let cards = matches!(change.from.content, Content::Roster { .. });
+        // Those of the cards stay until the cards are gone, and those before
+        // the Compendium until it has its own.
+        let stay = carded(&change.from) && passed < OUT
+            || matches!(next, Some(View::Book(_))) && change.risen.is_none();
         if let (Some(since), Some(page)) = (change.risen, below) {
-            self.rising_keys(&page.keys, Some((self.tick - since) as f32));
-        } else if !coming || cards && passed < OUT {
-            self.rising_keys(&change.from.keys, None);
+            self.rising_keys(page.tab_keys(), Some((self.tick - since) as f32));
+        } else if !coming || stay {
+            self.rising_keys(change.from.tab_keys(), None);
         }
         // Nothing takes a click until the game does.
-        if v.turn.is_some() || v.keys.is_empty() {
+        if v.turn().is_some() || v.tab_keys().is_empty() {
             self.hits.truncate(first);
         }
         self.tabs.change = Some(change);
         true
     }
 
+    /// What is above the box of help, with or without its cursor.
+    fn tab_body(&mut self, v: &View, lit: bool) {
+        match v {
+            View::Status(v) if lit => self.status_body(v),
+            View::Status(v) => self.status_body(&plain(v)),
+            View::Mido(v) => {
+                self.mido_sheet(v, lit);
+            }
+            View::Book(v) => self.book_sheet(v, lit),
+            _ => (),
+        }
+    }
+
     /// The keys of a sheet, some ticks after they began to come up.
     fn rising_keys(&mut self, keys: &[Action], risen: Option<f32>) {
         self.key_rise = risen;
-        // Soft where they come from: the screen goes on below the page.
+        // Soft where they come from: the screen goes on below the band.
         let left = risen.map_or(0., |t| (1. - t / RISE as f32).clamp(0., 1.));
-        let shown = |y: f32| 1. - left * (1. - ((720. - y) / 20.).clamp(0., 1.));
-        self.popup([0, 672, 520, 48], 0., shown, |ui| ui.footer_keys(520, keys));
+        let [top, tall] = glass::BAND;
+        let end = (top + tall) as f32;
+        let shown = |y: f32| 1. - left * (1. - ((end - y) / 20.).clamp(0., 1.));
+        let all = std::mem::replace(&mut self.all_keys, true);
+        self.popup([0, top, 520, tall], 0., shown, |ui| ui.band_keys(520, keys));
+        self.all_keys = all;
         self.key_rise = None;
     }
 
@@ -348,7 +462,7 @@ impl Ui {
         let next = (v.have != change.from.have).then_some(v);
         let there = passed >= change.end();
         let [old, new] = change.places(passed);
-        self.page(glass::SHEET);
+        self.sheet_page();
         let first = self.hits.len();
         for (page, at) in [(Some(&change.from), old), (next, new)] {
             self.hits.truncate(first);
@@ -387,8 +501,6 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::status::Turn;
-
     fn skills(tag: &'static str, keys: &[Action]) -> Status {
         let entry = |name: &str| crate::battle::Entry {
             name: name.into(),
@@ -436,7 +548,7 @@ mod tests {
     fn each_tab_leaves_and_comes_from_the_side_of_its_key() {
         for back in [false, true] {
             let change = Change {
-                from: profile(&[]),
+                from: View::Status(profile(&[])),
                 seen: None,
                 back,
                 since: 0,
@@ -536,8 +648,9 @@ mod tests {
             tag: "status_transition",
             keys: vec![],
             turn: Some(Turn {
+                tab: 9,
                 back,
-                to: to.map(Box::new),
+                to: to.map(|v| Box::new(View::Status(v))),
             }),
             ..page
         };
@@ -549,8 +662,8 @@ mod tests {
         // The box around the keys, where nothing but them ever shows.
         let keyed = |ui: &Ui| {
             let wide = ui.canvas.width() as usize * 4;
-            let rows = ui.layer().data().chunks_exact(wide).skip(676).take(40);
-            let light = |p: &[u8]| p[..3].iter().all(|c| *c > 240);
+            let rows = ui.layer().data().chunks_exact(wide).skip(661).take(40);
+            let light = |p: &[u8]| p[0] > 240;
             rows.flat_map(|row| row[..4 * 520].chunks_exact(4))
                 .filter(|p| light(p))
                 .count()
@@ -600,6 +713,254 @@ mod tests {
         }
     }
 
+    fn demon(id: u16, name: &str) -> crate::mido::Demon {
+        crate::mido::Demon {
+            id,
+            level: 6,
+            name: name.into(),
+            race: "Yoma".into(),
+            ..Default::default()
+        }
+    }
+
+    /// One of Mido's lists.
+    fn list(tag: &'static str) -> View {
+        let keys = vec![Action(Pad::L, "Profile"), Action(Pad::R, "Skill")];
+        let help = ["Bind Resistance".into(), String::new()];
+        if tag == "book" {
+            let row = |id, name| crate::book::Row {
+                demon: demon(id, name),
+                price: Some(978),
+                vitals: None,
+                old: 978,
+                grown: false,
+            };
+            return View::Book(Book {
+                tag,
+                title: "Compendium",
+                money: 2000,
+                rows: vec![row(78, "Angel"), row(79, "Fuxi")],
+                start: 0,
+                count: 2,
+                row: 0,
+                menu: vec![],
+                focus: 0,
+                caption: "",
+                help,
+                keys,
+                away: None,
+                turn: None,
+            });
+        }
+        View::Mido(Page {
+            tag,
+            phase: 2,
+            limit: 6,
+            pairs: vec![[demon(78, "Angel"), demon(79, "Fuxi")]; 2],
+            results: vec![demon(80, "Centaur"), demon(81, "Strigoii")],
+            components: vec![demon(78, "Angel"); 3],
+            charges: vec![Some(0); 2],
+            menu: vec!["Search".into(), "Special".into()],
+            help,
+            keys,
+            ..Default::default()
+        })
+    }
+
+    fn pass(ui: &mut Ui, view: &View, tick: u64) -> Vec<u8> {
+        let changed = ui.tabs.sample(view, tick);
+        ui.animation[0] |= changed;
+        ui.update(view, tick, None);
+        ui.layer().data().to_vec()
+    }
+
+    #[test]
+    fn a_list_at_midos_slides_to_a_demons_pages_and_back() {
+        let sheet = || {
+            let keys = [Action(Pad::L, "All"), Action(Pad::R, "History")];
+            View::Status(skills("status_skills", &keys))
+        };
+        let held = |mut page: View, tab, back, to: Option<View>| {
+            match &mut page {
+                View::Status(v) => v.tag = "status_transition",
+                View::Mido(v) => v.phase = 31,
+                View::Book(v) => v.tag = "book_return",
+                _ => unreachable!(),
+            }
+            page.set_tab_keys(vec![]);
+            let to = to.map(Box::new);
+            page.set_turn(Some(Turn { tab, back, to }));
+            page
+        };
+        for tag in [
+            "fusion_recommended",
+            "fusion_pairs",
+            "fusion_special",
+            "book",
+        ] {
+            let mut ui = Ui::new(None, 16. / 9.).unwrap();
+            for tick in 1..=3 {
+                pass(&mut ui, &list(tag), tick);
+            }
+            // By R. The game has the other page a little later.
+            let mut seen = vec![];
+            for tick in 4..32 {
+                let to = (tick >= 13).then(sheet);
+                seen.push(pass(&mut ui, &held(list(tag), 1, false, to), tick));
+                assert!(ui.hits.is_empty(), "{tag} {tick}");
+            }
+            let change = ui.tabs.change.as_ref().unwrap();
+            assert!(!change.back && change.enters == OUT);
+            let still = seen.windows(2).filter(|w| w[0] == w[1]).count();
+            assert!(still < 8, "{tag}: {still}");
+            for tick in 32..70 {
+                pass(&mut ui, &sheet(), tick);
+            }
+            assert!(!ui.tabs.changing());
+            let mut fresh = Ui::new(None, 16. / 9.).unwrap();
+            assert!(pass(&mut ui, &sheet(), 70) == pass(&mut fresh, &sheet(), 70));
+            // Back by L, and by B, which goes on to the left instead.
+            for (key, start) in [(Pad::L, 71), (Pad::B, 271)] {
+                for tick in start - 10..start {
+                    pass(&mut ui, &sheet(), tick);
+                }
+                ui.tabs.press(start - 2, key);
+                let late = tag == "fusion_recommended";
+                let mut seen = vec![];
+                for tick in start..start + 22 {
+                    let to = (!late).then(|| list(tag));
+                    seen.push(pass(&mut ui, &held(sheet(), 0, true, to), tick));
+                    assert!(ui.hits.is_empty(), "{tag} {tick}");
+                }
+                let change = ui.tabs.change.as_ref().unwrap();
+                assert_eq!(change.back, key == Pad::L);
+                // The list is on its way before the game has it again.
+                assert!(change.seen.is_some());
+                let still = seen.windows(2).filter(|w| w[0] == w[1]).count();
+                assert!(still < 4, "{tag}: {still}");
+                for tick in start + 22..start + 70 {
+                    pass(&mut ui, &list(tag), tick);
+                }
+                assert!(!ui.tabs.changing());
+                let at = start + 70;
+                let mut fresh = Ui::new(None, 16. / 9.).unwrap();
+                assert!(pass(&mut ui, &list(tag), at) == pass(&mut fresh, &list(tag), at));
+                assert_eq!(ui.hits, fresh.hits);
+                ui.tabs.press(at, Pad::empty());
+            }
+        }
+    }
+
+    #[test]
+    fn the_box_and_the_keys_stay_on_the_way_to_the_skills_of_a_fusion() {
+        for tag in ["fusion_pairs", "fusion_special"] {
+            let leaving = || {
+                let mut page = list(tag);
+                if let View::Mido(v) = &mut page {
+                    (v.phase, v.onward) = (33, true);
+                }
+                page.set_turn(Some(Turn {
+                    tab: 0,
+                    back: false,
+                    to: None,
+                }));
+                page
+            };
+            let mut ui = Ui::new(None, 16. / 9.).unwrap();
+            // The box of help and the keys below it.
+            let below = |shot: &[u8], ui: &Ui| {
+                let wide = ui.canvas.width() as usize * 4;
+                let rows = shot.chunks_exact(wide).skip(glass::FOOT as usize + 2);
+                rows.flat_map(|row| row[..4 * 520].to_vec())
+                    .collect::<Vec<_>>()
+            };
+            let step = |ui: &mut Ui, view: &View, tick| {
+                let changed = ui.closing_list.sample(view, tick);
+                ui.animation[0] |= changed;
+                pass(ui, view, tick)
+            };
+            let first = step(&mut ui, &list(tag), 1);
+            let stays = below(&first, &ui);
+            for tick in 2..12 {
+                let shot = step(&mut ui, &leaving(), tick);
+                assert!(below(&shot, &ui) == stays, "{tag} {tick}");
+            }
+            // The skills come in from the side instead of being there at once.
+            let mut seen = vec![];
+            for tick in 12..40 {
+                seen.push(step(&mut ui, &list("fusion_inherit"), tick));
+            }
+            let moved = seen.windows(2).filter(|w| w[0] != w[1]).count();
+            assert!(moved > 15, "{tag}: {moved}");
+        }
+    }
+
+    #[test]
+    fn a_page_that_is_late_is_waited_for() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        let mut from = list("fusion_pairs");
+        pass(&mut ui, &from, 1);
+        from.set_tab_keys(vec![]);
+        from.set_turn(Some(Turn {
+            tab: 1,
+            back: false,
+            to: None,
+        }));
+        for tick in 2..40 {
+            pass(&mut ui, &from, tick);
+        }
+        for tick in 40..50 {
+            let page = View::Status(skills("status_skills", &[Action(Pad::L, "All")]));
+            pass(&mut ui, &page, tick);
+        }
+        let change = ui.tabs.change.as_ref().unwrap();
+        let [_, at] = change.places(40 - change.since);
+        assert_eq!(at, Some(1.));
+    }
+
+    #[test]
+    fn the_light_on_the_history_goes_before_the_page_does() {
+        let page = Status {
+            tag: "status_history",
+            content: Content::History {
+                first: 0,
+                entries: vec![(17, 1), (18, 1)],
+                selected: 0,
+                sort: None,
+            },
+            ..profile(&[Action(Pad::L, "Skill")])
+        };
+        let green = |ui: &Ui| {
+            let pixels = ui.layer().data().chunks_exact(4);
+            let lit = |p: &&[u8]| p[1] > 215 && p[2] < 140;
+            pixels.filter(lit).count()
+        };
+        for back in [false, true] {
+            let mut ui = Ui::new(None, 5. / 3.).unwrap();
+            for tick in 1..=5 {
+                ui.animation[1] |= ui.history_flash.sample(tick, Some(0.8));
+                show(&mut ui, &page, tick);
+            }
+            let lit = green(&ui);
+            assert!(lit > 1000, "{lit}");
+            let held = Status {
+                keys: vec![],
+                turn: Some(Turn {
+                    tab: 1,
+                    back,
+                    to: None,
+                }),
+                ..page.clone()
+            };
+            for tick in 6..20 {
+                ui.animation[1] |= ui.history_flash.sample(tick, Some(0.8));
+                show(&mut ui, &held, tick);
+                let left = green(&ui);
+                assert!(left < lit / 10, "{back} {tick}: {left} of {lit}");
+            }
+        }
+    }
+
     #[test]
     fn a_change_of_tabs_ends_as_the_page_itself() {
         let old = [Action(Pad::L, "All"), Action(Pad::R, "Profile")];
@@ -613,14 +974,18 @@ mod tests {
             let mut held = Status {
                 tag: "status_transition",
                 keys: vec![],
-                turn: Some(Turn { back, to: None }),
+                turn: Some(Turn {
+                    tab: 5,
+                    back,
+                    to: None,
+                }),
                 ..page.clone()
             };
             let mut seen = vec![ui.layer().data().to_vec()];
             for tick in 4..30 {
                 if tick >= 12 {
                     // The game goes without it for two ticks before the end.
-                    let to = (tick < 28).then(|| Box::new(profile(&new)));
+                    let to = (tick < 28).then(|| Box::new(View::Status(profile(&new))));
                     held.turn.as_mut().unwrap().to = to;
                 }
                 show(&mut ui, &held, tick);

@@ -23,10 +23,12 @@ pub struct Status {
 /// L or R was pressed on a tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn {
+    /// The number of the next one.
+    pub tab: u8,
     /// To the one on its left.
     pub back: bool,
     /// The next one, once the game has it ready.
-    pub to: Option<Box<Status>>,
+    pub to: Option<Box<View>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
@@ -193,8 +195,9 @@ impl Status {
     }
 
     // Recommended recipes publish their detail tab without leaving
-    // phase 2. The final confirmation can do the same during phase 19.
-    // In that phase the skill tab is still the editable fusion page.
+    // phase 2. The final confirmation can do the same during phase 19,
+    // in mode 32 after those and in mode 29 after a search. In that phase
+    // the skill tab is still the editable fusion page.
     pub fn recommended_tab(m: &Memory) -> Option<Self> {
         let f = ptr(m, 0x43dd68)?;
         let c = ptr(m, 0x43da90)?;
@@ -205,7 +208,7 @@ impl Status {
                 m.plain_read32(f + 0x400)?,
                 byte(m, h + 0x3fc)?
             ),
-            (8, 2, 1 | 4 | 5) | (32, 19, 4 | 5)
+            (8, 2, 1 | 4 | 5) | (29 | 32, 19, 4 | 5)
         ) {
             return None;
         }
@@ -260,7 +263,7 @@ impl Status {
         // Book has its own phase and can retain a different stock selection.
         if mode == 33 {
             let book = ptr(m, ptr(m, 0x43da10)? + 0x18)?;
-            if m.plain_read32(book + 0x14)? != 9 {
+            if crate::book::phase(m, book)?.0 != 9 {
                 return None;
             }
             let name = crate::mido::Demon::read(m, half(m, h + 0x47e)?)?.name;
@@ -826,40 +829,146 @@ impl Status {
         let changing = matches!(m.plain_read32(h + 0x400)?, 1 | 2);
         Some((byte(m, h + 0x3fc)?, changing))
     }
+}
 
-    /// Note the tab that takes over from `before`, whose picture stays on
-    /// this until the game lets go of it.
-    pub fn follow(&mut self, m: &Memory, before: &Self, next: Option<Box<Self>>) {
-        let tab = ptr(m, 0x44e190).and_then(|h| byte(m, h + 0x3fc));
-        if let Some(tab) = tab {
-            self.turn_to(tab, before, next);
-        }
-        if let Some(to) = self.turn.as_mut().and_then(|t| t.to.as_mut()) {
-            if let Some(View::Actions(keys)) = read_actions(m, true) {
-                to.keys = keys;
+/// The pages L and R go through. The lists at Mido's are among them.
+impl View {
+    /// The number the game has for this tab.
+    pub fn tab(&self) -> Option<u8> {
+        match self {
+            Self::Status(v) => v.content.tab().map(|t| t.0),
+            Self::Mido(v) => match v.tag {
+                "fusion_recommended" | "fusion_pairs" | "fusion_special" | "fusion_inherit" => {
+                    Some(0)
+                }
+                "fusion_confirm" => Some(1),
+                _ => None,
+            },
+            Self::Book(v) => {
+                let list = matches!(v.tag, "book" | "register" | "registered" | "book_return");
+                (list && v.menu.is_empty() && v.away.is_none()).then_some(0)
             }
+            _ => None,
         }
     }
 
-    fn turn_to(&mut self, tab: u8, before: &Self, next: Option<Box<Self>>) {
-        self.turn = None;
-        if self.tag != "status_transition" || !self.content.tab().is_some_and(|t| t.0 != tab) {
+    /// Whether it is a list at Mido's, or the skills before a fusion.
+    pub fn listed(&self) -> bool {
+        !matches!(self, Self::Status(_)) && self.tab().is_some()
+    }
+
+    pub fn turn(&self) -> Option<&Turn> {
+        match self {
+            Self::Status(v) => v.turn.as_ref(),
+            Self::Mido(v) => v.turn.as_ref(),
+            Self::Book(v) => v.turn.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_turn(&mut self, turn: Option<Turn>) {
+        match self {
+            Self::Status(v) => v.turn = turn,
+            Self::Mido(v) => v.turn = turn,
+            Self::Book(v) => v.turn = turn,
+            _ => (),
+        }
+    }
+
+    /// The keys of such a page.
+    pub fn tab_keys(&self) -> &[Action] {
+        match self {
+            Self::Status(v) => &v.keys,
+            Self::Mido(v) => &v.keys,
+            Self::Book(v) => &v.keys,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn set_tab_keys(&mut self, keys: Vec<Action>) {
+        match self {
+            Self::Status(v) => v.keys = keys,
+            Self::Mido(v) => v.keys = keys,
+            Self::Book(v) => v.keys = keys,
+            _ => (),
+        }
+    }
+
+    /// Keep a tab on show, without its keys, while the game already has the
+    /// next one. False if this is no such change.
+    pub(crate) fn hold_tab(&mut self, next: &Self, heading: Option<(u8, bool)>) -> bool {
+        let (Some(from), Some(to), Some((tab, true))) = (self.tab(), next.tab(), heading) else {
+            return false;
+        };
+        if from == to || to != tab || !(self.listed() || next.listed()) {
+            return false;
+        }
+        match self {
+            Self::Status(v) => v.tag = "status_transition",
+            Self::Mido(v) => v.phase = 31,
+            Self::Book(v) => v.tag = "book_return",
+            _ => return false,
+        }
+        self.set_tab_keys(Vec::new());
+        true
+    }
+
+    /// Note the tab that takes over from `before`, whose picture stays on
+    /// this until the game lets go of it.
+    pub(crate) fn follow(
+        &mut self,
+        m: &Memory,
+        heading: Option<(u8, bool)>,
+        before: &Self,
+        next: Option<Box<Self>>,
+    ) {
+        let Some(heading) = heading else { return };
+        self.turn_to(heading, before, next);
+        let Some(mut turn) = self.turn().cloned() else {
+            return;
+        };
+        if let Some(to) = turn
+            .to
+            .as_mut()
+            .filter(|to| !matches!(***to, Self::Mido(_)))
+        {
+            if let Some(Self::Actions(keys)) = read_actions(m, true) {
+                to.set_tab_keys(keys);
+            }
+        }
+        self.set_turn(Some(turn));
+    }
+
+    fn turn_to(&mut self, (tab, changing): (u8, bool), before: &Self, next: Option<Box<Self>>) {
+        self.set_turn(None);
+        let leaves = match self {
+            Self::Status(v) => v.tag == "status_transition",
+            _ => self.listed() && (changing || before.turn().is_some()),
+        };
+        // Back from the choice of skills to the list, which is the same tab.
+        let choice = |v: &Self| matches!(v, Self::Mido(v) if v.tag == "fusion_inherit");
+        let closes =
+            choice(self) && matches!(self, Self::Mido(v) if v.transitioning() && !v.handing());
+        let onward = matches!(self, Self::Mido(v) if v.onward);
+        if !closes && !onward && (!leaves || self.tab().is_none_or(|t| t == tab)) {
             return;
         }
         let label = ["All", "Skill", "Equip", "", "History", "Profile"].get(usize::from(tab));
         let key = |pad| {
-            let mut keys = before.keys.iter();
+            let mut keys = before.tab_keys().iter();
             keys.any(|a| a.0 == pad && Some(&a.1) == label)
         };
-        let back = match &before.turn {
+        let back = match before.turn() {
             Some(turn) => turn.back,
             None => key(Pad::L) && !key(Pad::R),
         };
-        let ready = |v: &Box<Self>| v.content.tab().is_some_and(|t| t.0 == tab);
-        self.turn = Some(Turn {
+        self.set_turn(Some(Turn {
+            tab,
             back,
-            to: next.filter(ready),
-        });
+            to: next.filter(|v| {
+                v.tab() == Some(tab) && !(closes && choice(v)) && !(onward && !choice(v))
+            }),
+        }));
     }
 }
 
@@ -882,6 +991,53 @@ fn history_cursor(row: u32, scroll: u32, col: u32, count: u32) -> Option<usize> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_list_goes_on_to_the_skills_but_closes_otherwise() {
+        let page = |tag, phase, onward| {
+            Box::new(View::Mido(crate::mido::Page {
+                tag,
+                phase,
+                onward,
+                ..Default::default()
+            }))
+        };
+        for tag in ["fusion_pairs", "fusion_special"] {
+            let before = page(tag, 13, false);
+            let mut view = page(tag, 33, false);
+            view.turn_to((0, false), &before, Some(page(tag, 33, false)));
+            assert!(view.turn().is_none());
+            let mut view = page(tag, 33, true);
+            view.turn_to((0, false), &before, Some(page(tag, 33, true)));
+            // It is not the page that comes itself.
+            assert!(view.turn().is_some_and(|t| t.to.is_none() && !t.back));
+            let mut skills = page("fusion_inherit", 15, false);
+            skills.turn_to((0, false), &view, None);
+            assert!(skills.turn().is_none());
+        }
+    }
+
+    #[test]
+    fn handing_a_skill_down_does_not_leave_the_page() {
+        let page = |phase| {
+            View::Mido(crate::mido::Page {
+                tag: "fusion_inherit",
+                phase,
+                ..Default::default()
+            })
+        };
+        for (phase, leaves) in [
+            (15, false),
+            (16, false),
+            (17, false),
+            (18, false),
+            (31, true),
+            (33, true),
+        ] {
+            let mut view = page(phase);
+            view.turn_to((0, false), &page(15), None);
+            assert_eq!(view.turn().is_some(), leaves, "{phase}");
+        }
+    }
     #[test]
     fn history_can_be_empty_or_scrolled() {
         assert_eq!(history_cursor(0, 0, 1, 0), Some(0));

@@ -2,15 +2,19 @@
 //! the new one. A mutation instead has a fixed source independent of focus.
 use crate::{
     battle::{skill_help, Entry},
-    game::{choices, ptr, read_actions, Action, View},
+    game::{ptr, read_actions, sliding_choices, Action, View},
     pages::{byte, half, moves},
 };
 use zakuro_core::{memory::Memory, services::hid::PadState as Pad};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkillChange {
+    /// Whose skills they are, and how many there can be.
+    pub name: String,
+    pub capacity: usize,
     pub learning: bool,
-    /// Evolution discloses the affinities of subsequent offers, never their names.
+    /// Those to come, by their affinities and never their names. Beside a new
+    /// skill only an evolution discloses them.
     pub future: Vec<Option<u16>>,
     pub old: Vec<Entry>,
     pub new: Option<Entry>,
@@ -28,6 +32,21 @@ fn selection(count: u32, slot: u32, row: u32) -> Option<(usize, usize, usize)> {
         return None;
     }
     Some(((count - 1) as usize, slot as usize, row as usize))
+}
+
+/// The affinities of what it may learn later on.
+fn to_come(m: &Memory, h: u32, old: &[Entry], new: Option<&Entry>) -> Option<Vec<Option<u16>>> {
+    let mut future = Vec::new();
+    for i in 0..8 {
+        let id = u32::from(half(m, h + 0x4a2 + 2 * i)?);
+        if !(1..=500).contains(&id) {
+            break;
+        }
+        if !old.iter().chain(new).any(|e| e.id == Some(id)) {
+            future.push(crate::battle::skill_icon(m, id));
+        }
+    }
+    Some(future)
 }
 
 fn description(m: &Memory, entry: Option<&Entry>) -> String {
@@ -75,8 +94,8 @@ impl SkillChange {
         match (stage, byte(m, h + 0x3fc)?) {
             // An evolved demon presents a queue of skills without opening
             // the ordinary Skills tab. The proposed move is the queue head.
-            (14, 0) => return Self::discard(m, h, state, phase, true),
-            (14, 1) => return Self::discard(m, h, state, phase, false),
+            (14, 0) => return Self::discard(m, [l, h], state, phase, true),
+            (14, 1) => return Self::discard(m, [l, h], state, phase, false),
             (15, 1) => {}
             _ => return None,
         }
@@ -121,7 +140,7 @@ impl SkillChange {
             description(m, new.as_ref()),
         ];
         let answers = if matches!(phase, 20 | 21) {
-            match choices(m) {
+            match sliding_choices(m) {
                 Some(View::Choice { rows, row, .. }) => Some((rows, row)),
                 _ => None,
             }
@@ -144,9 +163,16 @@ impl SkillChange {
             }
             _ => vec![],
         };
+        let future = match &new {
+            Some(_) => Vec::new(),
+            None => to_come(m, h, &old, None)?,
+        };
+        let (name, capacity) = crate::pages::learner(m, l)?;
         Some(View::SkillChange(Self {
+            name,
+            capacity,
             learning: false,
-            future: Vec::new(),
+            future,
             old,
             new,
             source,
@@ -157,7 +183,13 @@ impl SkillChange {
             keys,
         }))
     }
-    fn discard(m: &Memory, h: u32, state: u32, phase: u32, evolution: bool) -> Option<View> {
+    fn discard(
+        m: &Memory,
+        [l, h]: [u32; 2],
+        state: u32,
+        phase: u32,
+        evolution: bool,
+    ) -> Option<View> {
         let mut n = 0;
         while n < 8 && matches!(half(m, h + 0x482 + 2 * n)?, 1..=500) {
             n += 1;
@@ -180,22 +212,15 @@ impl SkillChange {
         } else {
             None
         };
-        let mut future = Vec::new();
-        if evolution {
-            for i in 0..8 {
-                let id = u32::from(half(m, h + 0x4a2 + 2 * i)?);
-                if !(1..=500).contains(&id) {
-                    break;
-                }
-                if (pending && i == 0) || old.iter().any(|e| e.id == Some(id)) {
-                    continue;
-                }
-                future.push(crate::battle::skill_icon(m, id));
-            }
-        }
+        let future = if evolution || new.is_none() {
+            to_come(m, h, &old, new.as_ref())?
+        } else {
+            Vec::new()
+        };
+        let (name, capacity) = crate::pages::learner(m, l)?;
         let help = [description(m, old.get(focus)), description(m, new.as_ref())];
         let answers = match phase {
-            8 => match choices(m) {
+            8 => match sliding_choices(m) {
                 Some(View::Choice { rows, row, .. }) => Some((rows, row)),
                 _ => None,
             },
@@ -218,6 +243,8 @@ impl SkillChange {
             _ => vec![],
         };
         Some(View::SkillChange(Self {
+            name,
+            capacity,
             learning: true,
             future,
             old,
