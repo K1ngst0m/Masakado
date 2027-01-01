@@ -929,7 +929,13 @@ impl Desktop {
             }
         })?;
         let Some(squares) = ui.page_squares() else {
-            self.canvas.copy(stage, None, rect)?;
+            let ([l, t, r, b], shift) = ui.glided();
+            let part = |w: f32, h: f32| [l * w, t * h, (r - l) * w, (b - t) * h];
+            let [x, y, w, h] = part(size.0 as f32, size.1 as f32);
+            let [left, top, width, height] = part(rect.w, rect.h);
+            let left = rect.x + left + shift * rect.w;
+            let place = FRect::new(left, rect.y + top, width, height);
+            self.canvas.copy(stage, FRect::new(x, y, w, h), place)?;
             return Ok(());
         };
         for [l, t, r, b] in squares.areas() {
@@ -1015,7 +1021,8 @@ impl Desktop {
             let part = |w: f32, h: f32| [l * w, t * h, (r - l) * w, (b - t) * h];
             let [x, y, w, h] = part(cw as f32, ch as f32);
             let [left, top, width, height] = part(rect.w, rect.h);
-            let place = FRect::new(rect.x + left, rect.y + top, width, height);
+            let left = rect.x + left + sheet.shift * rect.w;
+            let place = FRect::new(left, rect.y + top, width, height);
             self.canvas.copy(tex, FRect::new(x, y, w, h), place)?;
             return Ok(());
         };

@@ -79,6 +79,8 @@ pub(super) struct Fade {
     count: u64,
     since: Option<u64>,
     tick: u64,
+    /// The page on show came by sliding, and goes so.
+    slides: bool,
     /// The squares grow, as those of the game do when the menu opens.
     /// Otherwise each is there, or gone, at once.
     grows: bool,
@@ -112,6 +114,8 @@ pub struct Sheet<'a> {
     pub inset: i32,
     /// The part of it on show, left, top, right and bottom, if it has no squares.
     pub area: [f32; 4],
+    /// How far to the right of its place it is, of its width.
+    pub shift: f32,
     pub opacity: f32,
     pub revision: u64,
     pub damage: Option<[u32; 4]>,
@@ -263,6 +267,16 @@ impl Ui {
             *since += tick.saturating_sub(self.fade.tick).saturating_sub(2);
         }
         self.fade.tick = tick;
+        let slides = self.glide.is_some_and(|to| to != 0.);
+        if std::mem::replace(&mut self.fade.slides, slides) || slides {
+            self.fade = Fade {
+                count: self.fade.count,
+                slides,
+                tick,
+                ..Fade::default()
+            };
+            return;
+        }
         if self.fade.waits {
             // Once it is gone, time stands still until the next is there.
             let gone = tick.saturating_sub(GONE);
@@ -412,6 +426,7 @@ impl Ui {
             pixels: plain,
             squares: None,
             area: [0., top, 1., end],
+            shift: 0.,
             opacity: self.fade.veil(),
             zoom: 1.,
             inset: 0,
@@ -433,6 +448,12 @@ impl Ui {
         self.fade.squares().filter(|_| !above)
     }
 
+    /// The part of the page on show, and how far to the right of its place.
+    pub fn glided(&self) -> ([f32; 4], f32) {
+        let shift = self.glide.unwrap_or(0.);
+        ([(-shift).max(0.), 0., 1. - shift.max(0.), 1.], shift)
+    }
+
     /// Whether the scene is a part of the page on show.
     pub fn over_scene(&self) -> bool {
         over_scene(&self.previous) || self.foot.is_some()
@@ -443,12 +464,14 @@ impl Ui {
         let leaving = self.leaving();
         let squares = self.fade.squares();
         let above = self.fade.held.as_ref().is_some_and(|held| held.above);
+        let (area, shift) = self.glided();
         let live = (self.previous != View::Hidden || self.rests()).then(|| Sheet {
             pixels: self.layer(),
             squares: if above { None } else { squares },
             zoom: self.canvas.zoom,
             inset: self.battle_inset(),
-            area: WHOLE,
+            area,
+            shift,
             opacity: 1.,
             revision: self.revision,
             damage: self.damage.map(|[area]| area),
@@ -460,6 +483,7 @@ impl Ui {
             zoom: held.zoom,
             inset: 0,
             area: WHOLE,
+            shift: 0.,
             opacity: 1.,
             revision: self.fade.count,
             damage: None,
@@ -484,6 +508,7 @@ impl Ui {
             zoom: self.canvas.zoom,
             inset: 0,
             area: [0., end, 1., 1.],
+            shift: 0.,
             opacity: 1.,
             revision: self.revision,
             damage: self.damage.map(|[area]| area),
@@ -503,6 +528,7 @@ impl Ui {
             pixels: plain,
             squares: None,
             area: [x / w, y / h, (x + wide as f32) / w, 1.],
+            shift: 0.,
             opacity: 1.,
             zoom: 1.,
             inset: 0,
@@ -514,7 +540,7 @@ impl Ui {
 
     /// Whether a page is on its way in or out.
     pub fn moving(&self) -> bool {
-        self.fade.since.is_some()
+        self.fade.since.is_some() || self.fade.slides
     }
 
     /// Whether there is nothing to lay over the scene.
@@ -601,6 +627,24 @@ mod tests {
             ui.update(&View::Hidden, 50 + OUT, None);
             assert!(ui.blank());
         }
+    }
+
+    #[test]
+    fn a_page_slides_over_the_scene_without_squares() {
+        let mut ui = Ui::new(None, 16. / 9.).unwrap();
+        ui.update(&View::Hidden, 1, None);
+        for (tick, at, left, right) in [(2, 0.25, 0., 0.75), (3, 0., 0., 1.), (4, -0.25, 0.25, 1.)]
+        {
+            ui.glide = Some(at);
+            ui.update(&camp(), tick, None);
+            let sheets: Vec<_> = ui.sheets().collect();
+            assert_eq!(sheets.len(), 1);
+            assert!(sheets[0].squares.is_none() && sheets[0].shift == at);
+            assert_eq!(sheets[0].area, [left, 0., right, 1.]);
+        }
+        ui.glide = None;
+        ui.update(&View::Hidden, 5, None);
+        assert!(ui.blank() && !ui.moving());
     }
 
     #[test]

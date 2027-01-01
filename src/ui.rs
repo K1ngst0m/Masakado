@@ -161,6 +161,9 @@ pub struct Ui {
     pub kept: bool,
     /// Whether the page on show is leaving, and the one after it not there yet.
     pub parting: Option<crate::camp::Parting>,
+    /// How far to the right the page is, of its width, when it slides over the
+    /// scene and does not come in by squares.
+    pub glide: Option<f32>,
     /// Whether the page on show has only begun to come in.
     pub arriving: bool,
     // The row of a menu that is on its way out.
@@ -308,6 +311,7 @@ impl Ui {
             fade: Default::default(),
             kept: false,
             parting: None,
+            glide: None,
             arriving: false,
             still: None,
             all_keys: false,
@@ -1479,7 +1483,7 @@ impl Ui {
                 let (left, top) = (l as i32, t as i32);
                 let area = tiny_skia::IntRect::from_xywh(left, top, r - l, b - t).unwrap();
                 let tile = layer.clone_rect(area).unwrap();
-                let (x, y) = (x + left, y + top);
+                let (x, y) = (x + left + (sheet.shift * lw as f32).round() as i32, y + top);
                 out.draw_pixmap(x, y, tile.as_ref(), &paint, Transform::identity(), None);
             }
         }

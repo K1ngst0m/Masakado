@@ -324,6 +324,7 @@ fn play_session(
     let mut restart = None;
     let mut town_return = town::Return::default();
     let mut closing = camp::Closing::default();
+    let mut journal = quest::Journal::default();
     let mut leveled = ui::Farewell::default();
     let mut camp_seen = None;
     let mut completed = scene.start;
@@ -393,6 +394,7 @@ fn play_session(
                             overlay = Default::default();
                             town_return = Default::default();
                             closing = Default::default();
+                            journal = Default::default();
                             leveled = Default::default();
                             camp_seen = None;
                             ui.kept = false;
@@ -580,6 +582,7 @@ fn play_session(
             }
             town_return.settle(&mut view, &s.memory, frame);
             ui.kept = closing.settle(&mut view, &s.memory, frame);
+            ui.glide = journal.settle(&mut view, &s.memory);
             ui.parting = camp::parting(&view, &s.memory);
             ui.arriving = camp::arriving(&view, &s.memory);
             leveled.settle(&mut view, frame);

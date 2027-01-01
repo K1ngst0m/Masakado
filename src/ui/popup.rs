@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     book::Book,
     mido::Page,
+    quest::Challenges,
     shop::{Menu, Quote},
     status::Content,
 };
@@ -249,7 +250,10 @@ impl Popups {
                 }
             }
             // So does the Compendium with its own, and so do Mido's pages.
-            View::Book(Book { keys, .. }) | View::Mido(Page { keys, .. }) => {
+            // And so does the page of quests, over the tavern.
+            View::Book(Book { keys, .. })
+            | View::Mido(Page { keys, .. })
+            | View::Challenges(Challenges { keys, .. }) => {
                 let spoken = |a: &&Action| {
                     !matches!(
                         a.1,
